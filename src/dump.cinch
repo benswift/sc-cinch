@@ -3,8 +3,8 @@
 import data/bytes as bytes
 import data/list (concat)
 import data/string as string
+import decimal as decimal
 import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Message, Packet, Single, Bundle)
-import reply (decimal)
 import word as word
 
 export packet-text, hex-text
@@ -34,8 +34,8 @@ message-text m =
 argument-text: Argument -> String
 argument-text a = case a of
   Integer n -> string/from-i64 (i32-to-i64 n)
-  Number x -> decimal 'g' 6 (f32-to-f64 x)
-  Precise x -> decimal 'g' 6 x
+  Number x -> decimal/single 6 x
+  Precise x -> decimal/general 6 x
   Text s -> quoted s
   Blob b -> string/concat-all ["DATA[", string/from-i64 (bytes/len-i64 b), "]"]
   Array items -> string/concat-all (concat [["[ "], concat-map (\item -> [argument-text item, ", "]) items, ["]"]])

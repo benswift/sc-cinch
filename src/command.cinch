@@ -20,7 +20,7 @@ import request (
   Adjust, Refuse, Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Job,
   DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Sync, Notify,
   Errors, Dumping, Quit, Refusal, NoSuchCommand, WrongArguments, WrongPlace, WrongCount, TooManyNumbers)
-import text/strconv as strconv
+import parsing as parsing
 import word as word
 
 export Command (..), read, below
@@ -196,9 +196,9 @@ follow: Source -> Key -> I64 -> I32 -> Item
 follow source key offset bus = Item { key, offset, source, number = 0.0, bus }
 
 bus-number: String -> Option I32
-bus-number s = case strconv/parse-int (string/slice-bytes s 1 (string/byte-length s)) 10 32 of
-  Ok n -> checked-i64-to-i32 n
-  Err _ -> None
+bus-number s = do
+  n <-? parsing/whole-number (string/slice-bytes s 1 (string/byte-length s))
+  checked-i64-to-i32 n
 
 place-of: I64 -> Result Refusal Place
 place-of n = case n of

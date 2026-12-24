@@ -8,6 +8,10 @@ type Arg = int | float | str | bytes | Sequence[Arg]
 type Message = tuple[str, *tuple[Arg, ...]]
 
 
+class Double(float):
+    """A number to send with 64 bits. Others have 32."""
+
+
 def pad(data: bytes) -> bytes:
     return data + bytes(-len(data) % 4)
 
@@ -22,6 +26,8 @@ def encode_arg(arg: Arg) -> tuple[str, bytes]:
             raise TypeError("send booleans as integers")
         case int():
             return "i", struct.pack(">i", arg)
+        case Double():
+            return "d", struct.pack(">d", arg)
         case float():
             return "f", struct.pack(">f", arg)
         case str():

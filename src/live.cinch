@@ -16,13 +16,12 @@ import memory
 import options (Options)
 import osc (Named, Text)
 import osc as osc
+import parsing as parsing
 import reader as reader
 import score (Event)
 import score as score
 import server (Server)
 import server as server
-import text/scan (string-split-on)
-import text/strconv as strconv
 import word as word
 
 export serve
@@ -81,7 +80,7 @@ load-definitions engine = do
   given <- env/lookup "SC_SYNTHDEF_PATH"
   home <- env/get-or "HOME" ""
   let folders = case given of
-        Ok (Some paths) -> string-split-on ":" paths
+        Ok (Some paths) -> parsing/split ':' paths
         _ -> [string/concat (maybe-text home) "/.local/share/SuperCollider/synthdefs"]
   server/submit engine "" 0 (map (\folder -> osc/Message { address = Named "/d_loadDir", arguments = [Text folder] }) folders)
 
@@ -153,10 +152,8 @@ send-each socket messages = case messages of
 
 -- | A client is an address, a colon and a port.
 split-client: String -> (String, U64)
-split-client client = case string-split-on ":" client of
-  Cons host (Cons port _) -> (host, case strconv/parse-int port 10 64 of
-    Ok n -> wrapping-i64-to-u64 n
-    Err _ -> 0)
+split-client client = case parsing/split ':' client of
+  Cons host (Cons port _) -> (host, maybe 0 wrapping-i64-to-u64 (parsing/whole-number port))
   _ -> (client, 0)
 
 -- | Pass on a packet from a client.

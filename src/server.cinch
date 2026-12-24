@@ -16,6 +16,7 @@ import console as console
 import data/bytes as bytes
 import data/map as table
 import data/string as string
+import decimal as decimal
 import event (Event, Printed)
 import event as event
 import library (Library, Version, Change)
@@ -301,7 +302,7 @@ finish server errand b = do
   outcome <- peek (record/outcome b)
   culprit <- peek (record/culprit b)
   if lateness > 0 && server.verbosity >= 0 then
-      console/print-line (string/concat "late " (reply/decimal 'f' 9 (div-f64 (i64-to-f64 lateness) 4294967296.0)))
+      console/print-line (string/concat "late " (decimal/fixed 9 (div-f64 (i64-to-f64 lateness) 4294967296.0)))
     else ()
   case errand.duty of
     Follow next -> do

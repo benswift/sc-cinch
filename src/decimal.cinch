@@ -1,0 +1,129 @@
+-- Numbers as text, in the formats `%g` and `%f` of C's printf.
+--
+-- The library has one function for all of these formats, and the compiler can't see that
+-- the loop for one of them ends. See `live`. Whole numbers of any size give exact digits.
+
+import data/float (is-inf-f64, is-nan-f64)
+import data/nat as nat
+import data/string as string
+import word as word
+
+export general, single, fixed
+
+-- | A number without its sign: `whole`, halved `halvings` times.
+data Size = {
+  whole: Nat,
+  halvings: Nat
+}
+
+-- | Like `%.6g` for 6 digits: that many in all, without zeros at the end, and with an
+-- exponent if the number is very big or very small.
+general: Nat -> F64 -> String
+general digits x = signed x (\size -> if size.whole == 0 then "0" else shortened digits size)
+
+-- | The same for 32 bits. The very smallest numbers count as zero, as they do in audio.
+single: Nat -> F32 -> String
+single digits x =
+  general digits (f32-to-f64 (if flt-f32 (abs-f32 x) 1.17549435e-38 then mul-f32 x 0.0 else x))
+
+shortened: Nat -> Size -> String
+shortened digits size =
+  let
+    count = to-word digits
+    first = first-place size
+    rounded = times-ten-to size (word/sub count (word/add first 1))
+    -- Rounding up can make one more digit, as from 9.99 to 10.0.
+    place = if rounded == power 10 digits then word/add first 1 else first
+    text = without-zeros (string/from-nat rounded)
+  in
+    if place < -4 || place >= count then string/concat (with-point 1 text) (exponent place)
+    else if place < 0 then string/concat-all ["0.", zeros (natural (word/sub -1 place)), text]
+    else with-point (natural (word/add place 1)) text
+
+-- | Like `%.9f` for 9 digits: that many after the point.
+fixed: Nat -> F64 -> String
+fixed digits x = signed x (\size ->
+  let
+    text = string/from-nat (times-ten-to size (to-word digits))
+    padded = string/concat (zeros (nat/saturating-sub (digits + 1) (string/byte-length text))) text
+  in with-point (nat/saturating-sub (string/byte-length padded) digits) padded)
+
+-- | Write a number, given how to write its size.
+signed: F64 -> (Size -> String) -> String
+signed x write =
+  let
+    sign = if bits-of x < 0 then "-" else ""
+    size = if is-nan-f64 x then "nan" else if is-inf-f64 x 0 then "inf" else write (size-of x)
+  in string/concat sign size
+
+bits-of: F64 -> I64
+bits-of x = wrapping-u64-to-i64 (f64-bits x)
+
+size-of: F64 -> Size
+size-of x =
+  let
+    power-bits = word/and (word/shr (bits-of x) 52) 2047
+    other-bits = word/and (bits-of x) 4503599627370495
+    whole = natural (if power-bits == 0 then other-bits else word/or other-bits 4503599627370496)
+    -- The last bit stands for this power of two.
+    last = word/sub (word/max power-bits 1) 1075
+  in
+    if last < 0 then Size { whole, halvings = natural (word/sub 0 last) }
+    else Size { whole = whole * power 2 (natural last), halvings = 0 }
+
+natural: I64 -> Nat
+natural n = maybe 0 (\x -> x) (nat/checked-from-i64 n)
+
+-- | For numbers that are far from the limits.
+to-word: Nat -> I64
+to-word n = maybe 0 (\x -> x) (nat/checked-to-i64 n)
+
+power: Nat -> Nat -> Nat
+power base n = if n == 0 then 1 else base * power base (n - 1)
+
+-- | The power of ten that the first digit stands for, if there is one.
+first-place: Size -> I64
+first-place size =
+  let
+    -- Enough to make any number at least 1, since 10^(n / 3 + 1) > 2^n.
+    up = size.halvings / 3 + 1
+    whole = nat/checked-div (size.whole * power 10 up) (power 2 size.halvings)
+    digits = string/byte-length (string/from-nat (maybe 0 (\n -> n) whole))
+  in word/sub (to-word digits) (word/add 1 (to-word up))
+
+-- | The nearest whole number to a size times a power of ten. Halfway between two, it's
+-- the even one.
+times-ten-to: Size -> I64 -> Nat
+times-ten-to size n =
+  let
+    over = size.whole * power 10 (natural n)
+    under = power 2 size.halvings * power 10 (natural (word/sub 0 n))
+    low = maybe 0 (\q -> q) (nat/checked-div over under)
+    rest = 2 * nat/saturating-sub over (low * under)
+  in if rest > under || (rest == under && low % 2 == 1) then low + 1 else low
+
+zeros: Nat -> String
+zeros n = string/repeat n "0"
+
+without-zeros: String -> String
+without-zeros text = string/pack (reverse (skip-zeros (reverse (string/unpack text))))
+
+skip-zeros: List Char -> List Char
+skip-zeros text = case text of
+  Nil -> []
+  Cons c others -> if c == '0' then skip-zeros others else text
+
+-- | Digits with a point after the first `n`, if there are more than that.
+with-point: Nat -> String -> String
+with-point n digits =
+  let count = string/byte-length digits
+  in
+    if count > n then
+      string/concat-all [string/slice-bytes digits 0 n, ".", string/slice-bytes digits n count]
+    else string/concat digits (zeros (nat/saturating-sub n count))
+
+-- | At least two digits, and always a sign.
+exponent: I64 -> String
+exponent place =
+  let digits = string/from-nat (natural (word/max place (word/sub 0 place)))
+  in string/concat-all [if place < 0 then "e-" else "e+", if string/byte-length digits < 2 then "0" else "", digits]

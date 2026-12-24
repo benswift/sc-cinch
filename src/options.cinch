@@ -2,7 +2,7 @@
 -- can stand in for the other.
 
 import data/string as string
-import text/strconv as strconv
+import parsing as parsing
 import word as word
 
 export Options (..), Render (..), default-options, parse
@@ -112,12 +112,12 @@ power-of-two: I64 -> I64
 power-of-two n = if n <= 1 then 1 else word/shl 1 (word/add (word/highest-bit (word/sub n 1)) 1)
 
 number: String -> String -> I64 -> I64 -> Result String I64
-number what text low high = case strconv/parse-int text 10 64 of
-  Ok n ->
+number what given low high = case parsing/whole-number given of
+  Some n ->
     if n < low || n > high then
       Err (string/concat-all [what, " has to be from ", string/from-i64 low, " to ", string/from-i64 high])
     else Ok n
-  Err _ -> Err (string/concat-all [what, " has to be a whole number, not ", text])
+  None -> Err (string/concat-all [what, " has to be a whole number, not ", given])
 
 check: Options -> Result String Options
 check o =

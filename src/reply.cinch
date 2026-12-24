@@ -3,6 +3,7 @@
 import data/list (concat)
 import data/map as table
 import data/string as string
+import decimal as decimal
 import event (Event, NodeChanged, Triggered, Replied, Printed, Change, Started, Ended, Paused, Woken, Moved, Described)
 import osc (Argument, Integer, Number, Precise, Text)
 import record (
@@ -12,10 +13,9 @@ import record (
 import request (
   Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Refusal, NoSuchCommand,
   WrongArguments, WrongPlace, WrongCount, TooManyNumbers)
-import text/strconv as strconv
 import word as word
 
-export Answer (..), Label (..), fill, tree, tree-text, event-message, outcome-text, refusal-text, decimal
+export Answer (..), Label (..), fill, tree, tree-text, event-message, outcome-text, refusal-text
 
 -- | An entry in a batch that the audio thread has answered. What each field means
 -- depends on the question.
@@ -146,14 +146,8 @@ control-text label c =
       None -> ""
     level = case control-level c of
       Text bus -> bus
-      _ -> decimal 'g' 14 (f32-to-f64 c.number)
+      _ -> decimal/single 14 c.number
   in string/concat-all [name, " ", level]
-
--- | A number in one of the formats of C's printf, with a number of digits.
-decimal: Char -> I64 -> F64 -> String
-decimal format digits x = case strconv/format-float64 x format digits of
-  Ok text -> text
-  Err _ -> "?"
 
 -- Events
 

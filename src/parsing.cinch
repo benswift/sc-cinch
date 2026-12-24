@@ -1,0 +1,42 @@
+-- Taking text apart. The library has functions for this too, but the compiler can't see
+-- that their loops end, and everything here has to. See `live`.
+
+import data/char as char
+import data/nat as nat
+import data/string as string
+import word as word
+
+export split, whole-number
+
+-- | The parts of some text between separators.
+split: Char -> String -> List String
+split separator text = map string/pack (parts separator (string/unpack text))
+
+parts: Char -> List Char -> List (List Char)
+parts separator text = case text of
+  Nil -> [[]]
+  Cons c others -> case parts separator others of
+    Nil -> [[c]]
+    Cons first later -> if c == separator then [] : first : later else (c : first) : later
+
+-- | A whole number in decimal, with or without a sign.
+whole-number: String -> Option I64
+whole-number text = case string/unpack text of
+  Nil -> None
+  Cons c others ->
+    if c == '-' then map (\n -> word/sub 0 n) (digits others)
+    else if c == '+' then digits others
+    else digits (c : others)
+
+-- | Up to 18 digits always fit.
+digits: List Char -> Option I64
+digits text =
+  if is-empty text || length-nat text > 18 then None
+  else foldl add-digit (Some 0) text
+
+add-digit: Option I64 -> Char -> Option I64
+add-digit found c = do
+  n <-? found
+  digit <-? char/digit-value c
+  last <-? nat/checked-to-i64 digit
+  Some (word/add (word/mul n 10) last)
