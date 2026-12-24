@@ -33,20 +33,22 @@ per block. Each figure is the median of nine runs, with the range in brackets.
 With blocks of 64 the plugins do most of the work, and both engines call the same
 ones.
 
-Each of JACK's calls to the audio thread takes this much processor time, in
-microseconds. A call computes 64 samples, so it has to finish within 1,333. The
-figures are the median, the 99.9th percentile and the longest of about 22,500 calls.
+JACK asks for 64 samples at a time, which last 1,333 microseconds. The next table shows
+how many microseconds after the start of such a period they are ready. The figures are
+the median, the 99.9th percentile and the longest of about 22,500 periods.
 
 | With | scsynth | sccinch |
 | --- | --- | --- |
-| no synths | 5, 11, 23 | 1, 7, 35 |
-| 800 synths | 235, 378, 508 | 231, 395, 502 |
-| 800 synths, and 2,000 more a second | 247, 429, 560 | 242, 466, 550 |
-| 800 synths, and slow jobs | 223, 507, 533 | 219, 494, 510 |
+| no synths | 59, 65, 113 | 58, 63, 102 |
+| 800 synths | 277, 321, 351 | 271, 293, 306 |
+| 800 synths, and 2,000 more a second | 296, 313, 363 | 290, 335, 353 |
+| 800 synths, and slow jobs | 282, 311, 337 | 278, 306, 340 |
 
-Neither audio thread ever stopped to wait for something. scsynth's had one page fault
-and sccinch's had none. These figures leave out the time that other programs had the
-processor, because the audio threads ran without real-time priority.
+JACK reported no dropouts, and neither audio thread ever stopped to wait for something
+or had a page fault. Both had real-time priority, and each shared its core with a
+program that never stops, because an idle core of this machine can take a millisecond to
+wake up. With ordinary priority on the same cores, the engines had between 11 and 38
+dropouts in six seconds.
 
 The next table is about a synth that a client sends while the server is doing a slow
 job. It shows how many milliseconds later than usual the synth starts, and how many it
