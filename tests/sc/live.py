@@ -46,9 +46,13 @@ def jack_server(period: int = PERIOD) -> Generator[str]:
     server = subprocess.Popen(
         [*command, "-r", str(RATE), "-p", str(period)], env=environment, stdout=quiet, stderr=quiet
     )
+    wait = [JACK_ROOT / "bin/jack_wait", "-s", name, "-w", "-t", "1"]
+    end = time.monotonic() + ANSWER_TIME
     try:
-        wait = [JACK_ROOT / "bin/jack_wait", "-s", name, "-w", "-t", "10"]
-        subprocess.run(wait, check=True, timeout=15, env=environment, stdout=quiet, stderr=quiet)
+        # This fails at once if it finds the server half started, so ask again.
+        while subprocess.run(wait, env=environment, stdout=quiet, stderr=quiet).returncode != 0:
+            assert server.poll() is None, "JACK stopped"
+            assert time.monotonic() < end, "JACK did not start"
         yield name
     finally:
         server.terminate()
