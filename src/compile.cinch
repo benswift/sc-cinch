@@ -134,7 +134,8 @@ plan controls wires parts =
     total = foldl (\at part -> word/add at (part-size part)) units parts
   }
 
--- | A unit's own struct, followed by its four arrays of pointers.
+-- | A unit's own struct, followed by its four arrays of pointers. This order takes less
+-- time than putting the arrays elsewhere, although it takes up more of the cache.
 part-size: Part -> I64
 part-size part =
   let

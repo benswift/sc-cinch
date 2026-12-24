@@ -10,6 +10,10 @@
 -- A chunk has a 16-byte header and a size that is a multiple of 64. The first
 -- header sits 16 bytes before a multiple of 64, so every block starts on a cache
 -- line. A free chunk keeps its list links in its first 16 bytes of space.
+--
+-- A block comes from the top of a free chunk. New synths go at the head of a group
+-- by default, so those made in a row then run from low addresses to high ones. That is
+-- quicker than the other way round.
 
 import data/machine
 import data/option
@@ -184,15 +188,17 @@ take pool bytes = do
       size <- chunk-size chunk
       remove pool chunk size
       let spare = word/sub size wanted
-      if word/lt spare 64 then poke (size-and-free chunk) size
+      taken <- if word/lt spare 64 then do
+          poke (size-and-free chunk) size
+          chunk
         else do
-          let rest = offset chunk wanted
-          let after = offset chunk size
-          poke (size-and-free chunk) wanted
-          poke (before rest) chunk
-          poke (before after) rest
-          insert pool rest spare
-      let (Ptr address) = (offset chunk header-size: Ptr Chunk)
+          let top = offset chunk spare
+          poke (size-and-free top) wanted
+          poke (before top) chunk
+          poke (before (offset chunk size)) top
+          insert pool chunk spare
+          top
+      let (Ptr address) = (offset taken header-size: Ptr Chunk)
       Some (Block address)
 
 -- | Return a block to the pool, joined to any free space on either side.
