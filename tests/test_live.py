@@ -26,6 +26,7 @@ from sc.pair import (
     sort_out,
     together,
 )
+from sc.synthdef import SynthDef, synthdef_file
 
 # The servers take a while to start, so one process runs all of these.
 pytestmark = pytest.mark.xdist_group("live")
@@ -194,6 +195,20 @@ def test_jobs(pair: Pair, command: Message) -> None:
     """Commands that a server carries out in its own time, with what comes after them."""
     reset(pair)
     same(pair, [command], [("/b_query", 0, 1)])
+
+
+def test_controls_with_the_same_name(pair: Pair) -> None:
+    """The name stands for the first of them."""
+    reset(pair)
+    controls = {name: float(i) for i, name in enumerate(["aa", "freq", "bb", "fre2", "aa_2"])}
+    file = synthdef_file([SynthDef("twins", **controls)])
+    file = file.replace(b"\x04fre2", b"\x04freq").replace(b"\x04aa_2", b"\x04freq")
+    same(
+        pair,
+        [("/d_recv", file)],
+        [("/s_new", "twins", 1000, 0, 0, "freq", 9.0, "bb", 8.0)],
+        [("/s_get", 1000, "freq"), ("/s_getn", 1000, 0, 5), ("/g_queryTree", 0, 1)],
+    )
 
 
 def test_removing_definitions(pair: Pair) -> None:

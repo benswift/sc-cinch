@@ -16,6 +16,7 @@ import abi/wire as wire
 import abi/world as world
 import allocation as allocation
 import data/bytes as bytes
+import data/map as table
 import data/nat as nat
 import data/string as string
 import memory
@@ -237,10 +238,11 @@ build w s def controls parts wiring = do
 number-names: Nat -> List (String, Nat) -> List (I64, I64)
 number-names controls names =
   let
-    starts = sort-by (comparing (\i -> i)) (map (\(_, i) -> i) names)
+    starts = table/keys (table/from-pairs (map (\(_, i) -> (i, ())) names))
     end-of i = maybe controls (\next -> next) (find (\start -> start > i) starts)
     place i = word/or (word/shl (to-word (saturating-sub (end-of i) i)) 32) (to-word i)
-  in sort-by (comparing (\(number, _) -> number)) (map (\(name, i) -> (name-number name, place i)) names)
+    -- This keeps the first of two controls with the same name, as scsynth does.
+  in table/to-list (table/from-pairs (map (\(name, i) -> (name-number name, place i)) names))
 
 write-names: Ptr I64 -> List (I64, I64) -> Engine Unit
 write-names p names = case names of
