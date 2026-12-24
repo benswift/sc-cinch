@@ -46,6 +46,15 @@ def definitions() -> bytes:
 
 DEFINITIONS = definitions()
 
+
+def quiet_definition(name: str) -> bytes:
+    definition = SynthDef(name)
+    definition.out(0.0, definition.ar("DC", 0.0))
+    return synthdef_file([definition])
+
+
+OTHER = quiet_definition("other")
+
 # scsynth uses memory after freeing it if it gets /d_freeAll, and crashes later.
 FORGET: Message = ("/d_free", "tone", "bare", "ending", "talker")
 
@@ -141,6 +150,14 @@ def same(pair: Pair, *steps: list[Message]) -> list[Message]:
     return heard
 
 
+def together(pair: Pair, *messages: Message) -> list[Message]:
+    """Send some messages for a server to carry out at one moment, and require the same
+    answers."""
+    for engine in pair:
+        engine.send_bundle(None, *messages)
+    return same(pair, [])
+
+
 def message(address: str, *parts: st.SearchStrategy) -> st.SearchStrategy[Message]:
     return st.tuples(*parts).map(lambda values: (address, *values))
 
@@ -227,7 +244,9 @@ jobs = st.one_of(
     message("/b_free", buffers),
     message("/b_zero", buffers),
     message("/b_gen", buffers, st.sampled_from(["sine1", "unknown"]), st.just(2), values),
-    message("/d_free", st.sampled_from(["tone", "bare", "unknown"])),
+    st.lists(st.sampled_from(["tone", "tone.low", "bare", "unknown"]), min_size=1, max_size=3).map(
+        lambda names: ("/d_free", *names)
+    ),
     st.just(("/d_recv", DEFINITIONS)),
 )
 
@@ -324,6 +343,59 @@ def test_removing_definitions(pair: Pair) -> None:
         [("/n_free", 1000)],
         [("/s_new", "tone", 1002, 0, 0)],
     )
+
+
+ONE_OF_EACH: list[Message] = [
+    ("/s_new", name, 1000 + i, 0, 0) for i, name in enumerate(["tone", "tone.low", "bare"])
+]
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        "tone",
+        "tone.low",
+        "tone tone",
+        "tone.low tone",
+        "tone tone.low",
+        "bare unknown",
+        "tone.loud",
+    ],
+)
+def test_freeing_variants(pair: Pair, names: str) -> None:
+    """A definition takes its variants with it, and a variant can go by itself."""
+    reset(pair)
+    together(pair, ("/d_free", *names.split()), *ONE_OF_EACH)
+    same(
+        pair,
+        [("/status",)],
+        [("/g_freeAll", 0)],
+        ONE_OF_EACH,
+        [("/g_freeAll", 0)],
+        [("/d_recv", DEFINITIONS)],
+        [("/status",)],
+        ONE_OF_EACH,
+    )
+
+
+@pytest.mark.parametrize("is_new", [True, False])
+def test_freeing_a_definition_as_another_arrives(pair: Pair, is_new: bool) -> None:
+    """The one that goes is the one that the server had at that moment."""
+    reset(pair)
+    if is_new:
+        same(pair, [("/d_free", "tone")])
+    together(pair, ("/d_recv", DEFINITIONS), ("/d_free", "tone"))
+    same(pair, ONE_OF_EACH, [("/status",)])
+
+
+def test_freed_definitions_stay_away(pair: Pair) -> None:
+    """The list of definitions that brings in a new one was made before the other was
+    freed."""
+    reset(pair)
+    then = message_bytes("/s_new", "tone", 1000, 0, 0)
+    heard = together(pair, ("/d_recv", OTHER, then), ("/d_free", "tone"))
+    assert ("/fail", "/s_new", "SynthDef not found") in heard
+    same(pair, [("/s_new", "other", 1001, 0, 0)], [("/d_free", "other")])
 
 
 def test_members(pair: Pair) -> None:
@@ -500,6 +572,16 @@ def test_forgetting_all_definitions(ours: Engine) -> None:
     ours.ask(("/d_recv", DEFINITIONS))
     heard = ours.ask(("/n_free", 1000), ("/s_new", "tone", 1000, 0, 0))
     assert [reply[:2] for reply in heard] == [("/n_end", 1000), ("/n_go", 1000)]
+
+
+def test_forgetting_all_definitions_as_another_arrives(ours: Engine) -> None:
+    then = message_bytes("/s_new", "tone", 1000, 0, 0)
+    ours.send_bundle(None, ("/d_recv", OTHER, then), ("/d_freeAll",))
+    missing = ("/fail", "/s_new", "SynthDef not found")
+    assert ours.replies() == [missing, ("/done", "/d_recv")]
+    assert ours.ask(("/s_new", "tone", 1001, 0, 0)) == [missing]
+    assert ours.ask(("/s_new", "other", 1002, 0, 0)) == [("/n_go", 1002, 0, -1, -1, 0)]
+    ours.ask(("/d_free", "other"))
 
 
 def test_bundle_inside_a_bundle(ours: Engine) -> None:

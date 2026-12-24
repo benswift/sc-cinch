@@ -16,9 +16,9 @@ import record (
   Value, ControlBus, AudioBus)
 import request as request
 import request (
-  Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, Begin, Adjust, Refuse, Part, Given,
-  FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Job, DefineSynths, LoadSynths, LoadFolder,
-  ForgetSynths, ForgetAllSynths, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Sync, Notify,
+  Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
+  Adjust, Refuse, Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Job,
+  DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Sync, Notify,
   Errors, Dumping, Quit, Refusal, NoSuchCommand, WrongArguments, WrongPlace, WrongCount, TooManyNumbers)
 import text/strconv as strconv
 import word as word
@@ -79,7 +79,7 @@ requests-of name arguments = case name of
   "/d_load" -> with-path LoadSynths arguments
   "/d_loadDir" -> with-path LoadFolder arguments
   "/d_free" -> map forget-synths (all text arguments)
-  "/d_freeAll" -> Ok [Request { orders = [order ForgetTemplates 0], next = Begin ForgetAllSynths None }]
+  "/d_freeAll" -> Ok [Request { orders = [order ForgetTemplates 0], next = ClearAllSynths }]
   "/s_new" -> new-synth arguments
   "/s_noid" -> each-node ForgetId arguments
   "/s_get" -> ask-one ReadControls "/n_set" (singles control-place) arguments
@@ -251,12 +251,10 @@ with-path make arguments = case arguments of
   Cons (Text path) others -> begin (make path) others
   _ -> Err WrongArguments
 
--- | The definitions are gone for the audio thread at once. The control side then
--- clears up.
 forget-synths: List String -> List Request
 forget-synths names = [Request {
   orders = map (\definition -> Order { ..order ForgetTemplate 0, definition }) names,
-  next = Begin (ForgetSynths names) None
+  next = ClearSynths
 }]
 
 -- Questions

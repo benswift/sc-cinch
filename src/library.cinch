@@ -3,7 +3,8 @@
 --
 -- A job here changes nothing that the audio thread can see, apart from the samples of
 -- buffers. What it makes is handed over in a batch, and whatever that replaces comes
--- back the same way.
+-- back the same way. Nor does a job change the library, since that can change while
+-- the job is waiting for something.
 
 import abi/buffer as buffer
 import abi/types
@@ -22,27 +23,34 @@ import order (Order, order)
 import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
-  Job, DefineSynths, LoadSynths, LoadFolder, ForgetSynths, ForgetAllSynths, AllocateBuffer, FreeBuffer,
-  ZeroBuffer, Generate, Sync, Notify)
+  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Sync, Notify)
 import state as state
 import synthdef (SynthDef)
 import synthdef as synthdef
 import template as template
 import word as word
 
-export Library, Version (..), Product (..), Failure (..)
-export start, run, definition-count, in-use, free
+export Library, Definition, Version (..), Product (..), Failure (..), Change (..)
+export start, run, add, clear-up, clear-up-all, definition-count, versions-of, in-use, free
 
 data Library = {
   world: Ptr World,
   state: Ptr State,
-  definitions: Map String Definition
+  definitions: Map String Definition,
+  -- | The number of the last table of templates that went to the audio thread.
+  edition: I64
 }
 
 data Definition = {
   name: String,
+  -- | The number of the first table that it was in.
+  edition: I64,
+  -- | The definition itself, and then its variants.
   versions: List Version
 }
+
+versions-of: List Definition -> List Version
+versions-of definitions = concat-map (\d -> d.versions) definitions
 
 -- | A definition as it is, or one of its variants. The name of a variant is like
 -- "bell.soft".
@@ -59,12 +67,18 @@ data Version = {
 data Product = {
   -- | An order for the audio thread, and the memory that it swaps in.
   swap: Option (Order, Ptr Anything),
-  arrived: List Version,
-  -- | What no new synth can use, once the order has been carried out.
-  retired: List Version,
+  -- | Definitions to add to the library.
+  made: List Definition,
   -- | What to print.
   notes: List String,
   failure: Option Failure
+}
+
+-- | What came of a change to the library: an order for the audio thread and the memory
+-- that it swaps in, and what no new synth can use after that.
+data Change = {
+  swap: Option (Order, Ptr Anything),
+  retired: List Version
 }
 
 -- | What to tell the client, and what to print if that is not the same.
@@ -74,7 +88,7 @@ data Failure = {
 }
 
 nothing: Product
-nothing = Product { swap = None, arrived = [], retired = [], notes = [], failure = None }
+nothing = Product { swap = None, made = [], notes = [], failure = None }
 
 failed: String -> Product
 failed reason = Product { ..nothing, failure = Some (Failure { reason, note = None }) }
@@ -82,48 +96,46 @@ failed reason = Product { ..nothing, failure = Some (Failure { reason, note = No
 start: Ptr World -> Engine Library
 start w = do
   s <- state/of-world w
-  Library { world = w, state = s, definitions = table/empty }
+  Library { world = w, state = s, definitions = table/empty, edition = 0 }
 
 -- | How many definitions there are. Each variant counts as one.
 definition-count: Library -> I64
-definition-count library = size-of (concat-map (\d -> d.versions) (table/values library.definitions))
+definition-count library = size-of (versions-of (table/values library.definitions))
 
 size-of: forall a. List a -> I64
 size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
 
-run: Library -> Job -> [IO, ..Engine] (Library, Product)
+run: Library -> Job -> [IO, ..Engine] Product
 run library job = case job of
   DefineSynths file -> define library [file] []
   LoadSynths name -> do
     file <- fs/read (path/from-string name)
     case file of
       Ok raw -> define library [raw] []
-      Err _ -> (library, Product { ..nothing, failure = Some (Failure {
+      Err _ -> Product { ..nothing, failure = Some (Failure {
         reason = name,
         note = Some (string/concat-all ["File '", name, "' could not be opened"])
-      }) })
+      }) }
   LoadFolder name -> load-folder library name
-  ForgetSynths names -> remove library names True
-  ForgetAllSynths -> remove library (table/keys library.definitions) False
   AllocateBuffer i frames channels rate -> on-buffer library i (allocate library i frames channels rate)
   FreeBuffer i -> on-buffer library i (clear-buffer library i)
   ZeroBuffer i -> on-buffer library i (zero-buffer library i)
   Generate i name arguments -> on-buffer library i (generate library i name arguments)
   -- These are for the server itself.
-  Sync _ -> (library, nothing)
-  Notify _ _ -> (library, nothing)
+  Sync _ -> nothing
+  Notify _ _ -> nothing
 
 -- Definitions
 
-load-folder: Library -> String -> [IO, ..Engine] (Library, Product)
+load-folder: Library -> String -> [IO, ..Engine] Product
 load-folder library name = do
   let folder = path/from-string name
   found <- fs/list folder
   case found of
-    Err _ -> (library, Product { ..nothing, failure = Some (Failure {
+    Err _ -> Product { ..nothing, failure = Some (Failure {
       reason = name,
       note = Some (string/concat-all ["Could not load synthdefs. Directory '", name, "' does not exist"])
-    }) })
+    }) }
     Ok files -> do
       let wanted = filter (string/has-suffix ".scsyndef") files
       (contents, notes) <- read-each (map (\file -> path/join folder (path/from-string file)) wanted)
@@ -140,11 +152,10 @@ read-each paths = case paths of
       Ok raw -> (raw : contents, notes)
       Err _ -> (contents, string/concat-all ["File '", path/to-string p, "' could not be opened"] : notes)
 
-define: Library -> List Bytes -> List String -> [IO, ..Engine] (Library, Product)
+define: Library -> List Bytes -> List String -> [IO, ..Engine] Product
 define library files notes = do
   (made, problems) <- compile-files library files
-  if is-empty made then (library, Product { ..nothing, notes = append notes problems })
-    else change library library.definitions [] made (append notes problems)
+  Product { ..nothing, made, notes = append notes problems }
 
 compile-files: Library -> List Bytes -> [IO, ..Engine] (List Definition, List String)
 compile-files library files = case files of
@@ -164,7 +175,7 @@ compile-each library defs = case defs of
     made <- compile-versions library def ((name, synthdef/def-controls def) : synthdef/def-variants def) []
     (later, problems) <- compile-each library others
     case made of
-      Ok versions -> (Definition { name, versions } : later, problems)
+      Ok versions -> (Definition { name, edition = 0, versions } : later, problems)
       Err problem -> (later, string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem] : problems)
 
 -- | Make a template for a definition and for each of its variants.
@@ -189,37 +200,89 @@ label-for def name =
   let places = filter-map (\(control, i) -> map (\n -> (n, control)) (nat/checked-to-i64 i)) (synthdef/def-names def)
   in Label { name, controls = table/from-pairs places }
 
-remove: Library -> List String -> Bool -> [IO, ..Engine] (Library, Product)
-remove library names announced = do
-  let found = filter-map (\name -> table/lookup name library.definitions) names
-  let leaving = if announced then found else map silence found
-  let kept = foldl (\others name -> table/delete name others) library.definitions names
-  if is-empty leaving then (library, nothing) else change library kept leaving [] []
+-- | Add what a job has made. It can replace definitions that are here, and one new
+-- definition can replace another.
+add: Library -> List Definition -> [IO, ..Engine] (Library, Change)
+add library made = do
+  let edition = word/add library.edition 1
+  relate-all edition made
+  let (definitions, retired) = foldl arrive (library.definitions, []) (map (\d -> Definition { ..d, edition }) made)
+  change library definitions retired
 
-silence: Definition -> Definition
-silence d = Definition { ..d, versions = map (\v -> Version { ..v, is-announced = False }) d.versions }
+arrive: (Map String Definition, List Version) -> Definition -> (Map String Definition, List Version)
+arrive (definitions, replaced) d = case table/lookup d.name definitions of
+  Some old -> (table/insert d.name d definitions, append old.versions replaced)
+  None -> (table/insert d.name d definitions, replaced)
 
--- | Add some definitions to those that are kept. They can replace some of those, or
--- one another.
-change: Library -> Map String Definition -> List Definition -> List Definition -> List String -> [IO, ..Engine] (Library, Product)
-change library kept leaving arriving notes = do
-  let (definitions, replaced) = foldl arrive (kept, []) arriving
-  let versions = sort-by (comparing (\v -> v.number)) (concat-map (\d -> d.versions) (table/values definitions))
+-- | Note in each template which definition it belongs to.
+relate-all: I64 -> List Definition -> Engine Unit
+relate-all edition definitions = case definitions of
+  Nil -> ()
+  Cons d others -> do
+    case d.versions of
+      Nil -> ()
+      Cons main _ -> relate main.template edition d.versions
+    relate-all edition others
+
+relate: Ptr Template -> I64 -> List Version -> Engine Unit
+relate main edition versions = case versions of
+  Nil -> ()
+  Cons v others -> do
+    poke (template/main v.template) main
+    poke (template/edition v.template) edition
+    relate main edition others
+
+-- | Remove some templates that the audio thread has been told to forget. One that is
+-- not here any more has been replaced already.
+clear-up: Library -> List I64 -> [IO, ..Engine] (Library, Change)
+clear-up library templates =
+  let (kept, gone) = foldl part-with (table/values library.definitions, []) templates
+  in remove library kept gone
+
+-- | Remove the definition or the variant that a template is for. A definition takes its
+-- variants with it. Clients hear about whichever it was.
+part-with: (List Definition, List Version) -> I64 -> (List Definition, List Version)
+part-with (definitions, gone) template =
+  let
+    is-it = \v -> distance (null ()) v.template == template
+    parts = map (split is-it) definitions
+  in (filter-map (\(left, _) -> left) parts, append gone (concat-map (\(_, leaving) -> leaving) parts))
+
+-- | What is left of a definition, and what goes.
+split: (Version -> Bool) -> Definition -> (Option Definition, List Version)
+split is-it d = case d.versions of
+  Nil -> (None, [])
+  Cons main variants ->
+    if is-it main then (None, d.versions)
+    else
+      let
+        left = filter (\v -> not (is-it v)) variants
+        leaving = map (\v -> Version { ..v, is-announced = True }) (filter is-it variants)
+      in (Some (Definition { ..d, versions = main : left }), leaving)
+
+-- | Remove every definition that was in a table or in an earlier one. Clients don't
+-- hear about these.
+clear-up-all: Library -> I64 -> [IO, ..Engine] (Library, Change)
+clear-up-all library edition = do
+  let definitions = table/values library.definitions
+  let gone = versions-of (filter (\d -> d.edition <= edition) definitions)
+  remove library (filter (\d -> d.edition > edition) definitions) (map (\v -> Version { ..v, is-announced = False }) gone)
+
+remove: Library -> List Definition -> List Version -> [IO, ..Engine] (Library, Change)
+remove library kept gone =
+  if is-empty gone then (library, Change { swap = None, retired = [] })
+    else change library (table/from-pairs (map (\d -> (d.name, d)) kept)) gone
+
+-- | Make a table of the definitions as they are now for the audio thread.
+change: Library -> Map String Definition -> List Version -> [IO, ..Engine] (Library, Change)
+change library definitions retired = do
+  let versions = sort-by (comparing (\v -> v.number)) (versions-of (table/values definitions))
   let count = size-of versions
+  let edition = word/add library.edition 1
   pairs <- allocation/allocate (word/mul count 16)
   write-pairs pairs versions
-  (Library { ..library, definitions }, Product {
-    swap = Some (order SwapTemplates count, pairs),
-    arrived = concat-map (\d -> d.versions) arriving,
-    retired = concat-map (\d -> d.versions) (append leaving replaced),
-    notes,
-    failure = None
-  })
-
-arrive: (Map String Definition, List Definition) -> Definition -> (Map String Definition, List Definition)
-arrive (definitions, replaced) d = case table/lookup d.name definitions of
-  Some old -> (table/insert d.name d definitions, old : replaced)
-  None -> (table/insert d.name d definitions, replaced)
+  let swap = Some (Order { ..order SwapTemplates count, target = edition }, pairs)
+  (Library { ..library, definitions, edition }, Change { swap, retired })
 
 write-pairs: Ptr Anything -> List Version -> Engine Unit
 write-pairs p versions = case versions of
@@ -248,11 +311,10 @@ foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64
 foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
 foreign import ccall "plugins_has_generator" plugins-has-generator: I64 -> I64 -> [IO] I64
 
-on-buffer: Library -> I64 -> ([IO, ..Engine] Product) -> [IO, ..Engine] (Library, Product)
+on-buffer: Library -> I64 -> ([IO, ..Engine] Product) -> [IO, ..Engine] Product
 on-buffer library i work = do
   count <- peek (world/buffer-count library.world)
-  product <- if i >= 0 && i < word/of-u32 count then work else failed "buffer number out of range"
-  (library, product)
+  if i >= 0 && i < word/of-u32 count then work else failed "buffer number out of range"
 
 -- | The control side's own record of a buffer, which generators work on.
 mirror-of: Library -> I64 -> Engine (Ptr Buffer)

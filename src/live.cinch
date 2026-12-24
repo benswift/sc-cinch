@@ -1,8 +1,8 @@
 -- The live server: it plays through the sound card, and listens to clients over UDP.
 --
 -- One loop does all of the work on the control side. It hears a packet or waits a
--- millisecond for one, deals with what the audio thread has sent back, and sends the
--- replies.
+-- millisecond for one, deals with what the audio thread has sent back, does some of
+-- the jobs that there are to do, and sends the replies.
 
 import abi/types
 import build as build
@@ -32,6 +32,7 @@ foreign import ccall "driver_start" driver-start: I64 -> [IO] I64
 foreign import ccall "driver_running" driver-running: [IO] I64
 foreign import ccall "driver_stop" driver-stop: [IO] Unit
 foreign import ccall "start_stamp" start-stamp: [IO] I64
+foreign import ccall "steady_seconds" steady-seconds: [IO] F64
 foreign import ccall "console_by_line" console-by-line: [IO] Unit
 
 -- | Run until a client says to quit. Returns why the server stopped or could not
@@ -66,7 +67,8 @@ play chosen socket w = do
   if word/eq started 0 then Some "JACK would not start"
     else do
       console/print-line "sccinch is ready"
-      last <- listen socket loaded
+      now <- steady-seconds
+      last <- listen socket loaded now
       driver-stop
       -- Nothing else uses the world now.
       after <- server/shut-down last
@@ -88,17 +90,50 @@ maybe-text found = case found of
   Ok text -> text
   Err _ -> ""
 
+-- | How many seconds the loop can spend on jobs before it goes round again.
+turn: F64
+turn = 0.001
+
+-- | How long jobs can wait while there are packets to hear.
+patience: F64
+patience = 0.005
+
+-- | A packet that takes less time than this was there already, and there may be more.
+no-time: F64
+no-time = 0.00005
+
+-- | `since` is when the jobs last had a turn.
 #[diverges]
-listen: net/UdpSocket -> Server -> [IO, ..Engine] Server
-listen socket engine = do
+listen: net/UdpSocket -> Server -> F64 -> [IO, ..Engine] Server
+listen socket engine since = do
+  before <- steady-seconds
   got <- net/udp-recv-from-timeout socket 65536
-  heard <- case got of
-    Ok (client, packet) -> hear engine client packet
-    Err _ -> engine
-  next <- server/attend heard
-  sent <- send-all socket next
+  now <- steady-seconds
+  (heard, is-behind) <- case got of
+    Ok (client, packet) -> do
+      next <- hear engine client packet
+      (next, flt-f64 (sub-f64 now before) no-time)
+    Err _ -> (engine, False)
+  attended <- server/attend heard
+  let wait = is-behind && flt-f64 (sub-f64 now since) patience
+  worked <- if wait then attended else work-until (add-f64 now turn) attended most-jobs
+  sent <- send-all socket worked
   playing <- driver-running
-  if server/is-finished sent || word/eq playing 0 then sent else listen socket sent
+  if server/is-finished sent || word/eq playing 0 then sent
+    else listen socket sent (if wait then since else now)
+
+-- | More jobs than there is time for in a turn.
+most-jobs: I64
+most-jobs = 100000
+
+#[decreases(count)]
+work-until: F64 -> Server -> I64 -> [IO, ..Engine] Server
+work-until end engine count =
+  if word/gt count 0 && server/has-work engine then do
+    next <- server/work engine
+    now <- steady-seconds
+    if flt-f64 now end then work-until end next (word/sub count 1) else next
+  else engine
 
 -- | Send what the server has for its clients.
 send-all: net/UdpSocket -> Server -> [IO] Server

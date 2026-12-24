@@ -23,6 +23,10 @@ data Next
   -- | Reply with what is in a group, and maybe the values of controls.
   | ReplyTree Bool
   | PrintTree Bool
+  -- | Clear up after the definitions that the orders took away. This doesn't wait for
+  -- jobs, because clients hear about it first.
+  | ClearSynths
+  | ClearAllSynths
   -- | Do something that the audio thread must not wait for, and then carry out the
   -- completion message, if there is one.
   | Begin Job (Option Bytes)
@@ -45,8 +49,6 @@ data Job
   | DefineSynths Bytes
   | LoadSynths String
   | LoadFolder String
-  | ForgetSynths (List String)
-  | ForgetAllSynths
   -- | A buffer, its frames and channels, and its sample rate, which is zero if it is
   -- the server's.
   | AllocateBuffer I64 I64 I64 F64

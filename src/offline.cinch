@@ -137,6 +137,7 @@ settle engine clock start turns =
     s <- state/of-world w
     audio/attend w s start (word/add start clock.step) clock.pace
     returns/hand-over s
-    next <- server/attend engine
+    attended <- server/attend engine
+    next <- server/work attended
     settle next clock start (word/sub turns 1)
   else engine

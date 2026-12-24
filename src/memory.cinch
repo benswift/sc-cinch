@@ -231,6 +231,14 @@ instance Stored F64
   poke (Ptr p) x = store-f64 p x
   stride _ = 8
 
+-- | A word that is zero for `False`.
+instance Stored Bool
+  peek (Ptr p) = do
+    word <- load-i64 p
+    word /= 0
+  poke (Ptr p) x = store-i64 p (if x then 1 else 0)
+  stride _ = 8
+
 instance Stored (Ptr b)
   peek (Ptr p) = do
     q <- load-i64 p

@@ -14,7 +14,7 @@ import record as record
 import reply (Answer)
 import word as word
 
-export Draft (..), draft, pack, answers, first-id, dispose
+export Draft (..), draft, pack, answers, first-id, ids, dispose
 
 -- | A batch before it is written down.
 data Draft = {
@@ -100,6 +100,22 @@ write-items a items = case items of
 -- thread has filled in the one that it found.
 first-id: Ptr Batch -> Engine I64
 first-id b = peek (record/id (record/records b))
+
+-- | The IDs in all of the records.
+ids: Ptr Batch -> Engine (List I64)
+ids b = do
+  count <- peek (record/length b)
+  ids-in (record/records b) count
+
+#[decreases(count)]
+ids-in: Ptr Record -> I64 -> Engine (List I64)
+ids-in r count =
+  if word/gt count 0 then do
+    found <- peek (record/id r)
+    next <- record/following r
+    others <- ids-in next (word/sub count 1)
+    found : others
+  else []
 
 -- | What the audio thread wrote in a batch, in order.
 answers: Ptr Batch -> Engine (List Answer)

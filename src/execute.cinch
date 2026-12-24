@@ -115,9 +115,7 @@ carry-out w s r = do
     SwapBuffer -> swap-buffer w s r
     SwapTemplates -> swap-templates s r
     ForgetTemplate -> forget-template s r
-    ForgetTemplates -> do
-      poke (state/template-count s) 0
-      True
+    ForgetTemplates -> forget-templates s r
     ClearSchedule -> clear-schedule s
     DescribeNode -> with-node s r (\n -> nodes/tell w s Described n)
     ReadControls -> read-controls s r
@@ -267,7 +265,21 @@ find-template s name = do
   table <- peek (state/templates s)
   count <- peek (state/template-count s)
   found <- lookup/find table count name
-  if word/eq found (-1) then null () else Ptr found
+  if word/eq found (-1) then null ()
+    else do
+      let t = Ptr found
+      gone <- is-gone s t
+      if gone then null () else t
+
+-- | Whether a client has freed a definition that is still in the table.
+is-gone: Ptr State -> Ptr Template -> Engine Bool
+is-gone s t = do
+  main <- peek (template/main t)
+  itself <- peek (template/is-forgotten t)
+  whole <- peek (template/is-forgotten main)
+  edition <- peek (template/edition t)
+  last <- peek (state/last-forgotten s)
+  itself || whole || edition <= last
 
 make-synth: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 make-synth w s r = do
@@ -555,27 +567,37 @@ swap-words p q count =
     swap-words (at p 1) (at q 1) (word/sub count 1)
   else ()
 
--- | Exchange the table of definitions with the one that the record points to, which
--- has as many entries as its ID says.
+-- | Exchange the table of definitions with the one that the record points to. Its ID
+-- is how many entries there are, and its target is the number of the table.
 swap-templates: Ptr State -> Ptr Record -> Engine Bool
 swap-templates s r = do
   old <- peek (state/templates s)
   new <- peek (record/pointer r)
   size <- peek (record/id r)
+  edition <- peek (record/target r)
   poke (state/templates s) new
   poke (state/template-count s) size
+  poke (state/edition s) edition
   poke (record/pointer r) old
   True
 
--- | Take one definition out of the table, so that no new synth can use it. The
--- control side frees it later.
+-- | Let no new synth use a definition or a variant. The control side clears it up
+-- later, and this tells it which template that is. By then there may be a new one with
+-- the same name.
 forget-template: Ptr State -> Ptr Record -> Engine Bool
 forget-template s r = do
   name <- peek (record/label r)
-  table <- peek (state/templates s)
-  count <- peek (state/template-count s)
-  i <- lookup/position table count name
-  if word/lt i 0 then () else store table (word/add (word/mul i 2) 1) (-1)
+  t <- find-template s name
+  if is-null t then () else poke (template/is-forgotten t) True
+  poke (record/id r) (distance (null ()) t)
+  True
+
+-- | The same for every definition in the table.
+forget-templates: Ptr State -> Ptr Record -> Engine Bool
+forget-templates s r = do
+  edition <- peek (state/edition s)
+  poke (state/last-forgotten s) edition
+  poke (record/id r) edition
   True
 
 -- | Give back everything that is waiting for its time.

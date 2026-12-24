@@ -16,7 +16,7 @@ import word as word
 export size, of-world
 export pool, index, index-mask, node-count, node-limit
 export last-node, next-id, current, scratch, scratch-count
-export templates, template-count
+export templates, template-count, edition, last-forgotten
 export outcome, culprit
 export commands, waiting, finished-first, finished-last, finished-count, mailbox
 export events, period, period-length, average-load, peak-load
@@ -71,6 +71,15 @@ templates s = offset s 80
 
 template-count: Ptr State -> Ptr I64
 template-count s = offset s 88
+
+-- | The number of that table. Each has a higher one than the last.
+edition: Ptr State -> Ptr I64
+edition s = offset s 160
+
+-- | The table that there was when a client last freed every definition. Those that
+-- were in it are gone, even if they are also in later ones.
+last-forgotten: Ptr State -> Ptr I64
+last-forgotten s = offset s 168
 
 -- | How the batch that is being carried out has gone so far.
 outcome: Ptr State -> Ptr Outcome

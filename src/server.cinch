@@ -2,9 +2,9 @@
 --
 -- Everything that a client asks for becomes a parcel of batches for the audio thread.
 -- The server remembers what each batch was for, and carries on when it comes back:
--- it replies, reports a failure, or does a job whose results go out in another
--- parcel. Nothing here waits. `live` and `offline` call `submit` and `attend`, and
--- send what collects in the outbox.
+-- it replies, reports a failure, or notes a job to do, whose results go out in another
+-- parcel. Nothing here waits. `live` and `offline` call `submit`, `attend` and `work`,
+-- and send what collects in the outbox.
 
 import abi/types
 import abi/world as world
@@ -18,11 +18,12 @@ import data/map as table
 import data/string as string
 import event (Event, Printed)
 import event as event
-import library (Library, Version)
+import library (Library, Version, Change)
 import library as library
 import memory
 import nodes as nodes
 import options (Options)
+import order (Order)
 import osc (Argument, Integer, Text, Message)
 import osc as osc
 import parcel (Parcel)
@@ -33,15 +34,16 @@ import record as record
 import reply (Label)
 import reply as reply
 import request (
-  Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, Begin, Adjust, Refuse, Job, DefineSynths,
-  LoadSynths, LoadFolder, ForgetSynths, ForgetAllSynths, AllocateBuffer, FreeBuffer, ZeroBuffer,
+  Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
+  Adjust, Refuse, Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer,
   Generate, Sync, Notify, Errors, Dumping, Quit, NoSuchCommand)
 import returns as returns
 import ring as ring
 import state as state
 import word as word
 
-export Server, start, submit, attend, shut-down, is-idle, world-of, dumping, is-finished, take-outbox, at-time
+export Server, start, submit, attend, has-work, work, shut-down, is-idle, world-of, dumping, is-finished
+export take-outbox, at-time
 
 data Server = {
   world: Ptr World,
@@ -53,6 +55,9 @@ data Server = {
   -- | How many of those are parts of jobs. A reply that says that everything so far is
   -- done has to wait for them.
   unfinished: I64,
+  -- | Jobs to do, oldest first, and then those that arrived later, newest first.
+  waiting: List Work,
+  arrived: List Work,
   -- | What to call the synths of each template, by its address.
   labels: Map I64 Label,
   -- | Templates that have been replaced or freed, and may still have synths.
@@ -100,6 +105,13 @@ data Duty
   -- | Nothing refers to these any more.
   | Bury (List Version)
 
+-- | A job, and what to do after it.
+data Work = {
+  errand: Errand,
+  job: Job,
+  completion: Option Bytes
+}
+
 start: Ptr World -> Options -> Engine Server
 start w o = do
   s <- state/of-world w
@@ -111,6 +123,8 @@ start w o = do
     errands = table/empty,
     next-ticket = 1,
     unfinished = 0,
+    waiting = [],
+    arrived = [],
     labels = table/empty,
     retired = [],
     members = [],
@@ -134,9 +148,10 @@ dumping server = server.dumping
 is-finished: Server -> Bool
 is-finished server = server.finished
 
--- | Whether everything that was sent to the audio thread has come back.
+-- | Whether everything that was sent to the audio thread has come back, and every job
+-- is done.
 is-idle: Server -> Bool
-is-idle server = is-empty (table/keys server.errands)
+is-idle server = is-empty (table/keys server.errands) && not (has-work server)
 
 -- | Set the time for what follows from a job.
 at-time: Server -> I64 -> Server
@@ -323,7 +338,17 @@ follow server errand next b = case next of
     found <- batch/answers b
     console/print (reply/tree-text (label-of server) found)
     server
-  Begin job completion -> begin server errand job completion
+  ClearSynths -> do
+    found <- batch/ids b
+    cleared <- library/clear-up server.library (filter (\address -> address /= 0) found)
+    let (library, change) = cleared
+    clear-up server library change
+  ClearAllSynths -> do
+    edition <- batch/first-id b
+    cleared <- library/clear-up-all server.library edition
+    let (library, change) = cleared
+    clear-up server library change
+  Begin job completion -> Server { ..server, arrived = Work { errand, job, completion } : server.arrived }
   Adjust setting -> case setting of
     Errors n -> Server { ..server, loud = if n == 0 then False else if n == 1 then True else server.loud }
     Dumping n -> Server { ..server, dumping = n }
@@ -411,23 +436,48 @@ tell server message = case message of
 
 -- Jobs
 
-begin: Server -> Errand -> Job -> Option Bytes -> [IO, ..Engine] Server
-begin server errand job completion = case job of
+-- | Whether there is a job to do.
+has-work: Server -> Bool
+has-work server = not (is-empty server.waiting && is-empty server.arrived)
+
+-- | Do the next job, if there is one.
+work: Server -> [IO, ..Engine] Server
+work server = case server.waiting of
+  Cons next others -> begin (Server { ..server, waiting = others }) next
+  Nil -> case reverse server.arrived of
+    Cons next others -> begin (Server { ..server, waiting = others, arrived = [] }) next
+    Nil -> server
+
+begin: Server -> Work -> [IO, ..Engine] Server
+begin server (Work { errand, job, completion }) = case job of
   Sync n -> conclude server errand [] (Some ("/synced", [Integer (saturating-i64-to-i32 n)]))
   Notify on wanted -> if on then join server errand wanted else leave server errand
   _ -> do
-    (changed, product) <- library/run server.library job
+    product <- library/run server.library job
     print-each product.notes
-    let labels = foldl (\found v -> table/insert (address-of v) v.label found) server.labels product.arrived
-    let next = Server { ..server, library = changed, labels }
     case product.failure of
-      Some failure -> complain next errand failure.reason [] failure.note
+      Some failure -> complain server errand failure.reason [] failure.note
       None -> do
-        let swap = case product.swap of
-              None -> []
-              Some (what, memory) -> [(Errand { ..errand, duty = Retire product.retired }, Draft { orders = [what], brings = Some memory })]
+        (next, change) <- take-in server product.made
+        let swaps = map (\swap -> hand-over errand swap (Retire change.retired)) (options [product.swap, change.swap])
         after <- completing errand completion
-        conclude next errand (append swap after) (done errand job)
+        conclude next errand (append swaps after) (done errand job)
+
+-- | Add the definitions that a job made.
+take-in: Server -> List library/Definition -> [IO, ..Engine] (Server, Change)
+take-in server made =
+  if is-empty made then (server, Change { swap = None, retired = [] })
+  else do
+    (library, change) <- library/add server.library made
+    let labels = foldl (\found v -> table/insert (address-of v) v.label found) server.labels (library/versions-of made)
+    (Server { ..server, library, labels }, change)
+
+options: forall a. List (Option a) -> List a
+options found = filter-map (\x -> x) found
+
+-- | Give the audio thread something that it has to swap for what it has.
+hand-over: Errand -> (Order, Ptr Anything) -> Duty -> (Errand, Draft)
+hand-over errand (what, memory) duty = (Errand { ..errand, duty }, Draft { orders = [what], brings = Some memory })
 
 -- | The batches for a completion message.
 completing: Errand -> Option Bytes -> [IO] List (Errand, Draft)
@@ -462,8 +512,6 @@ done errand job =
     FreeBuffer i -> with-buffer i
     ZeroBuffer i -> with-buffer i
     Generate i _ _ -> with-buffer i
-    ForgetSynths _ -> None
-    ForgetAllSynths -> None
     Sync _ -> None
     Notify _ _ -> None
 
@@ -516,6 +564,20 @@ find-member client members = case filter (\m -> m.client == client) members of
 
 -- Clearing up
 
+-- | Clients have freed some definitions. The audio thread knows, so no new synth can
+-- use them, but it still needs a table without them before their memory can go.
+clear-up: Server -> Library -> Change -> [IO, ..Engine] Server
+clear-up server library change = do
+  let changed = Server { ..server, library, retired = append server.retired change.retired }
+  sent <- case change.swap of
+    None -> changed
+    Some swap -> send changed changed.now [hand-over housekeeping swap (Follow Nothing)]
+  sweep sent
+
+-- | An errand that no client is waiting for.
+housekeeping: Errand
+housekeeping = Errand { client = "", name = "", definition = "", quiet = True, duty = Follow Nothing }
+
 -- | Look for retired templates whose last synth has ended. A list of nodes that is on
 -- its way back can still refer to one, so its memory has to wait until everything sent
 -- so far has come back.
@@ -527,7 +589,7 @@ sweep server =
     if is-empty unused then server
       else do
         let next = foldl tell-removed (Server { ..server, retired = used }) unused
-        send next next.now [(Errand { client = "", name = "", definition = "", quiet = True, duty = Bury unused }, draft [])]
+        send next next.now [(Errand { ..housekeeping, duty = Bury unused }, draft [])]
 
 sort-out: List Version -> Engine (List Version, List Version)
 sort-out versions = case versions of
