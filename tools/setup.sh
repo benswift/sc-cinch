@@ -48,7 +48,8 @@ fi
 seed=.work/cinch/seed
 stamp=$seed/target/release/sccinch-stamp
 runtime=$seed/runtime/target/release/libcinchruntime.a
-wanted="$revision $(rustc --version)"
+# The compiler looks for its library in the folder that it was built in.
+wanted="$revision $(rustc --version) $PWD"
 if [ "$(cat "$stamp" 2>/dev/null || true)" = "$wanted" ]; then
     # The compiler rebuilds its runtime when a source file is newer, and a
     # restored cache is older than a fresh checkout.
