@@ -24,7 +24,8 @@ import order (Order, order)
 import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
-  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Discard, Sync, Notify)
+  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Discard, Sync, Notify,
+  Quit)
 import state as state
 import synthdef (SynthDef)
 import synthdef as synthdef
@@ -141,6 +142,7 @@ run library job = case job of
   -- These are for the server itself.
   Sync _ -> nothing
   Notify _ _ -> nothing
+  Quit -> nothing
 
 -- Definitions
 

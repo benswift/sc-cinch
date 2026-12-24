@@ -40,7 +40,7 @@ import reply as reply
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
   Adjust, Refuse, Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer,
-  Generate, Discard, Sync, Notify, Errors, Dumping, Quit, NoSuchCommand)
+  Generate, Discard, Sync, Notify, Quit, Errors, Dumping, NoSuchCommand)
 import returns as returns
 import ring as ring
 import state as state
@@ -59,7 +59,7 @@ data Server (r: Region) = {
   -- | How many of those are parts of jobs. A reply that says that everything so far is
   -- done has to wait for them.
   unfinished: I64,
-  -- | Jobs to do, oldest first, and then those that arrived later, newest first.
+  -- | What to do next, oldest first, and then what arrived later, newest first.
   waiting: List Work,
   arrived: List Work,
   hand: Option (Hand r),
@@ -103,23 +103,34 @@ data Errand = {
 -- | What to do when a batch comes back.
 data Duty
   | Follow Next
-  -- | No new synth can use these now.
-  | Retire (List Version)
-  -- | Send a reply. This is for a job that is finished, and for whatever follows it.
-  | Report String (List Argument)
+  -- | Do the last part of a job when its turn comes. The jobs that have arrived by then go
+  -- first, and they can come from the completion message of this one or an earlier one.
+  | Conclude Last
   -- | Nothing refers to these any more.
   | Bury (List Version)
 
--- | A job, and what to do after it.
-data Work = {
-  errand: Errand,
-  job: Job,
-  completion: Option Bytes
-}
+-- | Something that waits for its turn.
+data Work = { errand: Errand, step: Step }
+
+data Step
+  -- | Do a job, and then what its completion message says.
+  | Start Job (Option Bytes)
+  | End Last
+
+-- | The last part of a job. It comes after the audio thread has given back what the job
+-- sent it.
+data Last
+  -- | Let go of some definitions. No new synth can use them now.
+  | Retire (List Version)
+  -- | Send the client a reply.
+  | Tell String (List Argument)
+  | StopServer
 
 -- | The job that has been started.
 data Hand (r: Region) = {
-  work: Work,
+  errand: Errand,
+  job: Job,
+  completion: Option Bytes,
   progress: Progress r,
   -- | Whether somebody is doing the chore that it is waiting for.
   is-given-out: Bool
@@ -234,8 +245,7 @@ expect server errand = Server {
 
 parts-of-jobs: Errand -> I64
 parts-of-jobs errand = case errand.duty of
-  Retire _ -> 1
-  Report _ _ -> 1
+  Conclude _ -> 1
   Follow _ -> 0
   Bury _ -> 0
 
@@ -315,7 +325,10 @@ finish-each server b count =
 discard-later: Server r -> List I64 -> Server r
 discard-later server samples =
   if is-empty samples then server
-  else Server { ..server, arrived = Work { errand = housekeeping, job = Discard samples, completion = None } : server.arrived }
+  else enqueue server housekeeping (Start (Discard samples) None)
+
+enqueue: Server r -> Errand -> Step -> Server r
+enqueue server errand step = Server { ..server, arrived = Work { errand, step } : server.arrived }
 
 finish: Server r -> Errand -> Ptr Batch -> [IO, Foreign r] Server r
 finish server errand b = do
@@ -332,10 +345,7 @@ finish server errand b = do
         Fine -> follow server errand next b
         Cancelled -> server
         _ -> explain server errand outcome culprit
-    Retire versions -> Server { ..server, retired = append server.retired versions }
-    Report address arguments -> do
-      swept <- sweep server
-      answer swept errand address arguments
+    Conclude last -> enqueue server errand (End last)
     Bury versions -> do
       library/free versions
       Server { ..server, labels = foldl (\labels v -> table/delete (address-of v) labels) server.labels versions }
@@ -370,13 +380,10 @@ follow server errand next b = case next of
     cleared <- library/clear-up-all server.library edition
     let (library, change) = cleared
     clear-up server library change
-  Begin job completion -> Server { ..server, arrived = Work { errand, job, completion } : server.arrived }
+  Begin job completion -> enqueue server errand (Start job completion)
   Adjust setting -> case setting of
     Errors n -> Server { ..server, loud = if n == 0 then False else if n == 1 then True else server.loud }
     Dumping n -> Server { ..server, dumping = n }
-    Quit -> do
-      told <- answer server errand "/done" [Text errand.name]
-      Server { ..told, finished = True }
   Refuse refusal -> do
     let reason = reply/refusal-text refusal
     let note = case refusal of
@@ -473,7 +480,7 @@ work server = case server.hand of
   Some hand -> case hand.progress of
     Paused rest -> do
       progress <- rest ()
-      move-on server hand.work progress
+      move-on server hand progress
     _ -> server
   None -> case server.waiting of
     Cons next others -> begin (Server { ..server, waiting = others }) next
@@ -498,32 +505,38 @@ carry-on server finding = case server.hand of
   Some hand -> case hand.progress of
     Waiting _ rest -> do
       progress <- rest finding
-      move-on server hand.work progress
+      move-on server hand progress
     _ -> server
 
-move-on: Server r -> Work -> Progress r -> [IO, Foreign r] Server r
-move-on server work progress = case progress of
-  Finished product -> finish-job (Server { ..server, hand = None }) work product
-  _ -> Server { ..server, hand = Some (Hand { work, progress, is-given-out = False }) }
+move-on: Server r -> Hand r -> Progress r -> [IO, Foreign r] Server r
+move-on server hand progress = case progress of
+  Finished product -> finish-job (Server { ..server, hand = None }) hand product
+  _ -> Server { ..server, hand = Some (Hand { ..hand, progress, is-given-out = False }) }
 
 begin: Server r -> Work -> [IO, Foreign r] Server r
-begin server work = case work.job of
-  Sync n -> conclude server work.errand [] (Some ("/synced", [Integer (saturating-i64-to-i32 n)]))
-  Notify on wanted -> if on then join server work.errand wanted else leave server work.errand
-  _ -> do
-    progress <- library/begin server.library work.job
-    move-on server work progress
+begin server (Work { errand, step }) = case step of
+  End last -> finish-off server errand last
+  Start job completion -> start-job server errand job completion
 
-finish-job: Server r -> Work -> Product -> [IO, Foreign r] Server r
-finish-job server (Work { errand, job, completion }) product = do
+start-job: Server r -> Errand -> Job -> Option Bytes -> [IO, Foreign r] Server r
+start-job server errand job completion = case job of
+  Sync n -> conclude server errand [] (Some (Tell "/synced" [Integer (saturating-i64-to-i32 n)]))
+  Notify on wanted -> if on then join server errand wanted else leave server errand
+  Quit -> conclude server errand [] (Some StopServer)
+  _ -> do
+    progress <- library/begin server.library job
+    move-on server (Hand { errand, job, completion, progress, is-given-out = False }) progress
+
+finish-job: Server r -> Hand r -> Product -> [IO, Foreign r] Server r
+finish-job server hand product = do
   print-each product.notes
   case product.failure of
-    Some failure -> complain server errand failure.reason [] failure.note
+    Some failure -> complain server hand.errand failure.reason [] failure.note
     None -> do
       (next, change) <- take-in server product.made
-      let swaps = map (\swap -> hand-over errand swap (Retire change.retired)) (options [product.swap, change.swap])
-      after <- completing errand completion
-      conclude next errand (append swaps after) (done errand job)
+      let give = \swap -> hand-over hand.errand swap (Conclude (Retire change.retired))
+      after <- completing hand.errand hand.completion
+      conclude next hand.errand (append (map give (options [product.swap, change.swap])) after) (done hand.errand hand.job)
 
 -- | Add the definitions that a job made.
 take-in: Server r -> List library/Definition -> [IO, Foreign r] (Server r, Change)
@@ -551,20 +564,28 @@ completing errand completion = case completion of
       console/print-line (string/concat "a completion message is damaged: " (reader/describe cause))
       []
 
--- | Send what follows from a job, and then the reply that says that it is finished.
--- The reply can go at once if nothing has to come before it.
-conclude: Server r -> Errand -> List (Errand, Draft) -> Option (String, List Argument) -> [IO, Foreign r] Server r
+-- | Send what follows from a job, and then its last part. That can be done at once if
+-- nothing has to come before it.
+conclude: Server r -> Errand -> List (Errand, Draft) -> Option Last -> [IO, Foreign r] Server r
 conclude server errand before last = case last of
   None -> send server server.now before
-  Some (address, arguments) ->
-    if is-empty before && server.unfinished == 0 then answer server errand address arguments
-    else send server server.now (append before [(Errand { ..errand, duty = Report address arguments }, draft [])])
+  Some part ->
+    if is-empty before && server.unfinished == 0 && not (has-work server) then finish-off server errand part
+    else send server server.now (append before [(Errand { ..errand, duty = Conclude part }, draft [])])
+
+finish-off: Server r -> Errand -> Last -> [IO, Foreign r] Server r
+finish-off server errand last = case last of
+  Retire versions -> sweep (Server { ..server, retired = append server.retired versions })
+  Tell address arguments -> answer server errand address arguments
+  StopServer -> do
+    told <- answer server errand "/done" [Text errand.name]
+    Server { ..told, finished = True }
 
 -- | What tells the client that a job is finished, for the commands that do that.
-done: Errand -> Job -> Option (String, List Argument)
+done: Errand -> Job -> Option Last
 done errand job =
   let
-    finished = \details -> Some ("/done", Text errand.name : details)
+    finished = \details -> Some (Tell "/done" (Text errand.name : details))
     with-buffer = \i -> finished [Integer (saturating-i64-to-i32 i)]
   in case job of
     DefineSynths _ -> finished []
@@ -577,6 +598,7 @@ done errand job =
     Discard _ -> None
     Sync _ -> None
     Notify _ _ -> None
+    Quit -> None
 
 print-each: List String -> [IO] Unit
 print-each lines = case lines of
@@ -587,8 +609,9 @@ print-each lines = case lines of
 
 -- Members
 
--- | A client can ask for an ID, and gets that one if it is free.
-join: Server r -> Errand -> Option I64 -> [IO, Foreign r] Server r
+-- | A client can ask for an ID, and gets that one if it is free. The reply does not wait
+-- for the last parts of earlier jobs.
+join: Server r -> Errand -> Option I64 -> [IO] Server r
 join server errand wanted = case find-member errand.client server.members of
   Some m -> complain server errand "notify: already registered\n" [Integer m.id] (Some "/notify : already registered")
   None -> case choose-id wanted server.free-ids of
@@ -600,7 +623,7 @@ join server errand wanted = case find-member errand.client server.members of
             members = append server.members [member],
             free-ids = filter (\other -> other /= id) server.free-ids
           }
-      conclude next errand [] (Some ("/done", [Text errand.name, Integer member.id, Integer (saturating-i64-to-i32 server.most-members)]))
+      answer next errand "/done" [Text errand.name, Integer member.id, Integer (saturating-i64-to-i32 server.most-members)]
 
 choose-id: Option I64 -> List I64 -> Option I64
 choose-id wanted free = case free of
@@ -609,7 +632,7 @@ choose-id wanted free = case free of
     Some id -> if any (\other -> other == id) free then Some id else Some first
     None -> Some first
 
-leave: Server r -> Errand -> [IO, Foreign r] Server r
+leave: Server r -> Errand -> [IO] Server r
 leave server errand = case find-member errand.client server.members of
   None -> complain server errand "not registered\n" [] (Some "not registered")
   Some member -> do
@@ -618,7 +641,7 @@ leave server errand = case find-member errand.client server.members of
           members = filter (\m -> m.client /= errand.client) server.members,
           free-ids = append server.free-ids [i32-to-i64 member.id]
         }
-    conclude next errand [] (Some ("/done", [Text errand.name]))
+    answer next errand "/done" [Text errand.name]
 
 find-member: String -> List Member -> Option Member
 find-member client members = case filter (\m -> m.client == client) members of

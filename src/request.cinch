@@ -61,11 +61,11 @@ data Job
   | Sync I64
   -- | Start or stop telling the client about nodes. It can ask for an ID.
   | Notify Bool (Option I64)
+  | Quit
 
 data Setting
   | Errors I64
   | Dumping I64
-  | Quit
 
 data Refusal
   | NoSuchCommand String

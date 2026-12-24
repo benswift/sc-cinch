@@ -125,7 +125,7 @@ requests-of name arguments = case name of
   "/notify" -> notify arguments
   "/error" -> map (\(n, _) -> [adjust (Errors n)]) (next-whole arguments)
   "/dumpOSC" -> map (\(n, _) -> [adjust (Dumping n)]) (next-whole arguments)
-  "/quit" -> Ok [adjust Quit]
+  "/quit" -> Ok [later Quit]
   "/status" -> Ok [status]
   "/version" -> Ok [Request { orders = [], next = Reply "/version.reply" (map Given version) }]
   _ -> Err (NoSuchCommand name)

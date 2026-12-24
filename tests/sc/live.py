@@ -165,9 +165,10 @@ class Engine:
         """What the server has printed since the last time."""
         return self.output.read().decode(errors="replace")
 
-    def quit(self) -> list[Message]:
-        """Tell the server to stop, and return its last words."""
-        self.send(("/quit",))
+    def quit(self, *before: Message) -> list[Message]:
+        """Tell the server to stop, straight after some other messages, and return its
+        last words."""
+        self.send(*before, ("/quit",))
         self.process.wait(10)
         return self.receive(0.05)
 

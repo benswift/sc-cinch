@@ -64,9 +64,11 @@ def queue(reply: Message) -> str:
     how the kinds will be mixed."""
     if re.fullmatch(r"/n_(go|end|on|off|move|info)", reply[0]):
         return "nodes"
-    return {"/done": "jobs", "/d_removed": "jobs", "/tr": "synths", "/hey": "synths"}.get(
-        reply[0], "answers"
-    )
+    if reply[0] in ("/done", "/synced", "/d_removed"):
+        return "jobs"
+    if reply[0] == "/fail" and reply[1] in ("/b_gen", "/d_load", "/d_loadDir", "/notify"):
+        return "jobs"
+    return "synths" if reply[0] in ("/tr", "/hey") else "answers"
 
 
 def sort_out(replies: list[Message]) -> dict[str, list[Message]]:

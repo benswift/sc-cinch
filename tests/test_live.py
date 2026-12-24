@@ -137,6 +137,36 @@ def test_commands(pair: Pair, script: list[list[Message]]) -> None:
     same(pair, *script)
 
 
+# Jobs that can have a completion message.
+parents = st.one_of(
+    message("/b_alloc", buffers, st.sampled_from([8, 30_000]), st.just(1)),
+    message("/b_free", buffers),
+    message("/b_zero", buffers),
+    st.just(("/d_recv", OTHER)),
+    st.just(("/d_load", "/nowhere/tone.scsyndef")),
+    st.just(("/d_loadDir", "/nowhere")),
+)
+# The numbers are below those that the tests use to find out when a server has finished.
+mixes = st.recursive(
+    st.one_of(
+        parents,
+        message("/sync", st.integers(-99, -1)),
+        message("/b_gen", buffers, st.sampled_from(["sine1", "unknown"]), st.just(2), values),
+    ),
+    lambda inner: st.tuples(parents, inner).map(lambda two: (*two[0], message_bytes(*two[1]))),
+    max_leaves=3,
+)
+
+
+@given(st.lists(mixes, min_size=1, max_size=5))
+def test_jobs_in_jobs(pair: Pair, script: list[Message]) -> None:
+    """Every reply about a job comes in its turn, and so do those about the jobs in
+    completion messages. The order would vary if these were sent one by one, since an
+    audio block can start between two of them."""
+    reset(pair)
+    together(pair, *script)
+
+
 def build_tree(pair: Pair) -> None:
     """Groups inside groups, and synths with arrays, buses and hidden IDs."""
     same(
@@ -179,6 +209,14 @@ def test_done_actions(pair: Pair, action: int) -> None:
         ("/b_alloc", 0, 8, 1, message_bytes("/b_query", 0)),
         ("/b_alloc", 0, 8, 1, message_bytes("/b_free", 0, message_bytes("/b_alloc", 0, 4))),
         ("/b_alloc", 0, 8, 1, message_bytes("/b_alloc", 1, 4, 1, message_bytes("/sync", 9))),
+        (
+            "/b_alloc",
+            0,
+            8,
+            1,
+            message_bytes("/b_alloc", 1, 1_000_000, 1, message_bytes("/sync", 9)),
+        ),
+        ("/b_alloc", 0, 8, 1, message_bytes("/sync", 9)),
         ("/b_alloc", 0, 8, 1, message_bytes("/nonsense")),
         ("/b_alloc", 0, 8, 1, message_bytes("/n_free", MISSING)),
         ("/b_alloc", 0, 8, 1, b""),
@@ -322,7 +360,20 @@ def test_errors_turned_off(pair: Pair) -> None:
         same(pair, [wrong])
 
 
-def test_quitting(jack: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [],
+        [
+            ("/b_alloc", 0, 2_000_000, 1),
+            ("/b_gen", 0, "sine1", 7, 1.0),
+            ("/sync", 5),
+            ("/b_zero", 0),
+        ],
+    ],
+)
+def test_quitting(jack: str, tmp_path: Path, jobs: list[Message]) -> None:
+    """The jobs that were sent before are done first."""
     with both(jack, tmp_path) as engines:
         for engine in engines:
             engine.ask(("/notify", 1), ("/d_recv", DEFINITIONS))
@@ -331,7 +382,7 @@ def test_quitting(jack: str, tmp_path: Path) -> None:
                 ("/s_new", "tone", 1000, 0, 100),
                 ("/s_new", "bare", 1001, 1, 0),
             )
-        theirs, ours = (sort_out(engine.quit()) for engine in engines)
+        theirs, ours = (sort_out(engine.quit(*jobs)) for engine in engines)
         assert ours == theirs
         assert [engine.process.returncode for engine in engines] == [0, 0]
 
