@@ -314,16 +314,14 @@ functions that can reach one with the mark.
 
 ## Possible compiler bugs
 
-- A program can crash when a `case` matches on an enum that another `case` chose.
-  [Podunk's notes](https://github.com/benswift/podunk/blob/main/CINCH.md) have a
-  program that shows it, which crashes with this revision too. The functions here
-  that decode an enum from a number aren't affected, because each branch is a plain
-  constructor.
+The seed has all of these, in the revision used here and in `c8348fcc`, the newest on
+25 December 2026. Cinch's self-hosted compiler has the first three in `c8348fcc`.
+
 - `#[no-alloc]` and `#[alloc("bounded(0)")]` accept functions that allocate, as
   described above.
-- A continuation can be resumed twice if it has been stored first. The reference says
-  in chapters 9 and 10 that this is an error. This program compiles, and exits with
-  32:
+- A continuation can be resumed twice if it has been stored or passed to a function
+  first. The reference says in chapters 9 and 10 that this is an error. This program
+  compiles, and exits with 32:
 
   ```cinch
   effect Ask
@@ -353,10 +351,14 @@ functions that can reach one with the mark.
   With `data %1 Packet | Packet Bytes`, a task can send a packet through a channel,
   keep the `Bytes` and write to it while the other task reads it. Without the `%1`
   it's an error, as the reference says.
+- A program can crash when a `case` matches on an enum that another `case` chose.
+  [Podunk's notes](https://github.com/benswift/podunk/blob/main/CINCH.md) have a
+  program that shows it. The functions here that decode an enum from a number aren't
+  affected, because each branch is a plain constructor.
 - Whether a loop in a task counts as one that can be cancelled depends on the order of
   the file, as described above.
 - A type of your own called `Task` gives an error about linear values. The error
   doesn't mention that the name is taken.
 - When a machine fails a check, the steps show an enum as a number.
-- In one failed liveness check, the steps didn't go through the state that the
-  property starts from.
+- When a liveness check fails, the steps may not go through the state that the property
+  starts from.
