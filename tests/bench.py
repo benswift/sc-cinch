@@ -7,6 +7,7 @@ which takes about five minutes.
 import os
 import re
 import resource
+import socket
 import statistics
 import subprocess
 import sys
@@ -24,8 +25,8 @@ from numpy.typing import NDArray
 
 from sc.live import JACK_ROOT, RATE, Engine, jack_server, running
 from sc.osc import Message, Score, decode
-from sc.render import ROOT, SCCINCH, SCSYNTH, render
-from sc.synthdef import SynthDef, synthdef_file
+from sc.render import BLOCK, ROOT, SCCINCH, SCSYNTH, render
+from sc.synthdef import KR, SynthDef, synthdef_file
 
 ENGINES = (SCSYNTH, SCCINCH)
 
@@ -192,8 +193,8 @@ def send_jobs(engine: Engine, stop: threading.Event) -> None:
 SCENARIOS = {
     "no synths": stay_quiet,
     "800 synths": stay_quiet,
-    "and 2,000 more a second": send_commands,
-    "and slow jobs": send_jobs,
+    "800 synths, and 2,000 more a second": send_commands,
+    "800 synths, and slow jobs": send_jobs,
 }
 
 
@@ -276,9 +277,10 @@ def callbacks(_: Path) -> None:
     allowed to have real-time priority."""
     stopwatch = build_stopwatch()
     names = [engine.name for engine in ENGINES]
-    columns = [f"{name} {what}" for name in names for what in ("median", "99.9%", "longest")]
-    heading("While there are", *columns, "waits", "page faults")
+    heading("With", *names)
+    waits, faults = np.zeros(2, int), np.zeros(2, int)
     first, second = two_cores()
+    count = 0
     with ProcessPoolExecutor() as pool:
         for scenario in SCENARIOS:
             halves = []
@@ -289,14 +291,15 @@ def callbacks(_: Path) -> None:
                 ]
                 halves.append([job.result() for job in jobs])
             found = [np.concatenate(engine) for engine in zip(*halves, strict=True)]
-            cells = [
-                f"{x:.0f}" for c in found for x in np.percentile(c["processor"], [50, 99.9, 100])
-            ]
-            waits, faults = ([str(c[what].sum()) for c in found] for what in ("waits", "faults"))
-            row(scenario, *cells, " and ".join(waits), " and ".join(faults))
+            shares = [np.percentile(c["processor"], [50, 99.9, 100]) for c in found]
+            row(scenario, *(", ".join(f"{x:.0f}" for x in share) for share in shares))
+            waits += [c["waits"].sum() for c in found]
+            faults += [c["faults"].sum() for c in found]
+            count += min(len(c) for c in found)
+    print(f"\nIn {count} calls: waits {waits}, page faults {faults}")
 
 
-# Delays: how long a command takes when a slow job was sent just before it
+# Delays: what happens to a synth that is sent while a slow job is going on
 
 FRAMES = 20_000_000
 JOBS: dict[str, list[Message]] = {
@@ -308,33 +311,63 @@ JOBS: dict[str, list[Message]] = {
 }
 
 
-def delay(engine: Engine, node: int, jobs: list[Message]) -> float:
-    """The milliseconds until a client hears that a new group is in the tree."""
-    engine.ask(("/b_alloc", 6, FRAMES, 1))
-    engine.receive(0.02)
+def clock() -> SynthDef:
+    """Count blocks on control bus 0."""
+    d = SynthDef("clock")
+    d.out(0.0, d.kr("Phasor", 0.0, 1.0, 0.0, 1e7, 0.0), rate=KR)
+    return d
+
+
+def mark() -> SynthDef:
+    """Copy that count to bus 1, in the first block that the synth runs in."""
+    d = SynthDef("mark")
+    d.out(1.0, d.kr("Latch", d.kr("In", 0.0), d.kr("Impulse", 0.0, 0.0)), rate=KR)
+    return d
+
+
+def start(engine: Engine, node: int, jobs: list[Message], gap: float) -> tuple[float, float]:
+    """Send a synth some time after the jobs. Returns the engine's time when it started,
+    counted from when it was sent, and how long it took the client to hear of it. The
+    engine's time has some other starting point."""
     engine.send(*jobs)
-    start = time.monotonic()
-    engine.send(("/g_new", node, 0, 0))
+    time.sleep(gap)
+    sent = time.monotonic()
+    engine.send(("/s_new", "mark", node, 1, 0))
     engine.socket.settimeout(20.0)
     while decode(engine.socket.recv(65536))[:2] != ("/n_go", node):
         pass
-    taken = time.monotonic() - start
+    heard = time.monotonic() - sent
     engine.replies()
-    return 1000 * taken
+    blocks = next(reply[2] for reply in engine.ask(("/c_get", 1)) if reply[0] == "/c_set")
+    assert isinstance(blocks, float)
+    engine.ask(("/n_free", node))
+    return blocks * BLOCK / RATE - sent, heard
 
 
 def delays(folder: Path) -> None:
+    """A synth that is sent when nothing else is going on shows how the clocks compare."""
     found: dict[str, list[str]] = {title: [] for title in JOBS}
     with jack_server() as jack:
         for program in ENGINES:
             with running(program, jack, folder) as engine:
-                engine.ask(("/notify", 1), ("/b_alloc", 5, FRAMES, 1))
-                for i, (title, jobs) in enumerate(JOBS.items()):
-                    times = [delay(engine, 1000 + 100 * i + n, jobs) for n in range(9)]
-                    found[title].append(
-                        f"{statistics.median(times):.1f} (at most {max(times):.1f})"
-                    )
-    heading("Job", *(engine.name for engine in ENGINES))
+                # There is a message for each definition that is replaced.
+                engine.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2**22)
+                engine.ask(("/notify", 1), ("/d_recv", synthdef_file([clock(), mark()])))
+                engine.ask(("/s_new", "clock", 999, 0, 0), ("/b_alloc", 5, FRAMES, 1))
+                for title, jobs in JOBS.items():
+                    late, heard = [], []
+                    for i in range(20):
+                        engine.ask(("/b_alloc", 6, FRAMES, 1))
+                        usual, _ = start(engine, 1000, [], 0.01)
+                        started, answered = start(engine, 1000, jobs, 0.0005 * i)
+                        late.append(1000 * (started - usual))
+                        heard.append(1000 * answered)
+                    for times in (late, heard):
+                        found[title].append(
+                            f"{statistics.median(times):.1f} (at most {max(times):.1f})"
+                        )
+    columns = [f"{engine.name} {what}" for engine in ENGINES for what in ("starts late", "tells")]
+    heading("During", *columns)
     for title, cells in found.items():
         row(title, *cells)
 
