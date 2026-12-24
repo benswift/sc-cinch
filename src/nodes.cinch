@@ -23,8 +23,8 @@ import word as word
 export find, make-group, register, end, release, empty, deep-free, pause, wake
 export next-within, step-limit, contains, run-tree
 
--- | More steps than any walk through the tree can need. It enters and leaves each
--- node at most once, and takes two steps for each.
+-- | More steps than any walk through the tree can need. A walk comes to each node
+-- once and leaves each group once.
 step-limit: Ptr State -> Engine I64
 step-limit s = do
   count <- peek (state/node-count s)
