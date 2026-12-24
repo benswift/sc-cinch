@@ -19,4 +19,6 @@ writing Cinch.
 - When sccinch differs from scsynth on purpose, add it to the README's list and
   to a test.
 - Put findings about Cinch in CINCH.md. Ben decides what goes upstream.
+- The tables in CINCH.md come from `mise run bench`. Run it again after a change to
+  what the audio thread or the live server does in a block or a command.
 - Commit small increments locally with scoped subjects. Leave pushing to Ben.

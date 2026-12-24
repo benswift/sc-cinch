@@ -1,34 +1,74 @@
 # Cinch for real-time audio
 
-These notes come from writing sccinch's audio engine in
-[Cinch](https://cinch.systems/). They cover the compiler revision in
-`tools/cinch-revision`, built from its Rust seed. Try a small program before
-relying on them with another revision.
+These notes come from writing sccinch in [Cinch](https://cinch.systems/). They cover
+the compiler revision in `tools/cinch-revision`, built from its Rust seed. Try a
+small program before relying on them with another revision.
 
 An audio thread has about a millisecond to compute each block of samples, and a
 late block is an audible click. Code on that thread can't wait for another thread,
 open a file or ask the operating system for memory. The compiler checks some of
 this, and `tests/test_audio_path.py` checks the rest in the machine code.
 
+The control thread answers clients. It should take a few milliseconds at most,
+whatever else the server is doing.
+
 ## Speed
 
-This is the processor time that scsynth 3.13.0 and sccinch take to render the
-same scores with the same plugins, on one core of an AMD Threadripper 7960X. The
-figures are nanoseconds per unit generator per block: the median of five runs, with
-the range in brackets.
+`mise run bench` times sccinch and scsynth 3.13.0 side by side, with the same
+plugins. These figures are from an AMD Threadripper 7960X that was doing other work
+too.
+
+Rendering a score takes this much processor time, in nanoseconds per unit generator
+per block. Each figure is the median of nine runs, with the range in brackets.
 
 | Synths | Block size | scsynth | sccinch |
 | --- | --- | --- | --- |
-| 40 of 103 units | 64 | 5.70 (5.49 to 5.75) | 4.71 (4.49 to 4.99) |
-| 1,000 of 4 units | 64 | 17.3 (16.9 to 17.7) | 19.9 (19.5 to 20.2) |
-| 200 of 4 units | 1 | 3.52 (3.39 to 3.61) | 2.99 (2.74 to 3.13) |
+| 40 of 103 units | 64 | 5.55 (5.43 to 6.21) | 5.06 (4.55 to 5.17) |
+| 800 of 8 units, newest first | 64 | 31.17 (30.98 to 31.42) | 31.07 (30.78 to 31.96) |
+| 800 of 8 units, in no order | 64 | 33.11 (32.93 to 34.63) | 32.73 (32.54 to 34.94) |
+| 1,000 of 4 units, newest first | 64 | 17.31 (16.85 to 18.24) | 18.65 (17.89 to 18.92) |
+| 1,000 of 4 units, in no order | 64 | 22.02 (21.53 to 23.03) | 21.72 (21.08 to 22.78) |
+| 200 of 4 units | 1 | 3.47 (3.31 to 3.76) | 3.18 (3.10 to 3.31) |
 
 With blocks of 64 the plugins do most of the work, and both engines call the same
-ones. Each of the 1,000 synths costs sccinch about 10 ns more per block. That may
-be down to how a synth is laid out in the cache, which hasn't been checked.
+ones.
 
-`cinch build` doesn't optimise by default. Without `--opt-level 3` the figures for
-sccinch are 6.88, 30.2 and 13.4 ns. The option takes a build from 10 seconds to 20.
+Each of JACK's calls to the audio thread takes this much processor time, in
+microseconds. A call computes 64 samples, so it has to finish within 1,333. The
+figures are the median, the 99.9th percentile and the longest of about 22,500 calls.
+
+| With | scsynth | sccinch |
+| --- | --- | --- |
+| no synths | 5, 11, 23 | 1, 7, 35 |
+| 800 synths | 235, 378, 508 | 231, 395, 502 |
+| 800 synths, and 2,000 more a second | 247, 429, 560 | 242, 466, 550 |
+| 800 synths, and slow jobs | 223, 507, 533 | 219, 494, 510 |
+
+Neither audio thread ever stopped to wait for something. scsynth's had one page fault
+and sccinch's had none. These figures leave out the time that other programs had the
+processor, because the audio threads ran without real-time priority.
+
+The next table is about a synth that a client sends while the server is doing a slow
+job. It shows how many milliseconds later than usual the synth starts, and how many it
+takes until the client hears that it has. These are the median and the longest of 20.
+
+| During | scsynth starts late | scsynth tells | sccinch starts late | sccinch tells |
+| --- | --- | --- | --- | --- |
+| nothing | 0.1 (at most 0.9) | 0.7 (at most 1.5) | 0.2 (at most 1.2) | 1.9 (at most 3.0) |
+| `/b_alloc`, 20 million frames | 0.2 (at most 0.8) | 19.7 (at most 25.9) | -0.2 (at most 1.0) | 1.6 (at most 2.0) |
+| `/b_gen`, 20 million frames | 0.3 (at most 0.8) | 243.5 (at most 261.4) | -0.1 (at most 0.6) | 1.7 (at most 3.0) |
+| `/b_free`, 20 million frames | 0.3 (at most 0.8) | 1.2 (at most 5.4) | 0.0 (at most 1.0) | 1.9 (at most 2.5) |
+| `/d_recv`, 500 definitions | 0.2 (at most 0.9) | 1.6 (at most 3.4) | 0.3 (at most 1.4) | 3.4 (at most 4.7) |
+
+The synth starts on time in both engines. scsynth doesn't tell the client until the job
+is done. sccinch tells it during the job, but takes about 1 ms longer than scsynth when
+there is no job, because its control thread looks for news from the audio thread once
+a millisecond. That is the shortest wait for a packet that `effect/net` allows. The
+same thread reads definitions, for a millisecond at a time, and that adds 1.5 ms.
+
+`cinch build` doesn't optimise by default. Without `--opt-level 3`, the 1,000 synths of 4
+units take 1.5 times as long, and those with blocks of one sample take 3.9 times as
+long. The option takes a build from 8 seconds to 27.
 
 ## An effect for the audio thread
 
@@ -49,11 +89,10 @@ cinch: 6:1: effect rows do not match: [Foreign AudioThread#150] vs [IO, ..?r172]
 `Foreign` is one of the compiler's own effects. A program can also declare a new
 one, and `effect Engine` gave the same checks with slower code. A handler can
 suspend a call that has a declared effect, so the compiler tests for that after
-each call that isn't inlined. The last row of the table took 4.28 ns with a
-declared effect and 2.85 ns with `Foreign`, from the same source. In an earlier
-version of the walk through the tree, the test also came after tail calls, so the
-stack grew with the number of nodes. Small programs with the same shape didn't do
-that.
+each call that isn't inlined. With blocks of one sample, the same source took half
+as long again. In an earlier version of the walk through the tree, the test also came
+after tail calls, so the stack grew with the number of nodes. Small programs with the
+same shape didn't do that.
 
 The type checker takes all `Foreign` effects to be the same, so audio code can call
 a function with `[Foreign Lib]`. The control side imports its C functions with
@@ -102,15 +141,21 @@ audio thread therefore has a limit. The walk through the tree stops after a numb
 of steps that depends on how many nodes there are. `#[diverges]` turns the proof
 off, and the audio modules don't use it.
 
-The proof knows what the `I64` primitives do and doesn't look inside other
-functions. `src/word.cinch` gives the primitives new names for that reason, where
-wrapping them in functions would have been more usual.
+The proof covers the `I64` primitives, but the compiler doesn't look inside other
+functions for it. `src/word.cinch` gives the primitives new names for that reason,
+where wrapping them in functions would have been more usual.
+
+Functions that call each other need a proof as well. The server had one that started a
+job, which could call one that ended a job, which called the first again to send the
+reply. That never went round twice, but the compiler can't tell when both take the same
+type. Now the last part of a job has a type of its own, and nothing in it can start a
+job.
 
 A function that calls itself last is compiled to a loop. `#[stack("constant")]`
 should check that, but it rejects a recursive call inside a `do` block, which is how
 every loop with an effect is written, `fill` included. The test looks for recursion
 in the machine code instead, and adds up the stack frames. The deepest path takes
-552 bytes, not counting the plugins.
+968 bytes, not counting the plugins.
 
 ## State machines
 
@@ -172,6 +217,83 @@ to be used exactly once. Losing one is a type error:
 cinch: 5:6: multiplicity %1: p must be used exactly once on every path, but is never used (in never.cinch)
 ```
 
+## Slow jobs
+
+Loading definitions and filling buffers can take longer than a client should have to
+wait. Each job is one function that gives its steps in the order that they happen,
+and the slow steps are operations of an effect:
+
+```cinch
+effect Slow
+  slowly: Chore -> [Slow] Finding
+```
+
+A handler stores the rest of the job in a data structure:
+
+```cinch
+begin library job = handle run library job with Slow
+  return product -> Finished product
+  slowly wanted resume rest -> Waiting wanted rest
+```
+
+The control thread gives the chore to a task through a channel, and goes on
+answering clients. It calls `rest` with the finding once that comes back. This works
+for a job that has the effects `IO` and `Foreign`, with and without optimisation.
+
+The task can still hold up the control thread, because the program's own thread runs
+tasks too. When `main` calls `poll-cancel`, its thread takes a task that is ready and
+stays with it until the task polls or waits, even if other threads have nothing to do.
+A chore does neither, so clients could wait 250 ms for one that filled a big buffer.
+Before each chore, the task therefore calls `poll-cancel` until `pthread_self` shows
+that it's on another thread.
+
+A task can't have the effect `Engine`, and a `Bytes` can't go through a channel. An
+address can, because the type checker sees it as a number. That lets a chore clear a
+buffer, and nothing checks whether another thread is using it.
+
+## Checks on tasks
+
+The compiler checks that a task can be cancelled. If a loop in a task might not end,
+it has to call `poll-cancel` or something like it each time round. This affects the
+rest of the program too:
+
+- A task can't use a function that is marked `#[diverges]` and doesn't check for
+  cancellation. The standard library has 1,621 functions with that mark. `sort-by` is
+  one, and `fs/read` calls one.
+- If a program starts a task and can reach such a function from anywhere, the
+  compiler follows every value to see what the task could call. For sccinch that ran
+  for more than six minutes without finishing, or stopped with an error about a
+  function that the task doesn't call. When there is no such function to reach, the
+  compiler skips this step.
+- The loop has to come before its caller in the file. This program compiles, and with
+  `main` first it's an error:
+
+```cinch
+#[diverges]
+work: I64 -> [IO r, Cancel r] Result Unit Unit
+work n = case poll-cancel () of
+  True -> Ok ()
+  False -> do
+    ioSleep 10
+    work n
+
+main: [Async r, IO r, Cancel r] Int
+main = do
+  ended <- withScope (\s -> do
+    t <- spawn s (work 0)
+    joinAllOrCancel s t)
+  case ended of
+    Ok _ -> 0
+    Err _ -> 1
+```
+
+- `recv-or-cancel` from `effect/channel` isn't enough, although the error suggests it.
+  Call `poll-cancel` as well.
+
+sccinch has loops of its own to read files, split text and format numbers. Each has a
+limit, so it doesn't need the mark. Setting `CINCH_DEBUG_VIRAL_DIVERGES=1` prints the
+functions that can reach one with the mark.
+
 ## Syntax and names
 
 - `F32` and the other fixed-width types have no `+`. The function names say what
@@ -182,6 +304,11 @@ cinch: 5:6: multiplicity %1: p must be used exactly once on every path, but is n
   type annotation.
 - `map` and the folds take pure functions only, so a loop with effects is written
   as a function.
+- Use `ignore` to drop a `Result`, because `_ <-` is an error.
+- In a function's signature, the name after `Foreign` is a variable. In a data
+  declaration it's fixed, so a type that stores a function with the effect `Engine`
+  has a region as a parameter, as in `data Progress (r: Region)`.
+- A module of your own called `text` hides the library's `text/binary`.
 - `cinch check` finds type errors. Errors in inline LLVM only show up in
   `cinch build`.
 
@@ -194,6 +321,40 @@ cinch: 5:6: multiplicity %1: p must be used exactly once on every path, but is n
   constructor.
 - `#[no-alloc]` and `#[alloc("bounded(0)")]` accept functions that allocate, as
   described above.
+- A continuation can be resumed twice if it has been stored first. The reference says
+  in chapters 9 and 10 that this is an error. This program compiles, and exits with
+  32:
+
+  ```cinch
+  effect Ask
+    ask: [Ask] Int
+
+  data Step
+    | Done Int
+    | Asked (Int -> Step)
+
+  begin: Int -> Step
+  begin n = handle n + ask with Ask
+    return x -> Done x
+    ask resume k -> Asked k
+
+  finish: Step -> Int -> Int
+  finish step answer = case step of
+    Done n -> n
+    Asked k -> case k answer of
+      Done n -> n
+      Asked _ -> 0
+
+  main: Int
+  main = let step = begin 1 in finish step 10 + finish step 20
+  ```
+
+- Two tasks can share a `Bytes` without any protection if it's inside a linear type.
+  With `data %1 Packet | Packet Bytes`, a task can send a packet through a channel,
+  keep the `Bytes` and write to it while the other task reads it. Without the `%1`
+  it's an error, as the reference says.
+- Whether a loop in a task counts as one that can be cancelled depends on the order of
+  the file, as described above.
 - A type of your own called `Task` gives an error about linear values. The error
   doesn't mention that the name is taken.
 - When a machine fails a check, the steps show an enum as a number.

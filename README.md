@@ -21,7 +21,7 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
   along with done actions, variants, bundles with times, completion messages and
   seeded noise. So do notifications, queries and the messages that synths send.
 - Commands that read or write sound files or go to a plugin (`/u_cmd`, `/cmd`) don't
-  work yet. Neither do `/n_trace` or the FFT units.
+  work yet. Neither do `/n_trace`, the FFT units or the option `-P`.
 - It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
@@ -29,7 +29,8 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
 The tests render the same scores with both engines and require every sample and
 every error message to match. They also run both as live servers, send them the same
 commands and require the same replies. Some of the scores and commands are random,
-and `mise run search` tries thousands of new ones.
+and `mise run search` tries thousands of new ones. `mise run bench` compares the speed
+of the two.
 
 ## Build and run
 
@@ -87,6 +88,15 @@ track of something.
 | `/d_loadDir` with a symbolic link to nowhere in the folder | the folder's definitions aren't loaded | the link is skipped |
 | a definition with the same name as a variant of another | the variant is lost | the variant can be used once the definition is freed |
 | `/s_getn` with a negative count | a reply that can't be decoded | error |
+
+sccinch also uses its own name in `/version.reply` and in JACK. It prints why it can't
+read a definition, and `/fail` says what is wrong with an unknown add action, where
+`scsynth` says `failed`. In a path for `/d_load`, a `?` stands for one character, and
+for one byte in `scsynth`.
+
+After JACK skips a period, bundles can start up to a millisecond out of place for the
+next few seconds, because JACK's estimate of when each period begins has to settle
+again. `scsynth` is accurate again within a second.
 
 A definition can still crash a plugin by giving a unit too few inputs, because
 plugins don't say how many they expect.
