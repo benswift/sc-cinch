@@ -93,7 +93,6 @@ reason-word r = case r of
   BesideRoot -> 8
   InsideItself -> 9
 
-#[noinline]
 reason-of: I64 -> Reason
 reason-of word = case word of
   0 -> NoSuchNode

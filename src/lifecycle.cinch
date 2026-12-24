@@ -32,7 +32,6 @@ waking phase = case phase of
 ending: Phase -> Phase
 ending _ = Ending
 
-#[noinline]
 phase-of: I64 -> Phase
 phase-of word =
   if word/eq word 0 then Awake

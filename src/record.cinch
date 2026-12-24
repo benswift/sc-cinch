@@ -137,7 +137,6 @@ number a = offset a 24
 bus: Ptr Assign -> Ptr I32
 bus a = offset a 28
 
-#[noinline]
 operation-of: I64 -> Operation
 operation-of word = case word of
   0 -> MakeSynth
@@ -187,7 +186,6 @@ instance Stored Operation
   poke p x = poke (cast p: Ptr I64) (operation-word x)
   stride _ = 8
 
-#[noinline]
 place-of: I64 -> Place
 place-of word = case word of
   0 -> First
@@ -211,7 +209,6 @@ instance Stored Place
   poke p x = poke (cast p: Ptr I64) (place-word x)
   stride _ = 8
 
-#[noinline]
 source-of: I64 -> Source
 source-of word = case word of
   0 -> Value
