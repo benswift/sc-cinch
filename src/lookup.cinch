@@ -10,11 +10,11 @@ export find
 
 -- | The value that goes with a key, or -1. The table is pairs of words, a key and
 -- then its value, in order of the keys.
-find: Ptr I64 -> I64 -> I64 -> [Engine] I64
+find: Ptr I64 -> I64 -> I64 -> Engine I64
 find pairs count key = search pairs key 0 count
 
 #[decreases(high - low)]
-search: Ptr I64 -> I64 -> I64 -> I64 -> [Engine] I64
+search: Ptr I64 -> I64 -> I64 -> I64 -> Engine I64
 search pairs key low high =
   let middle = word/add low (word/shr (word/sub high low) 1) in
   -- The middle is always in range. Testing it is how the checker learns that, and

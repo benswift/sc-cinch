@@ -80,7 +80,7 @@ records: Ptr Batch -> Ptr Record
 records b = offset b batch-size
 
 -- | The record after this one in its batch.
-following: Ptr Record -> [Engine] Ptr Record
+following: Ptr Record -> Engine (Ptr Record)
 following r = do
   n <- peek (count r)
   offset r (word/add header-size (word/mul n assign-size))

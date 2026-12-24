@@ -23,7 +23,6 @@ import state as state
 import synthdef (SynthDef, UnitSpec, Source, Audio, Scalar, Control, Demand)
 import synthdef as synthdef
 import template as template
-import tree as tree
 import wiring (Wiring)
 import wiring as wiring
 import word as word
@@ -79,7 +78,7 @@ find-class name = do
 hold: forall a. Bytes -> a -> a
 hold raw result = let _ = bytes/len raw in result
 
-parts-of: List UnitSpec -> [IO, Engine] Result Problem (List Part)
+parts-of: List UnitSpec -> [IO, ..Engine] Result Problem (List Part)
 parts-of units = case units of
   Nil -> Ok []
   Cons unit others -> do
@@ -110,7 +109,7 @@ plan controls wires parts =
   let
     p = to-word controls
     u = size-of parts
-    start = word/add tree/prefix-size (word/align-up graph/size 16)
+    start = word/align-up graph/size 16
     mapped = word/add start (word/align-up (word/mul p 4) 16)
     bus-offsets = word/add mapped (word/mul p 8)
     rates = word/add bus-offsets (word/mul p 4)
@@ -166,7 +165,7 @@ length-of: Ptr Builder -> Ptr I64
 length-of b = offset b 16
 
 -- | Store a pointer to another part of the image, and note where it is.
-refer: forall a. Ptr Builder -> Ptr (Ptr a) -> Ptr a -> [Engine] Unit
+refer: forall a. Ptr Builder -> Ptr (Ptr a) -> Ptr a -> Engine Unit
 refer b place target = do
   poke place target
   image <- peek (image-of b)
@@ -186,12 +185,12 @@ data Site = {
 }
 
 graph-at: Site -> Ptr Graph
-graph-at site = offset site.image tree/prefix-size
+graph-at site = cast site.image
 
 wire-at: Site -> Nat -> Ptr Wire
 wire-at site n = offset site.image (word/add site.layout.wires (word/mul (to-word n) wire/size))
 
-compile: Ptr World -> Ptr State -> SynthDef -> List F32 -> [IO, Engine] Result Problem (Ptr Template)
+compile: Ptr World -> Ptr State -> SynthDef -> List F32 -> [IO, ..Engine] Result Problem (Ptr Template)
 compile w s def controls = do
   parts <-? parts-of (synthdef/def-units def)
   limit <- peek (state/scratch-count s)
@@ -200,7 +199,7 @@ compile w s def controls = do
   if to-word needed > limit then Err (TooManyBuffers needed limit)
     else build w s def controls parts wiring
 
-build: Ptr World -> Ptr State -> SynthDef -> List F32 -> List Part -> Wiring -> [IO, Engine] Result Problem (Ptr Template)
+build: Ptr World -> Ptr State -> SynthDef -> List F32 -> List Part -> Wiring -> [IO, ..Engine] Result Problem (Ptr Template)
 build w s def controls parts wiring = do
   let control-count = length-nat controls
   let names = number-names control-count (synthdef/def-names def)
@@ -243,7 +242,7 @@ number-names controls names =
     place i = word/or (word/shl (to-word (saturating-sub (end-of i) i)) 32) (to-word i)
   in sort-by (comparing (\(number, _) -> number)) (map (\(name, i) -> (name-number name, place i)) names)
 
-write-names: Ptr I64 -> List (I64, I64) -> [Engine] Unit
+write-names: Ptr I64 -> List (I64, I64) -> Engine Unit
 write-names p names = case names of
   Nil -> ()
   Cons (number, i) others -> do
@@ -251,7 +250,7 @@ write-names p names = case names of
     store p 1 i
     write-names (at p 2) others
 
-write-graph: Site -> Ptr Template -> SynthDef -> List F32 -> I64 -> [Engine] Unit
+write-graph: Site -> Ptr Template -> SynthDef -> List F32 -> I64 -> Engine Unit
 write-graph site t def controls unit-count = do
   let g = graph-at site
   let n = (cast g: Ptr Node)
@@ -274,7 +273,7 @@ write-graph site t def controls unit-count = do
   poke (graph/random g) random
   write-controls b (offset site.image layout.controls) (offset site.image layout.mapped) controls
 
-write-controls: Ptr Builder -> Ptr F32 -> Ptr (Ptr F32) -> List F32 -> [Engine] Unit
+write-controls: Ptr Builder -> Ptr F32 -> Ptr (Ptr F32) -> List F32 -> Engine Unit
 write-controls b value source controls = case controls of
   Nil -> ()
   Cons x others -> do
@@ -282,7 +281,7 @@ write-controls b value source controls = case controls of
     refer b source value
     write-controls b (at value 1) (at source 1) others
 
-write-constants: Site -> List F32 -> Nat -> [Engine] Unit
+write-constants: Site -> List F32 -> Nat -> Engine Unit
 write-constants site constants n = case constants of
   Nil -> ()
   Cons x others -> do
@@ -292,7 +291,7 @@ write-constants site constants n = case constants of
     write-constants site others (n + 1)
 
 -- | Write the units from a position on. Returns how many run in every block.
-write-units: Site -> List Part -> Nat -> I64 -> Ptr Ugen -> [Engine] I64
+write-units: Site -> List Part -> Nat -> I64 -> Ptr Ugen -> Engine I64
 write-units site parts position active u = case parts of
   Nil -> active
   Cons part others -> do
@@ -331,7 +330,7 @@ is-audio rate = case rate of
   Control -> False
   Demand -> False
 
-write-unit: Site -> Part -> Nat -> Ptr Ugen -> [Engine] Unit
+write-unit: Site -> Part -> Nat -> Ptr Ugen -> Engine Unit
 write-unit site part position u = do
   let w = site.world
   let b = site.builder
@@ -361,7 +360,7 @@ write-unit site part position u = do
   write-inputs site input-wires input-samples inputs
   write-outputs site u output-wires output-samples (wiring/wire-number site.wiring (synthdef/Output position 0)) outputs
 
-write-inputs: Site -> Ptr (Ptr Wire) -> Ptr (Ptr F32) -> List Source -> [Engine] Unit
+write-inputs: Site -> Ptr (Ptr Wire) -> Ptr (Ptr F32) -> List Source -> Engine Unit
 write-inputs site wires samples inputs = case inputs of
   Nil -> ()
   Cons source others -> do
@@ -371,7 +370,7 @@ write-inputs site wires samples inputs = case inputs of
     point-at-samples site samples place from
     write-inputs site (at wires 1) (at samples 1) others
 
-write-outputs: Site -> Ptr Ugen -> Ptr (Ptr Wire) -> Ptr (Ptr F32) -> Nat -> List synthdef/Rate -> [Engine] Unit
+write-outputs: Site -> Ptr Ugen -> Ptr (Ptr Wire) -> Ptr (Ptr F32) -> Nat -> List synthdef/Rate -> Engine Unit
 write-outputs site u wires samples n rates = case rates of
   Nil -> ()
   Cons rate others -> do
@@ -390,7 +389,7 @@ write-outputs site u wires samples n rates = case rates of
 
 -- | Store the address of a wire's samples, which are in the wire itself or in a
 -- buffer outside the image.
-point-at-samples: Site -> Ptr (Ptr F32) -> Ptr F32 -> Ptr Wire -> [Engine] Unit
+point-at-samples: Site -> Ptr (Ptr F32) -> Ptr F32 -> Ptr Wire -> Engine Unit
 point-at-samples site place samples from =
   if word/eq (distance samples (wire/scalar from)) 0 then refer site.builder place samples
   else poke place samples

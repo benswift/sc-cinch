@@ -1,8 +1,9 @@
 -- The tree of groups and synths, whose order is the order that nodes run in.
 --
--- Every node starts with the public `Node` struct. Just before it is a prefix
--- with what only the engine needs to know, and a group has the two ends of its
--- list of children just after it.
+-- Every node starts with the public `Node` struct, and a group has the two ends of
+-- its list of children just after that. The struct has room for the address of a
+-- function that only the engine calls. This engine keeps two flags there instead,
+-- so that a walk through the tree finds all it needs in one cache line.
 
 import abi/node as node
 import abi/types
@@ -11,24 +12,21 @@ import memory
 import state as state
 import word as word
 
-export prefix-size, group-size
+export group-size
 export phase, constructed
 export head, tail, is-group, as-group, as-node
 export append, prepend, place-before, place-after, detach
-
-prefix-size: I64
-prefix-size = 64
 
 group-size: I64
 group-size = 96
 
 phase: Ptr Node -> Ptr Phase
-phase n = offset n (-64)
+phase n = cast (node/calculate n)
 
 -- | Whether the synth's unit generators have been constructed. That happens when it
 -- first runs.
-constructed: Ptr Node -> Ptr I64
-constructed n = offset n (-56)
+constructed: Ptr Node -> Ptr I32
+constructed n = offset (node/calculate n) 4
 
 head: Ptr Group -> Ptr (Ptr Node)
 head g = offset g 64
@@ -36,13 +34,13 @@ head g = offset g 64
 tail: Ptr Group -> Ptr (Ptr Node)
 tail g = offset g 72
 
-is-group: Ptr Node -> [Engine] Bool
+is-group: Ptr Node -> Engine Bool
 is-group n = do
   flag <- peek (node/is-group n)
   word/ne (word/of-i32 flag) 0
 
 -- | The node as a group, or null if it is a synth.
-as-group: Ptr Node -> [Engine] Ptr Group
+as-group: Ptr Node -> Engine (Ptr Group)
 as-group n = do
   yes <- is-group n
   if yes then cast n else null ()
@@ -52,7 +50,7 @@ as-node g = cast g
 
 -- | Put a node that is in no group between two neighbours, either of which may be
 -- null.
-link: Ptr Node -> Ptr Group -> Ptr Node -> Ptr Node -> [Engine] Unit
+link: Ptr Node -> Ptr Group -> Ptr Node -> Ptr Node -> Engine Unit
 link n group previous next = do
   poke (node/parent n) group
   poke (node/previous n) previous
@@ -60,30 +58,30 @@ link n group previous next = do
   if is-null previous then poke (head group) n else poke (node/next previous) n
   if is-null next then poke (tail group) n else poke (node/previous next) n
 
-prepend: Ptr Node -> Ptr Group -> [Engine] Unit
+prepend: Ptr Node -> Ptr Group -> Engine Unit
 prepend n group = do
   first <- peek (head group)
   link n group (null ()) first
 
-append: Ptr Node -> Ptr Group -> [Engine] Unit
+append: Ptr Node -> Ptr Group -> Engine Unit
 append n group = do
   last <- peek (tail group)
   link n group last (null ())
 
-place-before: Ptr Node -> Ptr Node -> [Engine] Unit
+place-before: Ptr Node -> Ptr Node -> Engine Unit
 place-before n target = do
   group <- peek (node/parent target)
   previous <- peek (node/previous target)
   link n group previous target
 
-place-after: Ptr Node -> Ptr Node -> [Engine] Unit
+place-after: Ptr Node -> Ptr Node -> Engine Unit
 place-after n target = do
   group <- peek (node/parent target)
   next <- peek (node/next target)
   link n group target next
 
 -- | Take a node out of its group. A node with no parent stays as it is.
-detach: Ptr Node -> [Engine] Unit
+detach: Ptr Node -> Engine Unit
 detach n = do
   group <- peek (node/parent n)
   if is-null group then ()

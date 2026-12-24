@@ -10,7 +10,7 @@ foreign import ccall "free" c-free: I64 -> [IO] Unit
 
 -- | Cleared memory on a 64-byte boundary, or null if there is not enough. Clearing
 -- it also makes the system supply every page now, before the audio thread needs it.
-allocate: forall a. I64 -> [IO, Engine] Ptr a
+allocate: forall a. I64 -> [IO, ..Engine] Ptr a
 allocate bytes = do
   let size = word/align-up (word/max bytes 1) 64
   address <- aligned-alloc 64 size

@@ -48,7 +48,7 @@ detail: Ptr Notice -> I64 -> Ptr I64
 detail n i = at (offset n 8) i
 
 -- | Add a notice to the queue.
-send: Ptr State -> I64 -> I64 -> I64 -> I64 -> [Engine] Unit
+send: Ptr State -> I64 -> I64 -> I64 -> I64 -> Engine Unit
 send s what a b c = do
   written <- peek (state/notices-written s)
   read <- observe (state/notices-read s)
@@ -68,16 +68,16 @@ send s what a b c = do
 address: forall a. Ptr a -> I64
 address p = distance (null ()) p
 
-failed: Ptr State -> Reason -> Ptr Record -> I64 -> [Engine] Unit
+failed: Ptr State -> Reason -> Ptr Record -> I64 -> Engine Unit
 failed s reason r id = send s 0 (reason-word reason) (address r) id
 
-skipped: Ptr State -> Ptr Record -> I64 -> [Engine] Unit
+skipped: Ptr State -> Ptr Record -> I64 -> Engine Unit
 skipped s r id = send s 1 0 (address r) id
 
-template-free: Ptr State -> Ptr Template -> [Engine] Unit
+template-free: Ptr State -> Ptr Template -> Engine Unit
 template-free s t = send s 2 (address t) 0 0
 
-finished: Ptr State -> Ptr Batch -> [Engine] Unit
+finished: Ptr State -> Ptr Batch -> Engine Unit
 finished s b = send s 3 (address b) 0 0
 
 reason-word: Reason -> I64
@@ -107,7 +107,7 @@ reason-of word = case word of
   8 -> BesideRoot
   _ -> InsideItself
 
-report: Ptr Notice -> [Engine] Report
+report: Ptr Notice -> Engine Report
 report n = do
   what <- peek (kind n)
   a <- peek (detail n 0)
@@ -120,7 +120,7 @@ report n = do
     _ -> Finished (Ptr a)
 
 -- | Everything in the queue, oldest first. For the control side: it allocates.
-take-all: Ptr State -> [Engine] List Report
+take-all: Ptr State -> Engine (List Report)
 take-all s = do
   written <- observe (state/notices-written s)
   read <- peek (state/notices-read s)
@@ -129,7 +129,7 @@ take-all s = do
   reports
 
 #[decreases(count)]
-gather: Ptr State -> I64 -> I64 -> List Report -> [Engine] List Report
+gather: Ptr State -> I64 -> I64 -> List Report -> Engine (List Report)
 gather s count end later =
   if word/gt count 0 then do
     queue <- peek (state/notices s)

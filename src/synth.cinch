@@ -9,7 +9,7 @@ import data/option
 import lookup as lookup
 import memory
 import plugin as plugin
-import pool (granted, adopt, reclaim)
+import pool (adopt, reclaim)
 import pool as pool
 import state as state
 import template as template
@@ -22,7 +22,7 @@ export find-control, set-control, map-to-control-bus, map-to-audio-bus
 -- | Correct the pointers in a copy of an image that is `moved` bytes from the
 -- original.
 #[decreases(count)]
-relocate: Ptr Anything -> I64 -> Ptr I32 -> I64 -> [Engine] Unit
+relocate: Ptr Anything -> I64 -> Ptr I32 -> I64 -> Engine Unit
 relocate base moved pointers count =
   if word/gt count 0 then do
     place <- peek pointers
@@ -34,12 +34,12 @@ relocate base moved pointers count =
 
 -- | A new synth that is in no group and has no ID yet, or null if the pool has
 -- no room for it.
-make: Ptr World -> Ptr State -> Ptr Template -> [Engine] Ptr Graph
+make: Ptr World -> Ptr State -> Ptr Template -> Engine (Ptr Graph)
 make w s t = do
   memory <- peek (state/pool s)
   bytes <- peek (template/image-size t)
   grant <- pool/take memory bytes
-  case granted grant of
+  case grant of
     None -> null ()
     Some block -> do
       let base = adopt block
@@ -48,7 +48,7 @@ make w s t = do
       pointers <- peek (template/pointers t)
       count <- peek (template/pointer-count t)
       relocate base (distance image base) pointers count
-      let g = (offset base tree/prefix-size: Ptr Graph)
+      let g = (cast base: Ptr Graph)
       sample <- peek (world/sample-offset w)
       poke (graph/sample-offset g) sample
       fraction <- peek (world/subsample-offset w)
@@ -63,7 +63,7 @@ make w s t = do
       g
 
 #[decreases(count)]
-construct-units: Ptr (Ptr Ugen) -> I64 -> [Engine] Unit
+construct-units: Ptr (Ptr Ugen) -> I64 -> Engine Unit
 construct-units units count =
   if word/gt count 0 then do
     u <- peek units
@@ -72,7 +72,7 @@ construct-units units count =
   else ()
 
 #[decreases(count)]
-calculate-units: Ptr (Ptr Ugen) -> I64 -> [Engine] Unit
+calculate-units: Ptr (Ptr Ugen) -> I64 -> Engine Unit
 calculate-units units count =
   if word/gt count 0 then do
     u <- peek units
@@ -81,7 +81,7 @@ calculate-units units count =
   else ()
 
 #[decreases(count)]
-destroy-units: Ptr (Ptr Ugen) -> I64 -> [Engine] Unit
+destroy-units: Ptr (Ptr Ugen) -> I64 -> Engine Unit
 destroy-units units count =
   if word/gt count 0 then do
     u <- peek units
@@ -90,10 +90,10 @@ destroy-units units count =
   else ()
 
 -- | Compute one block.
-run: Ptr Graph -> [Engine] Unit
+run: Ptr Graph -> Engine Unit
 run g = do
   constructed <- peek (tree/constructed (cast g))
-  if word/eq constructed 0 then do
+  if word/eq (word/of-i32 constructed) 0 then do
       poke (tree/constructed (cast g)) 1
       units <- peek (graph/units g)
       count <- peek (graph/unit-count g)
@@ -106,12 +106,12 @@ run g = do
 -- | Destroy a synth's unit generators and return its memory. A synth that never
 -- ran has nothing constructed. Returns the template if it can now be freed, or
 -- null.
-unmake: Ptr World -> Ptr State -> Ptr Graph -> [Engine] Ptr Template
+unmake: Ptr World -> Ptr State -> Ptr Graph -> Engine (Ptr Template)
 unmake w s g = do
   units <- peek (graph/units g)
   count <- peek (graph/unit-count g)
   constructed <- peek (tree/constructed (cast g))
-  if word/eq constructed 0 then () else destroy-units units (word/of-u32 count)
+  if word/eq (word/of-i32 constructed) 0 then () else destroy-units units (word/of-u32 count)
   all-units <- peek (world/unit-count w)
   poke (world/unit-count w) (wrapping-sub-u32 all-units count)
   graphs <- peek (world/graph-count w)
@@ -121,14 +121,14 @@ unmake w s g = do
   poke (template/users t) (word/sub users 1)
   retired <- peek (template/retired t)
   memory <- peek (state/pool s)
-  pool/give memory (reclaim (offset g (word/sub 0 tree/prefix-size): Ptr Anything))
+  pool/give memory (reclaim (cast g))
   if word/eq users 1 && word/ne retired 0 then t else null ()
 
 -- Controls
 
 -- | The index of a control that is some places after the one with this name, or -1.
 -- A name can stand for several controls in a row, and does not reach any others.
-find-control: Ptr Graph -> I64 -> I64 -> [Engine] I64
+find-control: Ptr Graph -> I64 -> I64 -> Engine I64
 find-control g name offset = do
   t <- peek (node/template (cast g))
   names <- peek (template/names t)
@@ -139,13 +139,13 @@ find-control g name offset = do
       word/add (word/and found 4294967295) offset
     else -1
 
-has-control: Ptr Graph -> I64 -> [Engine] Bool
+has-control: Ptr Graph -> I64 -> Engine Bool
 has-control g i = do
   count <- peek (graph/control-count g)
   word/ge i 0 && word/lt i (word/of-u32 count)
 
 -- | Give a control a value of its own. Indices with no control are ignored.
-set-control: Ptr Graph -> I64 -> F32 -> [Engine] Unit
+set-control: Ptr Graph -> I64 -> F32 -> Engine Unit
 set-control g i value = do
   ok <- has-control g i
   if ok then do
@@ -155,7 +155,7 @@ set-control g i value = do
     else ()
 
 -- | Make a control follow a bus. A bus of -1 returns it to its own value.
-map-to-control-bus: Ptr World -> Ptr Graph -> I64 -> I64 -> [Engine] Unit
+map-to-control-bus: Ptr World -> Ptr Graph -> I64 -> I64 -> Engine Unit
 map-to-control-bus w g i bus = do
   ok <- has-control g i
   limit <- peek (world/control-buses w)
@@ -166,7 +166,7 @@ map-to-control-bus w g i bus = do
       connect g i (at buses bus) 1
     else ()
 
-map-to-audio-bus: Ptr World -> Ptr Graph -> I64 -> I64 -> [Engine] Unit
+map-to-audio-bus: Ptr World -> Ptr Graph -> I64 -> I64 -> Engine Unit
 map-to-audio-bus w g i bus = do
   ok <- has-control g i
   limit <- peek (world/audio-buses w)
@@ -180,12 +180,12 @@ map-to-audio-bus w g i bus = do
       connect g i (at buses (word/mul bus (word/of-i32 block))) 2
     else ()
 
-disconnect: Ptr Graph -> I64 -> [Engine] Unit
+disconnect: Ptr Graph -> I64 -> Engine Unit
 disconnect g i = do
   controls <- peek (graph/controls g)
   connect g i (at controls i) 0
 
-connect: Ptr Graph -> I64 -> Ptr F32 -> I32 -> [Engine] Unit
+connect: Ptr Graph -> I64 -> Ptr F32 -> I32 -> Engine Unit
 connect g i source rate = do
   sources <- peek (graph/mapped-controls g)
   store sources i source

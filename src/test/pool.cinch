@@ -23,7 +23,7 @@ below seed n = word/and (word/shr (word/and seed 9223372036854775807) 33) (word/
 
 -- | Write a block's own address through it, so that an overlap shows up later.
 #[decreases(words - i)]
-mark: Ptr I64 -> I64 -> I64 -> [Engine] Unit
+mark: Ptr I64 -> I64 -> I64 -> Engine Unit
 mark p words i =
   if word/lt i words then do
     store p i (word/add (distance (null ()) p) i)
@@ -31,7 +31,7 @@ mark p words i =
   else ()
 
 #[decreases(words - i)]
-intact: Ptr I64 -> I64 -> I64 -> [Engine] Bool
+intact: Ptr I64 -> I64 -> I64 -> Engine Bool
 intact p words i =
   if word/lt i words then do
     x <- load p i
@@ -40,7 +40,7 @@ intact p words i =
 
 -- | Bytes in the blocks that the table holds, or -1 if one has been overwritten.
 #[decreases(left)]
-held: Ptr I64 -> I64 -> I64 -> [Engine] I64
+held: Ptr I64 -> I64 -> I64 -> Engine I64
 held table left total =
   if word/gt left 0 then do
     address <- load table 0
@@ -53,7 +53,7 @@ held table left total =
   else total
 
 -- | One request: free the slot if it is full, otherwise fill it.
-step: Ptr Pool -> Ptr I64 -> I64 -> [Engine] Bool
+step: Ptr Pool -> Ptr I64 -> I64 -> Engine Bool
 step pool table seed = do
   let slot = word/mul (word/shr (word/mul (below seed 1024) slots) 10) 2
   let shape = below (advance seed) 16
@@ -65,7 +65,7 @@ step pool table seed = do
       True
     else do
       grant <- take pool bytes
-      case granted grant of
+      case grant of
         None -> do
           largest <- largest-block pool
           -- The search may pass over a chunk up to a sixteenth too small.
@@ -79,7 +79,7 @@ step pool table seed = do
           word/eq (word/and where-it-is 63) 0
 
 #[decreases(n)]
-run: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> [Engine] Bool
+run: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> Engine Bool
 run pool table whole seed n =
   if word/gt n 0 then do
     ok <- step pool table seed
@@ -91,7 +91,7 @@ run pool table whole seed n =
   else True
 
 #[decreases(left)]
-drain: Ptr Pool -> Ptr I64 -> I64 -> [Engine] Unit
+drain: Ptr Pool -> Ptr I64 -> I64 -> Engine Unit
 drain pool table left =
   if word/gt left 0 then do
     address <- load table 0
@@ -99,7 +99,7 @@ drain pool table left =
     drain pool (at table 2) (word/sub left 1)
   else ()
 
-suite: Ptr Pool -> Ptr I64 -> I64 -> [Engine] Bool
+suite: Ptr Pool -> Ptr I64 -> I64 -> Engine Bool
 suite pool table bytes = do
   clear pool bytes
   clear table (word/mul slots 16)
@@ -112,7 +112,7 @@ suite pool table bytes = do
   still <- largest-block pool
   ok && word/eq whole after && word/eq biggest still
 
-cases: [IO, Engine] List test/Case
+cases: [IO, ..Engine] List test/Case
 cases = do
   let bytes = 4194304
   pool <- allocation/allocate bytes

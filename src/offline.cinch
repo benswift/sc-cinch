@@ -28,7 +28,7 @@ blocks-for step events =
   foldl (\most event -> word/max most (word/add (word/div (word/sub event.time 1) step) 1)) 1 events
 
 -- | Render a score. Returns the sound file, or a reason why there cannot be one.
-render: Server -> I64 -> List Event -> I64 -> I64 -> [IO, Engine] Result String Bytes
+render: Server -> I64 -> List Event -> I64 -> I64 -> [IO, ..Engine] Result String Bytes
 render engine rate events block-size channels = do
   let step = block-time block-size rate
   let blocks = blocks-for step events
@@ -64,7 +64,7 @@ data Clock = {
 }
 
 #[decreases(blocks - n)]
-run-blocks: Server -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, Engine] Unit
+run-blocks: Server -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] Unit
 run-blocks engine clock events out block-bytes channels n blocks =
   if word/lt n blocks then do
     let start = word/mul n clock.step
@@ -77,7 +77,7 @@ run-blocks engine clock events out block-bytes channels n blocks =
         run-blocks engine clock events (offset out block-bytes) block-bytes channels (word/add n 1) blocks
   else ()
 
-run-block: Ptr World -> Ptr F32 -> I64 -> [Engine] Unit
+run-block: Ptr World -> Ptr F32 -> I64 -> Engine Unit
 run-block w out channels = do
   block/run w
   block/interleave w out channels
@@ -91,7 +91,7 @@ is-due clock start events = case events of
 
 -- | Carry out the events that fall in the block starting at a time. Returns the
 -- rest.
-perform-due: Server -> Clock -> I64 -> List Event -> [IO, Engine] (Server, List Event)
+perform-due: Server -> Clock -> I64 -> List Event -> [IO, ..Engine] (Server, List Event)
 perform-due engine clock start events = case events of
   Nil -> (engine, [])
   Cons event others ->
@@ -104,7 +104,7 @@ perform-due engine clock start events = case events of
 -- | Tell plugins where in the block an event falls, to the nearest sample. The
 -- fraction that is left over is for those that can place it more finely. The
 -- rounding to single precision is the same as in scsynth.
-set-offset: Ptr World -> Clock -> I64 -> [Engine] Unit
+set-offset: Ptr World -> Clock -> I64 -> Engine Unit
 set-offset w clock elapsed = do
   let samples-per-unit = div-f64 (i64-to-f64 clock.rate) 4294967296.0
   let exact = mul-f64 (f32-to-f64 (i64-to-f32 elapsed)) samples-per-unit
@@ -113,7 +113,7 @@ set-offset w clock elapsed = do
   poke (world/sample-offset w) (word/to-i32 (word/max 0 (word/min nearest (word/sub clock.block-size 1))))
   poke (world/subsample-offset w) (sub-f32 samples (i64-to-f32 nearest))
 
-perform-all: Server -> List Message -> [IO, Engine] Server
+perform-all: Server -> List Message -> [IO, ..Engine] Server
 perform-all engine messages = case messages of
   Nil -> engine
   Cons m others -> do

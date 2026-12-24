@@ -20,7 +20,7 @@ opaque type Notice: Type
 size: I64
 size = 256
 
-of-world: Ptr World -> [Engine] Ptr State
+of-world: Ptr World -> Engine (Ptr State)
 of-world w = peek (world/state w)
 
 pool: Ptr State -> Ptr (Ptr Pool)

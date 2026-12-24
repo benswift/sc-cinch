@@ -17,14 +17,14 @@ export find, insert, remove
 home: I64 -> I64 -> I64
 home id mask = word/and (word/shr (word/and (word/mul id 2654435761) 4294967295) 7) mask
 
-id-of: Ptr Node -> [Engine] I64
+id-of: Ptr Node -> Engine I64
 id-of n = do
   id <- peek (node/id n)
   word/of-i32 id
 
 -- | The slot that holds `id`, or the empty slot where it would go.
 #[decreases(steps)]
-probe: Ptr (Ptr Node) -> I64 -> I64 -> I64 -> I64 -> [Engine] I64
+probe: Ptr (Ptr Node) -> I64 -> I64 -> I64 -> I64 -> Engine I64
 probe table mask id slot steps =
   if word/gt steps 0 then do
     n <- load table slot
@@ -36,7 +36,7 @@ probe table mask id slot steps =
   else slot
 
 -- | The node with this ID, or null.
-find: Ptr State -> I64 -> [Engine] Ptr Node
+find: Ptr State -> I64 -> Engine (Ptr Node)
 find s id = do
   table <- peek (state/index s)
   mask <- peek (state/index-mask s)
@@ -44,7 +44,7 @@ find s id = do
   load table slot
 
 -- | Add a node whose ID is not in the table.
-insert: Ptr State -> Ptr Node -> [Engine] Unit
+insert: Ptr State -> Ptr Node -> Engine Unit
 insert s n = do
   table <- peek (state/index s)
   mask <- peek (state/index-mask s)
@@ -55,7 +55,7 @@ insert s n = do
   count <- peek (state/node-count s)
   poke (state/node-count s) (word/add count 1)
 
-remove: Ptr State -> Ptr Node -> [Engine] Unit
+remove: Ptr State -> Ptr Node -> Engine Unit
 remove s n = do
   table <- peek (state/index s)
   mask <- peek (state/index-mask s)
@@ -69,7 +69,7 @@ remove s n = do
 -- | Move entries after a gap back into it, unless they would end up before the
 -- slot where a search for them starts.
 #[decreases(steps)]
-close: Ptr (Ptr Node) -> I64 -> I64 -> I64 -> I64 -> [Engine] Unit
+close: Ptr (Ptr Node) -> I64 -> I64 -> I64 -> I64 -> Engine Unit
 close table mask gap slot steps =
   if word/gt steps 0 then do
     n <- load table slot

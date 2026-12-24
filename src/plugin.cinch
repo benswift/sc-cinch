@@ -9,19 +9,19 @@ import memory
 
 export construct, calculate, destroy
 
-prim call-construct: I64 -> [Engine] Unit
+prim call-construct: I64 -> Engine Unit
   unsafe llvm {
     call void @unit_construct(i64 %0)
     ret void
   } uses (unit_construct: I64 -> ())
 
-prim call-calculate: I64 -> [Engine] Unit
+prim call-calculate: I64 -> Engine Unit
   unsafe llvm {
     call void @unit_calculate(i64 %0)
     ret void
   } uses (unit_calculate: I64 -> ())
 
-prim call-destroy: I64 -> [Engine] Unit
+prim call-destroy: I64 -> Engine Unit
   unsafe llvm {
     call void @unit_destroy(i64 %0)
     ret void
@@ -29,15 +29,15 @@ prim call-destroy: I64 -> [Engine] Unit
 
 -- | Set a unit generator up. It also computes one sample of its output.
 #[inline(always)]
-construct: Ptr Ugen -> [Engine] Unit
+construct: Ptr Ugen -> Engine Unit
 construct (Ptr u) = call-construct u
 
 -- | Compute one block of a unit generator's output.
 #[inline(always)]
-calculate: Ptr Ugen -> [Engine] Unit
+calculate: Ptr Ugen -> Engine Unit
 calculate (Ptr u) = call-calculate u
 
 -- | Let a constructed unit generator release what it holds.
 #[inline(always)]
-destroy: Ptr Ugen -> [Engine] Unit
+destroy: Ptr Ugen -> Engine Unit
 destroy (Ptr u) = call-destroy u

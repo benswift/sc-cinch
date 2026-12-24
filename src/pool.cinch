@@ -16,8 +16,8 @@ import data/option
 import memory
 import word as word
 
-export Pool, Block, Grant, block-size-for
-export start, take, granted, give, adopt, reclaim
+export Pool, Block, block-size-for
+export start, take, give, adopt, reclaim
 export capacity, free-bytes, largest-block
 
 opaque type Pool: Type
@@ -29,14 +29,6 @@ opaque type Chunk: Type
 #[repr(unboxed)]
 data %1 Block
   | Block I64
-
--- | The answer to a request, which `granted` turns into an `Option Block`.
---
--- `take` could return the option itself, but a function with an effect returns an
--- option in a heap box. A pure function returns it in registers.
-#[repr(unboxed)]
-data %1 Grant
-  | Grant I64
 
 -- Pool layout: a header, the second-level bitmaps, then the list heads.
 
@@ -74,12 +66,12 @@ previous-free c = offset c 24
 header-size: I64
 header-size = 16
 
-chunk-size: Ptr Chunk -> [Engine] I64
+chunk-size: Ptr Chunk -> Engine I64
 chunk-size c = do
   word <- peek (size-and-free c)
   word/and word (word/not 1)
 
-is-free: Ptr Chunk -> [Engine] Bool
+is-free: Ptr Chunk -> Engine Bool
 is-free c = do
   word <- peek (size-and-free c)
   word/ne (word/and word 1) 0
@@ -110,7 +102,7 @@ block-size-for: I64 -> I64
 block-size-for bytes = word/align-up (word/add (word/max bytes 1) header-size) 64
 
 -- | The first list at or above `slot` that has a chunk, or -1.
-find-slot: Ptr Pool -> I64 -> [Engine] I64
+find-slot: Ptr Pool -> I64 -> Engine I64
 find-slot pool slot = do
   let first = word/shr slot 4
   let above = word/shl (-1) (word/and slot 15)
@@ -126,7 +118,7 @@ find-slot pool slot = do
           found <- peek (second-level pool level)
           word/or (word/shl level 4) (word/lowest-bit found)
 
-insert: Ptr Pool -> Ptr Chunk -> I64 -> [Engine] Unit
+insert: Ptr Pool -> Ptr Chunk -> I64 -> Engine Unit
 insert pool chunk size = do
   let slot = slot-for size
   let level = word/shr slot 4
@@ -144,7 +136,7 @@ insert pool chunk size = do
   poke (free-total pool) (word/add total size)
 
 -- | Clear the bits for a list that has just become empty.
-mark-empty: Ptr Pool -> I64 -> [Engine] Unit
+mark-empty: Ptr Pool -> I64 -> Engine Unit
 mark-empty pool slot = do
   let level = word/shr slot 4
   bits <- peek (second-level pool level)
@@ -155,7 +147,7 @@ mark-empty pool slot = do
       levels <- peek (first-level pool)
       poke (first-level pool) (word/and levels (word/not (word/shl 1 level)))
 
-remove: Ptr Pool -> Ptr Chunk -> I64 -> [Engine] Unit
+remove: Ptr Pool -> Ptr Chunk -> I64 -> Engine Unit
 remove pool chunk size = do
   let slot = slot-for size
   next <- peek (next-free chunk)
@@ -170,7 +162,7 @@ remove pool chunk size = do
 
 -- | Lay out a pool in `bytes` of cleared memory. The address and the size must
 -- both be multiples of 64.
-start: Ptr Pool -> I64 -> [Engine] Unit
+start: Ptr Pool -> I64 -> Engine Unit
 start pool bytes = do
   let chunk = offset pool chunks-start
   let size = word/sub (word/sub bytes header-size) chunks-start
@@ -182,11 +174,11 @@ start pool bytes = do
   insert pool chunk size
 
 -- | Ask for a block with room for `bytes`.
-take: Ptr Pool -> I64 -> [Engine] Grant
+take: Ptr Pool -> I64 -> Engine (Option Block)
 take pool bytes = do
   let wanted = block-size-for bytes
   slot <- find-slot pool (slot-for (round-to-slot wanted))
-  if word/lt slot 0 then Grant 0
+  if word/lt slot 0 then None
     else do
       chunk <- peek (head pool slot)
       size <- chunk-size chunk
@@ -201,13 +193,10 @@ take pool bytes = do
           poke (before after) rest
           insert pool rest spare
       let (Ptr address) = (offset chunk header-size: Ptr Chunk)
-      Grant address
-
-granted: Grant %1 -> Option Block
-granted (Grant address) = if word/eq address 0 then None else Some (Block address)
+      Some (Block address)
 
 -- | Return a block to the pool, joined to any free space on either side.
-give: Ptr Pool -> Block %1 -> [Engine] Unit
+give: Ptr Pool -> Block %1 -> Engine Unit
 give pool (Block address) = do
   let chunk = (offset (Ptr address) (word/sub 0 header-size): Ptr Chunk)
   size <- chunk-size chunk
@@ -219,7 +208,7 @@ give pool (Block address) = do
       give-chunk pool below (word/add size extra)
     else give-chunk pool chunk size
 
-give-chunk: Ptr Pool -> Ptr Chunk -> I64 -> [Engine] Unit
+give-chunk: Ptr Pool -> Ptr Chunk -> I64 -> Engine Unit
 give-chunk pool chunk size = do
   let above = offset chunk size
   joins <- is-free above
@@ -239,16 +228,16 @@ reclaim: forall a. Ptr a -> Block
 reclaim (Ptr address) = Block address
 
 -- | How many bytes there is room for in a block that was adopted.
-capacity: forall a. Ptr a -> [Engine] I64
+capacity: forall a. Ptr a -> Engine I64
 capacity p = do
   size <- chunk-size (offset p (word/sub 0 header-size))
   word/sub size header-size
 
-free-bytes: Ptr Pool -> [Engine] I64
+free-bytes: Ptr Pool -> Engine I64
 free-bytes pool = peek (free-total pool)
 
 -- | A lower bound on the largest block that `take` can supply.
-largest-block: Ptr Pool -> [Engine] I64
+largest-block: Ptr Pool -> Engine I64
 largest-block pool = do
   levels <- peek (first-level pool)
   if word/eq levels 0 then 0

@@ -47,10 +47,10 @@ phase-word phase = case phase of
 
 instance Stored Phase
   peek p = do
-    word <- peek (cast p: Ptr I64)
-    phase-of word
-  poke p x = poke (cast p: Ptr I64) (phase-word x)
-  stride _ = 8
+    word <- peek (cast p: Ptr I32)
+    phase-of (word/of-i32 word)
+  poke p x = poke (cast p: Ptr I32) (word/to-i32 (phase-word x))
+  stride _ = 4
 
 -- The model
 

@@ -21,7 +21,7 @@ import server as server
 foreign import ccall "plugins_open" plugins-open: I64 -> I64 -> [IO] I64
 foreign import ccall "plugins_close" plugins-close: [IO] Unit
 
-main: [IO] Int
+main: [IO, ..Engine] Int
 main = do
   arguments <- process/args
   case arguments of
@@ -38,7 +38,7 @@ complain reason = do
   plugins-close
   1
 
-render: Options -> Render -> [IO] Int
+render: Options -> Render -> [IO, ..Engine] Int
 render chosen job = do
   file <- fs/read (path/from-string job.commands)
   case file of
@@ -48,7 +48,7 @@ render chosen job = do
       Ok events ->
         if job.header == "WAV" && job.format == "float" then do
           load-plugins chosen
-          result <- with-engine (render-events chosen job events)
+          result <- render-events chosen job events
           case result of
             Err reason -> complain reason
             Ok sound -> do
@@ -67,17 +67,10 @@ load-plugins chosen = do
   console/keep folders
   if count > 0 then () else console/print-line "sc-cinch: found no plugins"
 
-render-events: Options -> Render -> List score/Event -> [IO, Engine] Result String Bytes
+render-events: Options -> Render -> List score/Event -> [IO, ..Engine] Result String Bytes
 render-events chosen job events = do
   w <- build/build chosen False (i64-to-f64 job.rate)
   if is-null w then Err "there is not enough memory"
     else do
       engine <- server/start w
       offline/render engine job.rate events chosen.block-size chosen.outputs
-
--- | Give up the engine's restrictions on effects. Nothing handles `Engine` for
--- real. It marks code that is fit for the audio thread, and this is the one place
--- where other code gets to run it.
-with-engine: forall a. ([IO, Engine] a) -> [IO] a
-with-engine action = handle action with Engine
-  engine-only resume k -> k ()

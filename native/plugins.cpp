@@ -36,6 +36,15 @@ int64_t engine_find_node(World* world, int64_t id);
 int64_t engine_find_synth(World* world, int64_t id);
 }
 
+// The audio thread will call these. Until there is one, this keeps them in the
+// program, where the tests check them.
+extern "C" {
+void engine_run(World* world);
+void engine_execute(World* world, void* batch);
+}
+__attribute__((used, retain)) static void* const kept[]
+    = { reinterpret_cast<void*>(engine_run), reinterpret_cast<void*>(engine_execute) };
+
 extern "C" int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate);
 
 namespace {

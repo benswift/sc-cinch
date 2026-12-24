@@ -49,7 +49,7 @@ data Server = {
   families: Map String (List String)
 }
 
-start: Ptr World -> [Engine] Server
+start: Ptr World -> Engine Server
 start w = do
   s <- state/of-world w
   Server { world = w, state = s, templates = table/empty, families = table/empty }
@@ -102,17 +102,17 @@ failure name reason = string/concat-all ["FAILURE IN SERVER ", name, " ", reason
 -- Carrying out a message
 
 -- | Carry out a message, and say what went wrong if anything did.
-perform: Server -> Message -> [IO, Engine] Server
+perform: Server -> Message -> [IO, ..Engine] Server
 perform server m = run-all server (steps-of deepest m)
 
-run-all: Server -> List Step -> [IO, Engine] Server
+run-all: Server -> List Step -> [IO, ..Engine] Server
 run-all server steps = case steps of
   Nil -> server
   Cons step others -> do
     next <- run server step
     run-all next others
 
-run: Server -> Step -> [IO, Engine] Server
+run: Server -> Step -> [IO, ..Engine] Server
 run server step = case step of
   Complain reason -> do
     console/print-line reason
@@ -123,14 +123,14 @@ run server step = case step of
   Do verb job -> do-job server verb job
 
 -- | Send orders to the audio side.
-tell: Server -> I64 -> List Order -> Extra -> [IO, Engine] Unit
+tell: Server -> I64 -> List Order -> Extra -> [IO, ..Engine] Unit
 tell server verb orders extra = do
   parcel <- batch/pack 0 verb orders extra
   execute/execute server.world server.state (batch/open parcel)
   reports <- notice/take-all server.state
   answer orders reports
 
-answer: List Order -> List Report -> [IO, Engine] Unit
+answer: List Order -> List Report -> [IO, ..Engine] Unit
 answer orders reports = case reports of
   Nil -> ()
   Cons report others -> do
@@ -169,7 +169,7 @@ explain orders verb reason id = do
     BesideRoot -> complain verb "nothing can go beside the root group or replace it"
     InsideItself -> complain verb (string/concat node " cannot go inside or beside itself")
 
-do-job: Server -> I64 -> Job -> [IO, Engine] Server
+do-job: Server -> I64 -> Job -> [IO, ..Engine] Server
 do-job server verb job = case job of
   DefineSynths file -> define server verb [file]
   LoadSynths name -> do
@@ -223,14 +223,14 @@ data Family = {
   versions: List (String, Ptr Template)
 }
 
-define: Server -> I64 -> List Bytes -> [IO, Engine] Server
+define: Server -> I64 -> List Bytes -> [IO, ..Engine] Server
 define server verb files = do
   made <- compile-files server files
   let names = map (\family -> family.name) made
   if is-empty names then server
     else change-definitions server verb (filter (\name -> table/lookup name server.families /= None) names) made
 
-compile-files: Server -> List Bytes -> [IO, Engine] List Family
+compile-files: Server -> List Bytes -> [IO, ..Engine] List Family
 compile-files server files = case files of
   Nil -> []
   Cons file others -> do
@@ -242,7 +242,7 @@ compile-files server files = case files of
     later <- compile-files server others
     append first later
 
-compile-all: Server -> List SynthDef -> [IO, Engine] List Family
+compile-all: Server -> List SynthDef -> [IO, ..Engine] List Family
 compile-all server defs = case defs of
   Nil -> []
   Cons def others -> do
@@ -256,7 +256,7 @@ compile-all server defs = case defs of
         later
 
 -- | Make a template for a definition and for each of its variants.
-compile-versions: Server -> SynthDef -> List (String, List F32) -> List (String, Ptr Template) -> [IO, Engine] Result compile/Problem (List (String, Ptr Template))
+compile-versions: Server -> SynthDef -> List (String, List F32) -> List (String, Ptr Template) -> [IO, ..Engine] Result compile/Problem (List (String, Ptr Template))
 compile-versions server def wanted made = case wanted of
   Nil -> Ok made
   Cons (name, controls) others -> do
@@ -276,7 +276,7 @@ free-all templates = case templates of
 
 -- | Take some definitions away and add others. Synths that use the old templates
 -- carry on, and the last one to end lets their memory go.
-change-definitions: Server -> I64 -> List String -> List Family -> [IO, Engine] Server
+change-definitions: Server -> I64 -> List String -> List Family -> [IO, ..Engine] Server
 change-definitions server verb leaving arriving = do
   let going = concat-map (\name -> maybe [] (\ns -> ns) (table/lookup name server.families)) leaving
   let numbers = map compile/name-number going
@@ -295,7 +295,7 @@ change-definitions server verb leaving arriving = do
   tell server verb [order SwapTemplates count] (Retiring pairs retired)
   Server { ..server, templates, families }
 
-write-pairs: Ptr Anything -> List (I64, Ptr Template) -> [Engine] Unit
+write-pairs: Ptr Anything -> List (I64, Ptr Template) -> Engine Unit
 write-pairs p entries = case entries of
   Nil -> ()
   Cons (name, t) others -> do
@@ -309,18 +309,18 @@ foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64
 foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
 foreign import ccall "plugins_has_generator" plugins-has-generator: I64 -> I64 -> [IO] I64
 
-with-buffer: Server -> I64 -> I64 -> ([IO, Engine] Unit) -> [IO, Engine] Unit
+with-buffer: Server -> I64 -> I64 -> ([IO, ..Engine] Unit) -> [IO, ..Engine] Unit
 with-buffer server verb i action = do
   count <- peek (world/buffer-count server.world)
   if i >= 0 && i < word/of-u32 count then action else complain verb "buffer number out of range"
 
 -- | The control side's own record of a buffer, which generators work on.
-mirror-of: Server -> I64 -> [Engine] Ptr Buffer
+mirror-of: Server -> I64 -> Engine (Ptr Buffer)
 mirror-of server i = do
   mirror <- peek (world/buffer-mirror server.world)
   offset mirror (word/mul i buffer/size)
 
-allocate-buffer: Server -> I64 -> I64 -> I64 -> I64 -> F64 -> [IO, Engine] Unit
+allocate-buffer: Server -> I64 -> I64 -> I64 -> I64 -> F64 -> [IO, ..Engine] Unit
 allocate-buffer server verb i frames channels rate = do
   new <- allocation/allocate buffer/size
   own-rate <- peek (world/sample-rate server.world)
@@ -333,7 +333,7 @@ allocate-buffer server verb i frames channels rate = do
       allocation/free new
     else replace-buffer server verb i new
 
-clear-buffer: Server -> I64 -> I64 -> [IO, Engine] Unit
+clear-buffer: Server -> I64 -> I64 -> [IO, ..Engine] Unit
 clear-buffer server verb i = do
   empty <- allocation/allocate buffer/size
   mirror <- mirror-of server i
@@ -348,20 +348,20 @@ clear-buffer server verb i = do
 
 -- | Give the audio side a new buffer. The old one is freed when the order comes
 -- back.
-replace-buffer: Server -> I64 -> I64 -> Ptr Buffer -> [IO, Engine] Unit
+replace-buffer: Server -> I64 -> I64 -> Ptr Buffer -> [IO, ..Engine] Unit
 replace-buffer server verb i new = do
   mirror <- mirror-of server i
   copy mirror new buffer/size
   tell server verb [order SwapBuffer i] (Carrying (cast new))
 
-zero-buffer: Server -> I64 -> [Engine] Unit
+zero-buffer: Server -> I64 -> Engine Unit
 zero-buffer server i = do
   mirror <- mirror-of server i
   samples <- peek (buffer/contents mirror)
   count <- peek (buffer/samples mirror)
   if is-null samples then () else clear samples (word/mul (word/of-i32 count) 4)
 
-generate: Server -> I64 -> I64 -> String -> Bytes -> [IO, Engine] Unit
+generate: Server -> I64 -> I64 -> String -> Bytes -> [IO, ..Engine] Unit
 generate server verb i name arguments = do
   let raw = string/to-bytes name
   known <- plugins-has-generator (bytes/bytes-data raw) (bytes/len-i64 raw)

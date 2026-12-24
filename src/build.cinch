@@ -26,7 +26,7 @@ notice-limit = 1024
 
 -- | Make a world with nothing in it but the root group, or null if there is not
 -- enough memory. The plugins have to be loaded first.
-build: Options -> Bool -> F64 -> [IO, Engine] Ptr World
+build: Options -> Bool -> F64 -> [IO, ..Engine] Ptr World
 build o real-time sample-rate = do
   let block = o.block-size
   let index-size = word/shl 2 (word/add (word/highest-bit o.nodes) 1)
@@ -94,7 +94,7 @@ build o real-time sample-rate = do
           w
 
 #[decreases(count)]
-fill: Ptr I32 -> I32 -> I64 -> [Engine] Unit
+fill: Ptr I32 -> I32 -> I64 -> Engine Unit
 fill p x count =
   if word/gt count 0 then do
     poke p x
@@ -111,7 +111,7 @@ start-generators p i limit =
 
 -- | What a unit generator needs to know about the rate it runs at. Many filters
 -- compute three samples at a time, and use the last group of fields.
-set-rate: Ptr Rate -> F64 -> I64 -> [Engine] Unit
+set-rate: Ptr Rate -> F64 -> I64 -> Engine Unit
 set-rate r per-second length = do
   let loops = word/div length 3
   poke (rate/sample-rate r) per-second
