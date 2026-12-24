@@ -8,7 +8,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -77,7 +77,9 @@ def jack_server(period: int = PERIOD) -> Generator[str]:
 class Engine:
     """A server that is running, and a client of it."""
 
-    def __init__(self, program: Path, jack: str, log: Path, *options: str) -> None:
+    def __init__(
+        self, program: Path, log: Path, environment: Mapping[str, str], *options: str
+    ) -> None:
         self.name = program.name
         self.log = log
         self.syncs = 0
@@ -91,7 +93,7 @@ class Engine:
                     "stdbuf", "-oL", program, "-u", str(self.port), "-U", PLUGINS, "-D", "0",
                     "-R", "0", "-i", "2", "-o", "2", *options,
                 ],
-                env=jack_environment(jack),
+                env=environment,
                 stdout=output,
                 stderr=output,
             )  # fmt: skip
@@ -200,8 +202,20 @@ def free_port() -> int:
 
 
 @contextmanager
-def running(program: Path, jack: str, folder: Path, *options: str) -> Generator[Engine]:
-    engine = Engine(program, jack, folder / f"{program.name}-{time.time_ns()}.log", *options)
+def running(
+    program: Path,
+    jack: str,
+    folder: Path,
+    *options: str,
+    libraries: Path | None = None,
+    environment: Mapping[str, str] | None = None,
+) -> Generator[Engine]:
+    """`libraries` is a folder to look in before any others."""
+    variables = {**jack_environment(jack), **(environment or {})}
+    if libraries:
+        variables["LD_LIBRARY_PATH"] = f"{libraries}:{variables['LD_LIBRARY_PATH']}"
+    log = folder / f"{program.name}-{time.time_ns()}.log"
+    engine = Engine(program, log, variables, *options)
     try:
         yield engine
     finally:

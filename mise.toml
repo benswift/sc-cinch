@@ -30,6 +30,11 @@ description = "Look for new differences between the engine and scsynth"
 depends = ["build"]
 run = "uv run --locked pytest --hypothesis-profile=search"
 
+[tasks.bench]
+description = "Time the engine and scsynth side by side"
+depends = ["build"]
+run = "uv run --locked python tests/bench.py"
+
 [tasks.lint]
 description = "Check the Python, C++, shell and workflow files"
 run = [
