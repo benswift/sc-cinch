@@ -37,6 +37,7 @@ foreign import ccall "driver_running" driver-running: [IO] I64
 foreign import ccall "driver_stop" driver-stop: [IO] Unit
 foreign import ccall "start_stamp" start-stamp: [IO] I64
 foreign import ccall "steady_seconds" steady-seconds: [IO] F64
+foreign import ccall "pthread_self" this-thread: [IO] I64
 foreign import ccall "console_by_line" console-by-line: [IO] Unit
 
 -- | Run until a client says to quit. Returns why the server stopped or could not
@@ -101,18 +102,41 @@ data Desk = {
   findings: Channel Finding
 }
 
--- | Do chores until there will be no more.
+-- | Do chores until there will be no more. `loop-thread` is the one that the loop is on.
 #[diverges]
-help: Channel Chore -> Channel Finding -> [IO, Cancel r, Channel] Result Unit Unit
-help chores findings = case poll-cancel () of
+help: I64 -> Channel Chore -> Channel Finding -> [IO, Cancel r, Channel] Result Unit Unit
+help loop-thread chores findings = case poll-cancel () of
   True -> Ok ()
   False -> case channel/recv-or-cancel chores of
     Err _ -> Ok ()
     Ok wanted -> do
+      now <- steady-seconds
+      move-away loop-thread (add-f64 now alone-time) most-turns
       finding <- chore/perform wanted
       case channel/send-or-cancel findings finding of
-        Ok _ -> help chores findings
+        Ok _ -> help loop-thread chores findings
         Err _ -> Ok ()
+
+-- | Wait for a thread other than the loop's. When the loop polls for cancellation, its
+-- thread runs a task that is ready, and only gets back to the loop when the task polls
+-- or waits. A chore does neither, so the loop would stand still until it was done.
+#[decreases(turns)]
+move-away: I64 -> F64 -> I64 -> [IO, Cancel r] Unit
+move-away loop-thread end turns = do
+  here <- this-thread
+  now <- steady-seconds
+  if word/gt turns 0 && word/eq here loop-thread && flt-f64 now end then do
+      _ <- poll-cancel ()
+      move-away loop-thread end (word/sub turns 1)
+    else ()
+
+-- | How many seconds to wait for another thread. There may not be one.
+alone-time: F64
+alone-time = 0.1
+
+-- | More turns than the loop can take in that time.
+most-turns: I64
+most-turns = 1000000
 
 -- | Go on with a job if its chore is done.
 take-finding: Desk -> Server r -> [IO, Channel, Foreign r] Server r
@@ -180,8 +204,9 @@ with-helper socket engine = do
   chores <- channel/new 1
   findings <- channel/new 1
   now <- steady-seconds
+  loop-thread <- this-thread
   withScope (\s -> do
-    helper <- spawn s (help chores findings)
+    helper <- spawn s (help loop-thread chores findings)
     last <- listen (Desk { socket, chores, findings }) engine now
     channel/close chores
     ignore (joinAllOrCancel s helper)

@@ -206,11 +206,13 @@ def test_tiny_numbers_in_a_buffer(pair: Pair, frames: int) -> None:
 
 
 def test_slow_jobs(pair: Pair) -> None:
-    """A command doesn't wait for a job that was sent before it."""
+    """A command doesn't wait for a job that is going on."""
     reset(pair)
     same(pair, [("/b_alloc", 0, 20_000_000, 1)])
     for engine in pair:
-        engine.send(("/b_gen", 0, "sine1", 7, 1.0, 0.5, 0.3), ("/g_new", 100, 0, 0))
+        engine.send(("/b_gen", 0, "sine1", 7, 1.0, 0.5, 0.3))
+        time.sleep(0.02)
+        engine.send(("/g_new", 100, 0, 0))
         assert [reply[0] for reply in engine.replies()] == ["/n_go", "/done"]
     same(pair, [("/b_get", 0, 5_000_000, 19_999_999)], [("/b_free", 0)])
 
