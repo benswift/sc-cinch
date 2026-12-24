@@ -1,10 +1,12 @@
 """Run scsynth and sccinch as servers, with a sound card that does not exist."""
 
 import copy
+import fcntl
 import os
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -36,6 +38,14 @@ def jack_environment(name: str) -> dict[str, str]:
 
 
 @contextmanager
+def alone() -> Generator[None]:
+    """Keep other processes out of the same step."""
+    with (Path(tempfile.gettempdir()) / f"sccinch-jack-{os.getuid()}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
 def jack_server(period: int = PERIOD) -> Generator[str]:
     """A JACK server that keeps time without any hardware. Gives its name."""
     name = f"sccinch-test-{os.getpid()}-{period}"
@@ -43,16 +53,21 @@ def jack_server(period: int = PERIOD) -> Generator[str]:
     # A client gets five seconds to answer, in case the machine is busy.
     command = [JACK_ROOT / "bin/jackd", "-n", name, "-r", "-t", "5000", "-d", "dummy"]
     quiet = subprocess.DEVNULL
-    server = subprocess.Popen(
-        [*command, "-r", str(RATE), "-p", str(period)], env=environment, stdout=quiet, stderr=quiet
-    )
-    wait = [JACK_ROOT / "bin/jack_wait", "-s", name, "-w", "-t", "1"]
-    end = time.monotonic() + ANSWER_TIME
-    try:
-        # This fails at once if it finds the server half started, so ask again.
-        while subprocess.run(wait, env=environment, stdout=quiet, stderr=quiet).returncode != 0:
+    check = [JACK_ROOT / "bin/jack_wait", "-s", name, "-c"]
+    # A server that starts disturbs others that are starting too.
+    with alone():
+        server = subprocess.Popen(
+            [*command, "-r", str(RATE), "-p", str(period)],
+            env=environment,
+            stdout=quiet,
+            stderr=quiet,
+        )
+        end = time.monotonic() + ANSWER_TIME
+        while subprocess.run(check, env=environment, capture_output=True).stdout != b"running\n":
             assert server.poll() is None, "JACK stopped"
             assert time.monotonic() < end, "JACK did not start"
+            time.sleep(0.01)
+    try:
         yield name
     finally:
         server.terminate()
@@ -65,12 +80,12 @@ class Engine:
     def __init__(self, program: Path, jack: str, log: Path, *options: str) -> None:
         self.name = program.name
         self.log = log
-        self.read = 0
         self.syncs = 0
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.port = free_port()
         self.socket.connect(("127.0.0.1", self.port))
         with log.open("wb") as output:
+            self.output = log.open("rb")
             self.process = subprocess.Popen(
                 [
                     "stdbuf", "-oL", program, "-u", str(self.port), "-U", PLUGINS, "-D", "0",
@@ -98,7 +113,8 @@ class Engine:
         other = copy.copy(self)
         other.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         other.socket.connect(("127.0.0.1", self.port))
-        other.read = len(self.log.read_text(errors="replace"))
+        other.output = self.log.open("rb")
+        other.output.seek(0, os.SEEK_END)
         return other
 
     def send(self, *messages: Message) -> None:
@@ -124,18 +140,20 @@ class Engine:
                 break
         return found
 
-    def replies(self) -> list[Message]:
-        """Everything that the server has to say about what it was sent before this."""
+    def sync(self) -> None:
+        self.syncs += 1
+        self.send(("/sync", self.syncs))
+
+    def until_synced(self) -> list[Message]:
+        """What arrives before the answer to the last sync."""
         found: list[Message] = []
-        # scsynth has more than one queue for what it sends, so its answer to the first
-        # can overtake something.
-        for _ in range(2):
-            self.syncs += 1
-            self.send(("/sync", self.syncs))
-            self.socket.settimeout(ANSWER_TIME)
-            while (reply := decode(self.socket.recv(65536))) != ("/synced", self.syncs):
-                found.append(reply)
+        self.socket.settimeout(ANSWER_TIME)
+        while (reply := decode(self.socket.recv(65536))) != ("/synced", self.syncs):
+            found.append(reply)
         return found
+
+    def replies(self) -> list[Message]:
+        return all_replies(self)[0]
 
     def ask(self, *messages: Message) -> list[Message]:
         self.send(*messages)
@@ -143,9 +161,7 @@ class Engine:
 
     def printed(self) -> str:
         """What the server has printed since the last time."""
-        text = self.log.read_text(errors="replace")
-        new, self.read = text[self.read :], len(text)
-        return new
+        return self.output.read().decode(errors="replace")
 
     def quit(self) -> list[Message]:
         """Tell the server to stop, and return its last words."""
@@ -161,6 +177,20 @@ class Engine:
             except subprocess.TimeoutExpired:
                 self.process.kill()
         self.socket.close()
+        self.output.close()
+
+
+def all_replies(*engines: Engine) -> list[list[Message]]:
+    """Everything that each server has to say about what it was sent before this."""
+    found: list[list[Message]] = [[] for _ in engines]
+    # scsynth has more than one queue for what it sends, so its answer to the first can
+    # overtake something.
+    for _ in range(2):
+        for engine in engines:
+            engine.sync()
+        for engine, heard in zip(engines, found, strict=True):
+            heard += engine.until_synced()
+    return found
 
 
 def free_port() -> int:

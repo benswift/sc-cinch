@@ -137,7 +137,8 @@ class SynthDef:
 
 
 def pstring(text: str) -> bytes:
-    return bytes([len(text)]) + text.encode()
+    raw = text.encode()
+    return bytes([len(raw)]) + raw
 
 
 def floats(values: list[float]) -> bytes:

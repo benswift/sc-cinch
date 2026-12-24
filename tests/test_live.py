@@ -4,158 +4,31 @@ Both run at the same time, on a sound card that isn't real, and get the same
 messages. They have to send the same replies and print the same things.
 """
 
-import itertools
-import re
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
-import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from numpy.typing import NDArray
 
-from sc.live import RATE, Engine, both, jack_server
+from sc.live import Engine, both
 from sc.osc import Arg, Message, bundle
 from sc.osc import message as message_bytes
-from sc.synthdef import SynthDef, synthdef_file
+from sc.pair import (
+    DEFINITIONS,
+    GROUPS,
+    MISSING,
+    NODES,
+    OTHER,
+    Pair,
+    reset,
+    same,
+    sort_out,
+    together,
+)
 
-# The servers take a second to start, so one process runs all of these.
+# The servers take a while to start, so one process runs all of these.
 pytestmark = pytest.mark.xdist_group("live")
-
-NODES = [1000, 1001, 1002, 1003]
-GROUPS = [100, 101, 102]
-MISSING = 77
-
-
-def definitions() -> bytes:
-    tone = SynthDef("tone", freq=440.0, amp=0.0, pan=[0.0, 1.0, 2.0])
-    tone.out(0.0, tone.op("*", tone.ar("SinOsc", tone["freq"], 0.0), tone["amp"]))
-    tone.variants = {"low": [110.0, 0.0, 0.0, 1.0, 2.0]}
-    bare = SynthDef("bare")
-    bare.out(0.0, bare.ar("DC", 0.0))
-    ending = SynthDef("ending", action=2.0)
-    ending.kr("Line", 0.0, 1.0, 0.0, ending["action"])
-    talker = SynthDef("talker")
-    talker.kr("SendTrig", talker.kr("Impulse", 0.0, 0.0), 3.0, 1.5)
-    name = [float(ord(letter)) for letter in "/hey"]
-    talker.kr("SendReply", talker.kr("Impulse", 0.0, 0.0), 12.0, 4.0, *name, 1.5, 2.5)
-    return synthdef_file([tone, bare, ending, talker])
-
-
-DEFINITIONS = definitions()
-
-
-def quiet_definition(name: str) -> bytes:
-    definition = SynthDef(name)
-    definition.out(0.0, definition.ar("DC", 0.0))
-    return synthdef_file([definition])
-
-
-OTHER = quiet_definition("other")
-
-# scsynth uses memory after freeing it if it gets /d_freeAll, and crashes later.
-FORGET: Message = ("/d_free", "tone", "bare", "ending", "talker")
-
-type Pair = tuple[Engine, Engine]
-
-
-@pytest.fixture(scope="session")
-def jack() -> Iterator[str]:
-    with jack_server() as name:
-        yield name
-
-
-@pytest.fixture(scope="session")
-def pair(jack: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pair]:
-    with both(jack, tmp_path_factory.mktemp("live")) as engines:
-        for engine in engines:
-            engine.ask(("/notify", 1))
-        yield engines
-
-
-@pytest.fixture(scope="session")
-def timed_pair(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pair]:
-    """Servers for the tests of timing. With a longer period, JACK doesn't have to skip
-    any when the computer is busy."""
-    with jack_server(512) as jack, both(jack, tmp_path_factory.mktemp("timed")) as engines:
-        yield engines
-
-
-def reset(pair: Pair) -> None:
-    """Go back to a server with nothing in it but the definitions."""
-    for engine in pair:
-        engine.send(("/n_run", 0, 1), ("/g_freeAll", 0), ("/c_fill", 0, 16, 0.0), FORGET)
-        engine.send(("/d_recv", DEFINITIONS), *(("/b_free", i) for i in range(3)))
-    for engine in pair:
-        engine.replies()
-        engine.printed()
-
-
-def steady(reply: Message) -> Message:
-    """Leave out the parts of a reply that are never the same twice."""
-    return (*reply[:6], reply[8]) if reply[0] == "/status.reply" else reply
-
-
-def queue(reply: Message) -> str:
-    """What kind of thing a server sent. Each kind is in order, but there is no telling
-    how the kinds will be mixed."""
-    if re.fullmatch(r"/n_(go|end|on|off|move|info)", reply[0]):
-        return "nodes"
-    return {"/done": "jobs", "/d_removed": "jobs", "/tr": "synths", "/hey": "synths"}.get(
-        reply[0], "answers"
-    )
-
-
-def sort_out(replies: list[Message]) -> dict[str, list[Message]]:
-    kinds: dict[str, list[Message]] = {}
-    for reply in replies:
-        kinds.setdefault(queue(reply), []).append(steady(reply))
-    return kinds
-
-
-def lines(text: str) -> list[str]:
-    """What a server printed. scsynth prints from more than one thread, so the order
-    varies."""
-    # sccinch says which node was missing.
-    plain = re.sub(r"^Warning Node -?\d+ not found$", "Warning Node not found", text, flags=re.M)
-    # The tests send these to find out when a server has finished.
-    return sorted(line for line in plain.splitlines() if not line.startswith('[ "/sync"'))
-
-
-def printed(pair: Pair) -> tuple[list[str], list[str]]:
-    """What the servers have printed, once they agree or enough time has passed."""
-    theirs, ours = "", ""
-    for _ in range(50):
-        theirs, ours = theirs + pair[0].printed(), ours + pair[1].printed()
-        if lines(theirs) == lines(ours):
-            break
-        time.sleep(0.02)
-    return lines(theirs), lines(ours)
-
-
-def same(pair: Pair, *steps: list[Message]) -> list[Message]:
-    """Send the messages of each step, and require the same answers. What a server does
-    in its own time is only in order when a step is over."""
-    heard: list[Message] = []
-    for step in steps:
-        for engine in pair:
-            engine.send(*step)
-        theirs, ours = (engine.replies() for engine in pair)
-        assert sort_out(ours) == sort_out(theirs), step
-        heard += theirs
-    theirs_said, ours_said = printed(pair)
-    assert ours_said == theirs_said
-    return heard
-
-
-def together(pair: Pair, *messages: Message) -> list[Message]:
-    """Send some messages for a server to carry out at one moment, and require the same
-    answers."""
-    for engine in pair:
-        engine.send_bundle(None, *messages)
-    return same(pair, [])
 
 
 def message(address: str, *parts: st.SearchStrategy) -> st.SearchStrategy[Message]:
@@ -323,15 +196,6 @@ def test_jobs(pair: Pair, command: Message) -> None:
     same(pair, [command], [("/b_query", 0, 1)])
 
 
-def test_definitions_from_files(pair: Pair, tmp_path: Path) -> None:
-    (tmp_path / "one.scsyndef").write_bytes(DEFINITIONS)
-    (tmp_path / "other.txt").write_text("not a definition")
-    done = message_bytes("/s_new", "tone", 1000, 0, 0)
-    for command in ("/d_load", str(tmp_path / "one.scsyndef")), ("/d_loadDir", str(tmp_path)):
-        reset(pair)
-        same(pair, [FORGET], [("/status",)], [(*command, done)], [("/status",)])
-
-
 def test_removing_definitions(pair: Pair) -> None:
     """Clients hear that a definition has gone once its last synth has ended."""
     reset(pair)
@@ -423,105 +287,6 @@ def test_errors_turned_off(pair: Pair) -> None:
         same(pair, [wrong])
 
 
-def test_messages_as_text(pair: Pair) -> None:
-    reset(pair)
-    same(
-        pair,
-        [("/dumpOSC", 1)],
-        [
-            ("/c_set", 1, 2.5),
-            ("/c_get",),
-            ("/n_set", 0, "freq", [1e-7, "c1", 2], 123456789.0, b"abc"),
-        ],
-    )
-    for engine in pair:
-        engine.send_bundle(None, ("/c_set", 1, 1), ("/c_get", 1))
-    same(pair, [("/dumpOSC", 0)])
-
-
-def test_bundles_wait_for_their_time(timed_pair: Pair) -> None:
-    """They run in order of time, and in the order that they came if that is the same."""
-    reset(timed_pair)
-    now = time.time()
-    order = [(0.16, 1), (0.08, 2), (0.16, 3), (0.12, 4), (0.08, 5), (0.16, 6)]
-    for engine in timed_pair:
-        for delay, bus in order:
-            engine.send_bundle(
-                now + delay, ("/c_set", bus, 1.0), ("/c_get", bus), ("/n_free", MISSING)
-            )
-        engine.send(("/c_getn", 1, 6))
-    time.sleep(0.25)
-    heard = same(timed_pair, [])
-    assert [reply[1] for reply in heard if reply[0] == "/c_set"] == [2, 5, 4, 1, 3, 6]
-
-
-def recorded_clicks(engine: Engine, times: list[float]) -> NDArray[np.int64]:
-    """Make a synth that clicks at each time, and return where the clicks are in a
-    recording, in samples."""
-    frames = round((times[-1] - time.time() + 0.1) * RATE)
-    engine.ask(("/b_alloc", 0, frames, 1))
-    engine.ask(("/s_new", "tape", 1000, 1, 0))
-    for i, at in enumerate(times):
-        engine.send_bundle(at, ("/s_new", "click", 1001 + i, 0, 0))
-    time.sleep(times[-1] - time.time() + 0.2)
-    samples: list[Arg] = []
-    questions: list[Message] = [
-        ("/b_getn", 0, start, min(1000, frames - start)) for start in range(0, frames, 1000)
-    ]
-    # The replies to all of them at once are more than a socket holds.
-    for some in itertools.batched(questions, 8, strict=False):
-        samples += [x for reply in engine.ask(*some) if reply[0] == "/b_setn" for x in reply[4:]]
-    return np.flatnonzero(np.array(samples, dtype=np.float32))
-
-
-def test_bundles_start_on_the_right_sample(timed_pair: Pair) -> None:
-    """scsynth does this too, but its clock takes longer to settle after it starts."""
-    _, ours = timed_pair
-    click = SynthDef("click")
-    click.out(8.0, click.ar("Impulse", 0.0, 0.0), kind="OffsetOut")
-    click.kr("Line", 0.0, 0.0, 0.01, 2.0)
-    tape = SynthDef("tape")
-    tape.ar("RecordBuf", 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, tape.ar("In", 8.0))
-    gaps = np.random.default_rng(1).uniform(0.005, 0.02, 60)
-    worst = np.inf
-    # JACK can still skip a period, and then everything after that is out of place.
-    for _ in range(4):
-        reset(timed_pair)
-        ours.ask(("/d_recv", synthdef_file([click, tape])))
-        times = time.time() + 0.2 + np.cumsum(gaps)
-        where = recorded_clicks(ours, list(times))
-        if len(where) == len(times):
-            error = where - (times - times[0]) * RATE
-            worst = min(worst, np.abs(error - np.median(error)).max())
-        if worst < 2.0:
-            return
-    raise AssertionError(f"at best, a click was {worst} samples out of place")
-
-
-def test_clearing_the_schedule(timed_pair: Pair) -> None:
-    reset(timed_pair)
-    now = time.time()
-    for engine in timed_pair:
-        engine.send_bundle(now + 0.1, ("/c_set", 1, 1.0))
-        engine.send(("/clearSched",))
-    time.sleep(0.15)
-    same(timed_pair, [("/c_get", 1)])
-
-
-def test_late_bundles(timed_pair: Pair) -> None:
-    """They run straight away, and the server says how late they were."""
-    reset(timed_pair)
-    for engine in timed_pair:
-        engine.send_bundle(time.time() - 1.0, ("/c_get", 1))
-        assert engine.replies() == [("/c_set", 1, 0.0)]
-        text = engine.printed()
-        while not text.endswith("\n"):
-            time.sleep(0.01)
-            text += engine.printed()
-        late = re.fullmatch(r"late (\d+\.\d{9})\n", text)
-        assert late and 0.98 < float(late[1]) < 1.1, text
-
-
 def test_quitting(jack: str, tmp_path: Path) -> None:
     with both(jack, tmp_path) as engines:
         for engine in engines:
@@ -537,18 +302,6 @@ def test_quitting(jack: str, tmp_path: Path) -> None:
 
 
 # Where sccinch differs from scsynth on purpose, as listed in the README.
-
-
-@pytest.fixture
-def ours(pair: Pair) -> Engine:
-    reset(pair)
-    return pair[1]
-
-
-def test_trees_while_nothing_runs(ours: Engine) -> None:
-    ours.ask(("/n_run", 0, 0), ("/g_new", 100, 0, 0))
-    ours.ask(("/g_dumpTree", 0, 0), ("/g_dumpTree", 100, 0))
-    assert ours.printed() == "NODE TREE Group 0\n   100 group\nNODE TREE Group 100\n"
 
 
 def test_replaced_nodes_end(ours: Engine) -> None:
