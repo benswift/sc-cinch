@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 from numpy.typing import NDArray
 
 from sc.live import RATE, Engine, both, jack_server
-from sc.osc import Arg, Message
+from sc.osc import Arg, Message, bundle
 from sc.osc import message as message_bytes
 from sc.synthdef import SynthDef, synthdef_file
 
@@ -188,7 +188,7 @@ def moves(draw: st.DrawFn) -> Message:
 questions = st.one_of(
     message("/n_query", anything),
     message("/s_get", anything, controls, controls),
-    message("/s_getn", anything, controls, st.integers(1, 4)),
+    message("/s_getn", anything, controls, st.integers(0, 4)),
     message("/c_get", buses, buses),
     message("/c_getn", buses, small, buses, small),
     message("/b_get", buffers, st.integers(0, 9)),
@@ -426,14 +426,6 @@ def test_bundles_start_on_the_right_sample(timed_pair: Pair) -> None:
     raise AssertionError(f"at best, a click was {worst} samples out of place")
 
 
-def test_trees_while_nothing_runs(pair: Pair) -> None:
-    """scsynth prints nothing when its root group is paused."""
-    reset(pair)
-    _, ours = pair
-    ours.ask(("/n_run", 0, 0), ("/g_new", 100, 0, 0), ("/g_dumpTree", 0, 0))
-    assert ours.printed() == "NODE TREE Group 0\n   100 group\n"
-
-
 def test_clearing_the_schedule(timed_pair: Pair) -> None:
     reset(timed_pair)
     now = time.time()
@@ -470,3 +462,57 @@ def test_quitting(jack: str, tmp_path: Path) -> None:
         theirs, ours = (sort_out(engine.quit()) for engine in engines)
         assert ours == theirs
         assert [engine.process.returncode for engine in engines] == [0, 0]
+
+
+# Where sc-cinch differs from scsynth on purpose, as listed in the README.
+
+
+@pytest.fixture
+def ours(pair: Pair) -> Engine:
+    reset(pair)
+    return pair[1]
+
+
+def test_trees_while_nothing_runs(ours: Engine) -> None:
+    ours.ask(("/n_run", 0, 0), ("/g_new", 100, 0, 0))
+    ours.ask(("/g_dumpTree", 0, 0), ("/g_dumpTree", 100, 0))
+    assert ours.printed() == "NODE TREE Group 0\n   100 group\nNODE TREE Group 100\n"
+
+
+def test_replaced_nodes_end(ours: Engine) -> None:
+    ours.ask(("/s_new", "tone", 1000, 0, 0))
+    heard = ours.ask(("/s_new", "tone", 1001, 4, 1000))
+    assert [reply[:2] for reply in heard] == [("/n_end", 1000), ("/n_go", 1001)]
+
+
+def test_each_node_moves(ours: Engine) -> None:
+    ours.ask(("/g_new", 100, 1, 0, 101, 1, 0, 102, 1, 0))
+    heard = ours.ask(("/n_order", 0, 0, 102, 101, 100))
+    assert [reply[:2] for reply in heard] == [("/n_move", n) for n in (102, 101, 100)]
+
+
+def test_forgetting_all_definitions(ours: Engine) -> None:
+    """The synths that are playing carry on."""
+    ours.ask(("/s_new", "tone", 1000, 0, 0, "amp", 0.5), ("/s_new", "bare", 1001, 0, 0))
+    ours.ask(("/d_freeAll",))
+    assert ours.ask(("/s_get", 1000, "amp")) == [("/n_set", 1000, "amp", 0.5)]
+    assert ours.ask(("/s_new", "tone", 1002, 0, 0)) == [("/fail", "/s_new", "SynthDef not found")]
+    ours.ask(("/d_recv", DEFINITIONS))
+    heard = ours.ask(("/n_free", 1000), ("/s_new", "tone", 1000, 0, 0))
+    assert [reply[:2] for reply in heard] == [("/n_end", 1000), ("/n_go", 1000)]
+
+
+def test_bundle_inside_a_bundle(ours: Engine) -> None:
+    first, second, third = (message_bytes("/c_set", bus, float(bus)) for bus in (1, 2, 3))
+    ours.socket.send(bundle(0.0, [first, bundle(0.0, [second]), third]))
+    assert ours.ask(("/c_getn", 1, 3)) == [("/c_setn", 1, 3, 1.0, 2.0, 3.0)]
+
+
+def test_buffer_that_is_too_big(ours: Engine) -> None:
+    heard = ours.ask(("/b_alloc", 0, 2**31 - 1, 2**20))
+    assert heard == [("/fail", "/b_alloc", "memory allocation failed")]
+
+
+def test_fewer_than_no_controls(ours: Engine) -> None:
+    ours.ask(("/s_new", "tone", 1000, 0, 0))
+    assert ours.ask(("/s_getn", 1000, 0, -1)) == [("/fail", "/s_getn", "index out of range")]

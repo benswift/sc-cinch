@@ -83,7 +83,7 @@ requests-of name arguments = case name of
   "/s_new" -> new-synth arguments
   "/s_noid" -> each-node ForgetId arguments
   "/s_get" -> ask-one ReadControls "/n_set" (singles control-place) arguments
-  "/s_getn" -> ask-one ReadControls "/n_setn" (ranges control-place) arguments
+  "/s_getn" -> ask-one ReadControls "/n_setn" (ranges 0 control-place) arguments
   "/g_new" -> new-groups arguments
   "/p_new" -> new-groups arguments
   "/n_free" -> each-node FreeNode arguments
@@ -109,7 +109,7 @@ requests-of name arguments = case name of
   "/c_setn" -> map (buses SetBuses) (index-ranges arguments)
   "/c_fill" -> map (buses FillBuses) (index-fills arguments)
   "/c_get" -> ask-buses "/c_set" (singles numbered-place arguments)
-  "/c_getn" -> ask-buses "/c_setn" (ranges numbered-place arguments)
+  "/c_getn" -> ask-buses "/c_setn" (ranges 1 numbered-place arguments)
   "/b_alloc" -> allocate-buffer arguments
   "/b_free" -> on-buffer FreeBuffer arguments
   "/b_zero" -> on-buffer ZeroBuffer arguments
@@ -117,7 +117,7 @@ requests-of name arguments = case name of
   "/b_setn" -> samples FillSamples index-ranges arguments
   "/b_fill" -> samples FillSamples index-fills arguments
   "/b_get" -> ask-one ReadSamples "/b_set" (singles numbered-place) arguments
-  "/b_getn" -> ask-one ReadSamples "/b_setn" (ranges numbered-place) arguments
+  "/b_getn" -> ask-one ReadSamples "/b_setn" (ranges 1 numbered-place) arguments
   "/b_query" -> map describe-buffers (all whole arguments)
   "/b_gen" -> generate arguments
   "/clearSched" -> Ok [Request { orders = [order ClearSchedule 0], next = Nothing }]
@@ -322,15 +322,17 @@ singles: (Argument -> Option (Argument, Key)) -> List Argument -> Result Refusal
 singles place-from arguments =
   map (map (\(place, key) -> Span { place, key, count = None })) (all place-from arguments)
 
-ranges: (Argument -> Option (Argument, Key)) -> List Argument -> Result Refusal (List Span)
-ranges place-from arguments = case arguments of
+-- | Places, each with how many values to read from there. That can't be less than
+-- `least`.
+ranges: I64 -> (Argument -> Option (Argument, Key)) -> List Argument -> Result Refusal (List Span)
+ranges least place-from arguments = case arguments of
   Nil -> Ok []
   Cons _ Nil -> Err WrongCount
   Cons which (Cons count others) -> do
     (place, key) <-? need (place-from which)
     n <-? need (whole count)
-    later <-? ranges place-from others
-    if n < 1 then Err WrongCount else Ok (Span { place, key, count = Some n } : later)
+    later <-? ranges least place-from others
+    if n < least then Err WrongCount else Ok (Span { place, key, count = Some n } : later)
 
 -- | Look something up in one synth or buffer, which comes first in the message and in
 -- the reply.

@@ -14,18 +14,22 @@ the way the `scsynth` program behaves.
 
 ## Current status
 
-sc-cinch renders scores to WAV files, as `scsynth -N` does. It has no live audio
-or network server yet.
+sc-cinch plays live through [JACK](https://jackaudio.org/) and takes commands over
+UDP. It also renders scores to WAV files, as `scsynth -N` does.
 
 - Synths, groups, control and audio buses, buffers and buffer generators work,
-  along with done actions, variants, completion messages and seeded noise.
-- Commands that send a reply, read or write sound files, or go to a plugin
-  (`/u_cmd`, `/cmd`) don't work yet. Neither do the FFT units.
-- It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0.
+  along with done actions, variants, bundles with times, completion messages and
+  seeded noise. So do notifications, queries and the messages that synths send.
+- Commands that read or write sound files or go to a plugin (`/u_cmd`, `/cmd`) don't
+  work yet. Neither do `/n_trace` or the FFT units.
+- It only listens on UDP, not TCP.
+- It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
+  live server has only played to JACK's dummy driver, which has no sound card.
 
 The tests render the same scores with both engines and require every sample and
-every error message to match. Some of the scores are random sequences of
-commands. `mise run search` tries thousands of new ones.
+every error message to match. They also run both as live servers, send them the same
+commands and require the same replies. Some of the scores and commands are random,
+and `mise run search` tries thousands of new ones.
 
 ## Build and run
 
@@ -41,11 +45,21 @@ mise run test
 `mise run setup` builds the Cinch compiler and unpacks SuperCollider 3.13 in
 `.work/`, without root. To use an installed copy, set `SC_ROOT=/usr`.
 
-The command line is the same as `scsynth`'s:
+The command line is the same as `scsynth`'s. This starts a server on UDP port 57110,
+which needs a JACK server to be running:
+
+```sh
+.work/sc-cinch -u 57110 -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
+```
+
+And this renders a score:
 
 ```sh
 .work/sc-cinch -N score.osc _ out.wav 48000 WAV float -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
 ```
+
+The outputs are connected to the sound card unless `SC_JACK_DEFAULT_OUTPUTS` says
+otherwise, and the inputs unless `SC_JACK_DEFAULT_INPUTS` does.
 
 ## Differences from scsynth
 
@@ -64,6 +78,13 @@ track of something.
 | a buffer number that is out of range | acts on buffer 0 | error |
 | an argument of the wrong type | read as zero | error |
 | a damaged synth definition | crashes | error |
+| `/d_freeAll` | uses memory that it has freed, and may crash later | each definition goes after its last synth |
+| a bundle inside a bundle | read as another command | carried out |
+| replacing a node | clients don't hear that it has ended | `/n_end` |
+| `/n_order` | clients don't hear that the first node has moved | `/n_move` for each node |
+| `/g_dumpTree` while the root group is paused, or twice at once | nothing is printed, or only one tree | each tree is printed |
+| `/b_alloc` when there isn't enough memory | no reply | `/fail` |
+| `/s_getn` with a negative count | a reply that can't be decoded | error |
 
 A definition can still crash a plugin by giving a unit too few inputs, because
 plugins don't say how many they expect.
