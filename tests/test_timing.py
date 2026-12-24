@@ -62,8 +62,9 @@ def test_bundles_start_on_the_right_sample(timed_pair: Pair) -> None:
     tape.ar("RecordBuf", 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, tape.ar("In", 8.0))
     gaps = np.random.default_rng(1).uniform(0.005, 0.02, 60)
     worst = np.inf
-    # JACK can still skip a period, and then everything after that is out of place.
-    for _ in range(4):
+    # JACK can still skip a period, and then it takes some seconds to work out again when
+    # each one starts.
+    for _ in range(12):
         reset(timed_pair)
         ours.ask(("/d_recv", synthdef_file([click, tape])))
         times = time.time() + 0.2 + np.cumsum(gaps)
