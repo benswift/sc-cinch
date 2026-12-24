@@ -7,7 +7,7 @@
 -- A unit's outputs get their buffers before its inputs give theirs up, so no unit
 -- ever writes over what it is reading.
 
-import data/map as table
+import data/array as array
 import synthdef (UnitSpec, Audio, Scalar, Control, Demand, Constant, Output, Source)
 import synthdef as synthdef
 
@@ -15,25 +15,30 @@ export Wiring, wire, buffer-of, wire-number, wires-needed, buffers-needed
 
 -- | Wires are numbered with the constants first, then the outputs in order.
 data Wiring = {
-  constants: Nat,
-  firsts: Map Nat Nat,
-  buffers: Map Nat Nat,
-  wires: Nat,
+  -- | The number of each unit's first output.
+  firsts: Array Nat,
+  -- | The buffer of each wire that has one.
+  buffers: Array (Option Nat),
   needed: Nat
 }
 
 -- | The wire that an input reads.
 wire-number: Wiring -> Source -> Nat
-wire-number w source = case source of
+wire-number w source = number-from w.firsts source
+
+number-from: Array Nat -> Source -> Nat
+number-from firsts source = case source of
   Constant n -> n
-  Output unit n -> maybe 0 (\first -> first + n) (table/lookup unit w.firsts)
+  Output unit n -> maybe 0 (\first -> first + n) (array/get firsts unit)
 
 -- | The buffer that an audio-rate wire uses.
 buffer-of: Wiring -> Nat -> Option Nat
-buffer-of w number = table/lookup number w.buffers
+buffer-of w number = case array/get w.buffers number of
+  Some found -> found
+  None -> None
 
 wires-needed: Wiring -> Nat
-wires-needed w = w.wires
+wires-needed w = array/length w.buffers
 
 buffers-needed: Wiring -> Nat
 buffers-needed w = w.needed
@@ -41,87 +46,95 @@ buffers-needed w = w.needed
 wire: Nat -> List UnitSpec -> Wiring
 wire constants units =
   let
-    (firsts, wires) = number-outputs constants units
-    unassigned = Wiring { constants, firsts, buffers = table/empty, wires, needed = 0 }
-    expiring = expiries unassigned units
-    (buffers, needed) = allocate unassigned expiring units
-  in Wiring { ..unassigned, buffers = buffers, needed = needed }
+    (starts, wires) = first-outputs constants units
+    firsts = array/from-list starts
+    steps = steps-from 0 constants firsts units
+    last-uses = foldl note-uses (array/replicate wires 0) steps
+    shelf = foldl allocate (Shelf { free = [], used = 0, chosen = array/replicate wires None, last-uses }) steps
+  in Wiring { firsts, buffers = shelf.chosen, needed = shelf.used }
 
 -- | The number of each unit's first output, and of wires altogether.
-number-outputs: Nat -> List UnitSpec -> (Map Nat Nat, Nat)
-number-outputs constants units =
-  foldl
-    (\(firsts, next) (position, unit) ->
-      (table/insert position next firsts, next + length-nat (synthdef/unit-outputs unit)))
-    (table/empty, constants)
-    (numbered units)
+first-outputs: Nat -> List UnitSpec -> (List Nat, Nat)
+first-outputs next units = case units of
+  Nil -> ([], next)
+  Cons unit others ->
+    let (later, wires) = first-outputs (next + length-nat (synthdef/unit-outputs unit)) others
+    in (next : later, wires)
 
-numbered: forall a. List a -> List (Nat, a)
-numbered xs = number-from 0 xs
+-- | What a unit does with wires.
+data Step = {
+  position: Nat,
+  written: List (Nat, synthdef/Rate),
+  read: List Nat
+}
 
-number-from: forall a. Nat -> List a -> List (Nat, a)
-number-from n xs = case xs of
+steps-from: Nat -> Nat -> Array Nat -> List UnitSpec -> List Step
+steps-from position first firsts units = case units of
   Nil -> []
-  Cons x others -> (n, x) : number-from (n + 1) others
+  Cons unit others ->
+    let
+      outputs = synthdef/unit-outputs unit
+      step = Step {
+        position,
+        written = numbered first outputs,
+        read = map (number-from firsts) (synthdef/unit-inputs unit)
+      }
+    in step : steps-from (position + 1) (first + length-nat outputs) firsts others
 
--- | The wires of a unit's outputs, with their rates.
-outputs-of: Wiring -> Nat -> UnitSpec -> List (Nat, synthdef/Rate)
-outputs-of w position unit =
-  let first = wire-number w (Output position 0) in
-  map (\(n, rate) -> (first + n, rate)) (numbered (synthdef/unit-outputs unit))
+numbered: forall a. Nat -> List a -> List (Nat, a)
+numbered n xs = case xs of
+  Nil -> []
+  Cons x others -> (n, x) : numbered (n + 1) others
 
--- | For each unit, the wires that nothing needs once it has run.
-expiries: Wiring -> List UnitSpec -> Map Nat (List Nat)
-expiries w units =
-  let
-    last-uses = foldl
-      (\uses (position, unit) ->
-        let
-          written = map (\(n, _) -> n) (outputs-of w position unit)
-          read = map (wire-number w) (synthdef/unit-inputs unit)
-        in foldl (\found n -> table/insert n position found) uses (append written read))
-      table/empty
-      (numbered units)
-  in foldl
-    (\found (n, position) ->
-      table/insert position (n : maybe [] (\ns -> ns) (table/lookup position found)) found)
-    table/empty
-    (table/to-list last-uses)
+-- | Every place that is written to is there already, so nothing is ever lost.
+put: forall a. Array a -> Nat -> a -> Array a
+put xs n x = case array/set xs n x of
+  Some changed -> changed
+  None -> array/empty
+
+-- | Note the position of the last unit to use each wire. The steps are in order.
+note-uses: Array Nat -> Step -> Array Nat
+note-uses uses step =
+  foldl
+    (\found n -> put found n step.position)
+    (foldl (\found (n, _) -> put found n step.position) uses step.written)
+    step.read
 
 data Shelf = {
   free: List Nat,
   used: Nat,
-  chosen: Map Nat Nat
+  chosen: Array (Option Nat),
+  last-uses: Array Nat
 }
 
-allocate: Wiring -> Map Nat (List Nat) -> List UnitSpec -> (Map Nat Nat, Nat)
-allocate w expiring units =
-  let
-    start = Shelf { free = [], used = 0, chosen = table/empty }
-    end = foldl
-      (\shelf (position, unit) ->
-        let
-          filled = foldl choose shelf (outputs-of w position unit)
-          finished = maybe [] (\ns -> ns) (table/lookup position expiring)
-        in foldl give-back filled finished)
-      start
-      (numbered units)
-  in (end.chosen, end.used)
+-- | Give a unit's outputs their buffers, and take back those that nothing needs once
+-- it has run.
+allocate: Shelf -> Step -> Shelf
+allocate shelf step =
+  foldl
+    (give-back step.position)
+    (foldl (\filled (n, _) -> give-back step.position filled n) (foldl choose shelf step.written) step.written)
+    step.read
 
 -- | Give an audio-rate output the lowest buffer that is free.
 choose: Shelf -> (Nat, synthdef/Rate) -> Shelf
 choose shelf (n, rate) = case rate of
-  Audio -> case shelf.free of
-    Cons buffer others -> Shelf { ..shelf, free = others, chosen = table/insert n buffer shelf.chosen }
-    Nil -> Shelf { ..shelf, used = shelf.used + 1, chosen = table/insert n shelf.used shelf.chosen }
+  Audio -> case shelf of
+    Shelf { free, used, chosen, last-uses } -> case free of
+      Cons buffer others -> Shelf { free = others, used, chosen = put chosen n (Some buffer), last-uses }
+      Nil -> Shelf { free = [], used = used + 1, chosen = put chosen n (Some used), last-uses }
   Scalar -> shelf
   Control -> shelf
   Demand -> shelf
 
-give-back: Shelf -> Nat -> Shelf
-give-back shelf n = case table/lookup n shelf.chosen of
-  Some buffer -> Shelf { ..shelf, free = insert-sorted buffer shelf.free }
-  None -> shelf
+give-back: Nat -> Shelf -> Nat -> Shelf
+give-back position shelf n = case (array/get shelf.last-uses n, array/get shelf.chosen n) of
+  (Some last, Some (Some buffer)) ->
+    -- A unit can read the same wire twice.
+    if last == position && not (elem buffer shelf.free) then
+      Shelf { ..shelf, free = insert-sorted buffer shelf.free }
+    else shelf
+  _ -> shelf
 
 insert-sorted: Nat -> List Nat -> List Nat
 insert-sorted n ns = case ns of

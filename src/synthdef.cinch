@@ -7,7 +7,7 @@
 -- checking, so they depend on this. A plugin that is given fewer inputs than it
 -- expects still reads past the end, since plugins do not say how many they expect.
 
-import data/map as table
+import data/array as array
 import data/string as string
 import reader (Input, Malformed, describe)
 import reader as reader
@@ -196,7 +196,8 @@ index version input = case version of
 
 resolve: String -> Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
 resolve def constant-count control-count raw = do
-  units <-? resolve-from def constant-count table/empty 0 raw
+  let counts = array/from-list (map (\u -> length-nat u.raw-outputs) raw)
+  units <-? resolve-from def constant-count counts 0 raw
   case find (\(_, u) -> not (controls-exist control-count u)) (with-positions 0 units) of
     Some (position, _) -> Err (BadControls def position)
     None -> case find (\(_, u) -> not (outputs-fit u)) (with-positions 0 units) of
@@ -232,28 +233,29 @@ is-audio rate = case rate of
   Control -> False
   Demand -> False
 
--- | Check units in order, keeping the number of outputs of each one so far.
-resolve-from: String -> Nat -> Map Nat Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
-resolve-from def constant-count earlier position raw = case raw of
+-- | Check units in order. `counts` is how many outputs each one has.
+resolve-from: String -> Nat -> Array Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
+resolve-from def constant-count counts position raw = case raw of
   Nil -> Ok []
   Cons u others -> do
     rate <-? rate-of def u.raw-rate
     outputs <-? traverse-result (rate-of def) u.raw-outputs
-    inputs <-? case traverse-option (source constant-count earlier) u.raw-inputs of
+    inputs <-? case traverse-option (source constant-count counts position) u.raw-inputs of
       Some found -> Ok found
       None -> Err (BadInput def position)
     let checked = UnitSpec { class = u.raw-class, rate, special = u.raw-special, inputs, outputs }
-    later <-? resolve-from def constant-count (table/insert position (length-nat outputs) earlier) (position + 1) others
+    later <-? resolve-from def constant-count counts (position + 1) others
     Ok (checked : later)
 
-source: Nat -> Map Nat Nat -> (I32, I32) -> Option Source
-source constant-count earlier (from, which) = do
+-- | A unit can only read the outputs of those before it.
+source: Nat -> Array Nat -> Nat -> (I32, I32) -> Option Source
+source constant-count counts position (from, which) = do
   output <-? map u32-to-nat (checked-i32-to-u32 which)
   if from == -1 then
       if output < constant-count then Some (Constant output) else None
     else do
       unit <-? map u32-to-nat (checked-i32-to-u32 from)
-      outputs <-? table/lookup unit earlier
+      outputs <-? if unit < position then array/get counts unit else None
       if output < outputs then Some (Output unit output) else None
 
 rate-of: String -> U8 -> Result Problem Rate
