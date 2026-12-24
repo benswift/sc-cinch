@@ -1,7 +1,7 @@
 """Time scsynth and sccinch side by side, and print the tables in CINCH.md.
 
 Name the parts to run: renders, callbacks or delays. Without a name it runs them all,
-which takes about five minutes.
+which takes about four minutes.
 """
 
 import os
@@ -293,8 +293,8 @@ def callbacks(_: Path) -> None:
             found = [np.concatenate(engine) for engine in zip(*halves, strict=True)]
             shares = [np.percentile(c["processor"], [50, 99.9, 100]) for c in found]
             row(scenario, *(", ".join(f"{x:.0f}" for x in share) for share in shares))
-            waits += [c["waits"].sum() for c in found]
-            faults += [c["faults"].sum() for c in found]
+            waits += [int(c["waits"].sum()) for c in found]
+            faults += [int(c["faults"].sum()) for c in found]
             count += min(len(c) for c in found)
     print(f"\nIn {count} calls: waits {waits}, page faults {faults}")
 
