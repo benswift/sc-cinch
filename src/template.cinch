@@ -1,0 +1,51 @@
+-- A synth definition in the form that the audio thread uses.
+--
+-- The control side lays out the memory of a synth once, when the definition
+-- arrives. Making a synth is then a copy of that image, with the pointers in it
+-- moved along. See `compile` for how the image is made.
+
+import abi/types
+import memory
+
+export size, users, retired
+export image, image-size, pointers, pointer-count
+export names, name-count, control-count, unit-count
+
+size: I64
+size = 128
+
+-- | How many synths use this template. Only the audio thread touches it.
+users: Ptr Template -> Ptr I64
+users t = offset t 0
+
+-- | Set when the definition has been freed or replaced.
+retired: Ptr Template -> Ptr I64
+retired t = offset t 8
+
+image: Ptr Template -> Ptr (Ptr Anything)
+image t = offset t 16
+
+image-size: Ptr Template -> Ptr I64
+image-size t = offset t 24
+
+-- | The offsets in the image of the words that hold addresses within it.
+pointers: Ptr Template -> Ptr (Ptr I32)
+pointers t = offset t 32
+
+pointer-count: Ptr Template -> Ptr I64
+pointer-count t = offset t 40
+
+-- | Pairs of a control's name, as a number, and where it is, in order of the
+-- numbers. The low 32 bits of the second word are the control's index, and the high
+-- ones are how many controls the name stands for.
+names: Ptr Template -> Ptr (Ptr I64)
+names t = offset t 48
+
+name-count: Ptr Template -> Ptr I64
+name-count t = offset t 56
+
+control-count: Ptr Template -> Ptr I64
+control-count t = offset t 64
+
+unit-count: Ptr Template -> Ptr I64
+unit-count t = offset t 72

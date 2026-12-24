@@ -1,0 +1,162 @@
+-- Reading big-endian data, the byte order of OSC and of synth definitions.
+--
+-- A reader takes a position in some bytes and returns what it read and the
+-- position after it.
+
+import data/bytes as bytes
+import data/string as string
+
+export Input, Malformed (..), describe
+export start, rest, finished
+export u8, i16, i32, u32, u64, f32, f64, count16, count32
+export take, pascal-string, padded-string, padded-blob, many
+
+data Input
+  | Input Bytes Nat
+
+-- | Why some data cannot be read.
+data Malformed
+  | Truncated
+  | NotText
+  | NegativeCount I32
+  | Unsupported String
+
+describe: Malformed -> String
+describe m = case m of
+  Truncated -> "the data ends too soon"
+  NotText -> "a name is not valid text"
+  NegativeCount n -> string/concat "a count is negative: " (string/from-i64 (i32-to-i64 n))
+  Unsupported what -> string/concat what " is not supported"
+
+start: Bytes -> Input
+start b = Input b 0
+
+finished: Input -> Bool
+finished (Input b at) = at >= bytes/len b
+
+-- | A copy of everything from this position on.
+rest: Input -> Bytes
+rest (Input b at) =
+  let n = bytes/len b in
+  if at <= n then slice b at (n - at) else bytes/new 0
+
+slice: (from + size <= bytes/len b) => (b: Bytes) -> (from: Nat) -> (size: Nat) -> { out: Bytes | bytes/len out == size }
+slice b from size =
+  let
+    out = bytes/new size
+    _ = bytes/copy-range out b 0 from size
+  in out
+
+u8: Input -> Result Malformed (U8, Input)
+u8 (Input b at) =
+  if at + 1 <= bytes/len b then Ok (bytes/get-u8 b at, Input b (at + 1)) else Err Truncated
+
+u32: Input -> Result Malformed (U32, Input)
+u32 (Input b at) =
+  if at + 4 <= bytes/len b then Ok (swap-bytes-u32 (bytes/load-le32 b at), Input b (at + 4))
+  else Err Truncated
+
+i16: Input -> Result Malformed (I16, Input)
+i16 input = do
+  (high, middle) <-? u8 input
+  (low, end) <-? u8 middle
+  let word = bit-or-u32 (wrapping-shl-u32 (u8-to-u32 high) 8) (u8-to-u32 low)
+  Ok (wrapping-u32-to-i16 word, end)
+
+i32: Input -> Result Malformed (I32, Input)
+i32 input = do
+  (word, end) <-? u32 input
+  Ok (wrapping-u32-to-i32 word, end)
+
+u64: Input -> Result Malformed (U64, Input)
+u64 input = do
+  (high, middle) <-? u32 input
+  (low, end) <-? u32 middle
+  Ok (bit-or-u64 (wrapping-shl-u64 (u32-to-u64 high) 32) (u32-to-u64 low), end)
+
+f32: Input -> Result Malformed (F32, Input)
+f32 input = do
+  (word, end) <-? u32 input
+  Ok (f32-from-bits word, end)
+
+f64: Input -> Result Malformed (F64, Input)
+f64 input = do
+  (word, end) <-? u64 input
+  Ok (f64-from-bits word, end)
+
+count-of: I32 -> Result Malformed Nat
+count-of n = case checked-i32-to-u32 n of
+  Some count -> Ok (u32-to-nat count)
+  None -> Err (NegativeCount n)
+
+-- | A 16-bit count, which cannot be negative.
+count16: Input -> Result Malformed (Nat, Input)
+count16 input = do
+  (n, end) <-? i16 input
+  count <-? count-of (i16-to-i32 n)
+  Ok (count, end)
+
+count32: Input -> Result Malformed (Nat, Input)
+count32 input = do
+  (n, end) <-? i32 input
+  count <-? count-of n
+  Ok (count, end)
+
+take: Nat -> Input -> Result Malformed (Bytes, Input)
+take size (Input b at) =
+  if at + size <= bytes/len b then Ok (slice b at size, Input b (at + size)) else Err Truncated
+
+text-of: Bytes -> Result Malformed String
+text-of b = case string/from-bytes b of
+  Some text -> Ok text
+  None -> Err NotText
+
+-- | A string with its length in the first byte.
+pascal-string: Input -> Result Malformed (String, Input)
+pascal-string input = do
+  (size, start) <-? u8 input
+  (raw, end) <-? take (u8-to-nat size) start
+  text <-? text-of raw
+  Ok (text, end)
+
+-- | A string that ends in zero and is padded with zeros to a multiple of four
+-- bytes.
+padded-string: Input -> Result Malformed (String, Input)
+padded-string (Input b at) = do
+  size <-? length-to-zero b at 0 (bytes/len b)
+  (raw, _) <-? take size (Input b at)
+  text <-? text-of raw
+  (_, end) <-? take (saturating-sub (size + 4) (size % 4)) (Input b at)
+  Ok (text, end)
+
+#[decreases(limit)]
+length-to-zero: Bytes -> Nat -> Nat -> Nat -> Result Malformed Nat
+length-to-zero b at size limit =
+  if limit == 0 then Err Truncated
+  else if at < bytes/len b then
+    if bytes/get-u8 b at == 0 then Ok size
+    else length-to-zero b (at + 1) (size + 1) (limit - 1)
+  else Err Truncated
+
+-- | A count of bytes, the bytes, and zeros up to a multiple of four.
+padded-blob: Input -> Result Malformed (Bytes, Input)
+padded-blob input = do
+  (size, start) <-? count32 input
+  (raw, end) <-? take size start
+  let spare = size % 4
+  if spare == 0 then Ok (raw, end)
+    else do
+      (_, after) <-? take (saturating-sub 4 spare) end
+      Ok (raw, after)
+
+-- | Read the same thing several times.
+many: forall a. Nat -> (Input -> Result Malformed (a, Input)) -> Input -> Result Malformed (List a, Input)
+many count item input = many-onto [] count item input
+
+#[decreases(count)]
+many-onto: forall a. List a -> Nat -> (Input -> Result Malformed (a, Input)) -> Input -> Result Malformed (List a, Input)
+many-onto found count item input =
+  if count == 0 then Ok (reverse found, input)
+  else do
+    (x, end) <-? item input
+    many-onto (x : found) (count - 1) item end

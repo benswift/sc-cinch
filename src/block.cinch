@@ -1,0 +1,63 @@
+-- Running the engine for one block of samples.
+
+import abi/types
+import abi/world as world
+import memory
+import nodes as nodes
+import state as state
+import tree as tree
+import word as word
+
+export run, finish, interleave
+
+-- | Run every node. The buses then hold this block's output.
+run: Ptr World -> [Engine] Unit
+run w = do
+  s <- state/of-world w
+  root <- peek (world/root w)
+  nodes/run-tree w s (tree/as-node root)
+
+-- | Move on to the next block. Buses that nothing writes to from here on count
+-- as silent.
+finish: Ptr World -> [Engine] Unit
+finish w = do
+  count <- peek (world/block-count w)
+  poke (world/block-count w) (word/to-i32 (word/add (word/of-i32 count) 1))
+
+-- | Write the first `channels` buses into interleaved frames.
+interleave: Ptr World -> Ptr F32 -> I64 -> [Engine] Unit
+interleave w out channels = do
+  frames <- peek (world/block-size w)
+  channel-by-channel w out channels (word/of-i32 frames) channels
+
+#[decreases(left)]
+channel-by-channel: Ptr World -> Ptr F32 -> I64 -> I64 -> I64 -> [Engine] Unit
+channel-by-channel w out channels frames left =
+  if word/gt left 0 then do
+    let channel = word/sub left 1
+    touched <- peek (world/audio-touched w)
+    written <- load touched channel
+    now <- peek (world/block-count w)
+    buses <- peek (world/audio-bus w)
+    if word/eq (word/of-i32 written) (word/of-i32 now) then
+        spread (at buses (word/mul channel frames)) (at out channel) channels frames
+      else silence (at out channel) channels frames
+    channel-by-channel w out channels frames (word/sub left 1)
+  else ()
+
+#[decreases(count)]
+spread: Ptr F32 -> Ptr F32 -> I64 -> I64 -> [Engine] Unit
+spread from to step count =
+  if word/gt count 0 then do
+    x <- peek from
+    poke to x
+    spread (at from 1) (at to step) step (word/sub count 1)
+  else ()
+
+#[decreases(count)]
+silence: Ptr F32 -> I64 -> I64 -> [Engine] Unit
+silence to step count =
+  if word/gt count 0 then do
+    poke to 0.0
+    silence (at to step) step (word/sub count 1)
+  else ()

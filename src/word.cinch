@@ -1,0 +1,58 @@
+-- Arithmetic on machine words, under short names meant to be used qualified.
+--
+-- Cinch gives fixed-width integers no operators, because `+` would not say what
+-- happens on overflow. Everything here wraps. The engine uses it for sizes,
+-- offsets and indices that are far from the limits.
+--
+-- These are the primitives themselves under new names. The termination checker
+-- knows what the primitives do, but it does not look inside a function, so a
+-- loop that counted with a wrapper could not be proved to end.
+
+import data/machine (
+  wrapping-add-i64 as add, wrapping-sub-i64 as sub, wrapping-mul-i64 as mul,
+  bit-and-i64 as and, bit-or-i64 as or, bit-not-i64 as not,
+  eq-i64 as eq, ne-i64 as ne, lt-i64 as lt, le-i64 as le, gt-i64 as gt, ge-i64 as ge,
+  i32-to-i64 as of-i32, u32-to-i64 as of-u32, i16-to-i64 as of-i16, u8-to-i64 as of-u8,
+  wrapping-i64-to-i32 as to-i32, wrapping-i64-to-u32 as to-u32,
+  wrapping-i64-to-i16 as to-i16, wrapping-i64-to-u8 as to-u8,
+  checked-div-i64, wrapping-shl-i64, wrapping-shr-i64, leading-zeros-i64, trailing-zeros-i64)
+
+export add, sub, mul, and, or, not, eq, ne, lt, le, gt, ge
+export of-i32, of-u32, of-i16, of-u8, to-i32, to-u32, to-i16, to-u8
+export shl, shr, div, min, max, align-up, highest-bit, lowest-bit
+
+#[inline(always)]
+shl: I64 -> I64 -> I64
+shl a n = wrapping-shl-i64 a (to-u32 n)
+
+-- | Shift right, for values that are not negative.
+#[inline(always)]
+shr: I64 -> I64 -> I64
+shr a n = wrapping-shr-i64 a (to-u32 n)
+
+-- | Division that rounds towards zero. Anything divided by zero is zero.
+div: I64 -> I64 -> I64
+div a b = maybe 0 (\q -> q) (checked-div-i64 a b)
+
+#[inline(always)]
+min: I64 -> I64 -> I64
+min a b = if le a b then a else b
+
+#[inline(always)]
+max: I64 -> I64 -> I64
+max a b = if ge a b then a else b
+
+-- | Round up to a multiple of `step`, a power of two.
+#[inline(always)]
+align-up: I64 -> I64 -> I64
+align-up a step = and (add a (sub step 1)) (not (sub step 1))
+
+-- | The position of the highest set bit of a positive number.
+#[inline(always)]
+highest-bit: I64 -> I64
+highest-bit a = sub 63 (of-u32 (leading-zeros-i64 a))
+
+-- | The position of the lowest set bit of a number that is not zero.
+#[inline(always)]
+lowest-bit: I64 -> I64
+lowest-bit a = of-u32 (trailing-zeros-i64 a)

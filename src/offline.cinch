@@ -1,0 +1,121 @@
+-- Rendering a score to a sound file, as fast as it will go.
+
+import abi/types
+import abi/world as world
+import block as block
+import data/bytes as bytes
+import memory
+import options (Render)
+import osc (Message)
+import score (Event)
+import score as score
+import server (Server)
+import server as server
+import wav as wav
+import word as word
+
+export render
+
+-- | Times are in units of 2^-32 seconds, and so is the length of a block. It is
+-- rounded down, as scsynth does, so that events fall in the same blocks.
+block-time: I64 -> I64 -> I64
+block-time block-size rate = word/div (word/mul block-size 4294967296) rate
+
+-- | How many blocks it takes to reach the last event. An event on the boundary
+-- between two blocks belongs to the first of them.
+blocks-for: I64 -> List Event -> I64
+blocks-for step events =
+  foldl (\most event -> word/max most (word/add (word/div (word/sub event.time 1) step) 1)) 1 events
+
+-- | Render a score. Returns the sound file, or a reason why there cannot be one.
+render: Server -> I64 -> List Event -> I64 -> I64 -> [IO, Engine] Result String Bytes
+render engine rate events block-size channels = do
+  let step = block-time block-size rate
+  let blocks = blocks-for step events
+  let header = wav/header channels rate (word/mul blocks block-size)
+  let block-bytes = word/mul (word/mul block-size channels) 4
+  let size = word/mul blocks block-bytes
+  case checked-i64-to-u32 (word/add size 64) of
+    None -> Err "the score is too long for a WAV file"
+    Some limit -> do
+      let file = with-room header (u32-to-nat limit)
+      let samples = (Ptr (word/add (bytes/bytes-data file) (bytes/len-i64 header)): Ptr F32)
+      run-blocks engine (Clock { step, rate, block-size }) events samples block-bytes channels 0 blocks
+      keep file
+      Ok file
+
+-- | A header with cleared space after it.
+with-room: Bytes -> Nat -> Bytes
+with-room header space =
+  let
+    n = bytes/len header
+    file = bytes/new (n + space)
+    _ = bytes/copy-range file header 0 0 n
+  in file
+
+#[noinline]
+keep: Bytes -> [IO] Unit
+keep b = if bytes/len b == 0 then () else ()
+
+data Clock = {
+  step: I64,
+  rate: I64,
+  block-size: I64
+}
+
+#[decreases(blocks - n)]
+run-blocks: Server -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, Engine] Unit
+run-blocks engine clock events out block-bytes channels n blocks =
+  if word/lt n blocks then do
+    let start = word/mul n clock.step
+    if is-due clock start events then do
+        (now, later) <- perform-due engine clock start events
+        run-block (server/world-of now) out channels
+        run-blocks now clock later (offset out block-bytes) block-bytes channels (word/add n 1) blocks
+      else do
+        run-block (server/world-of engine) out channels
+        run-blocks engine clock events (offset out block-bytes) block-bytes channels (word/add n 1) blocks
+  else ()
+
+run-block: Ptr World -> Ptr F32 -> I64 -> [Engine] Unit
+run-block w out channels = do
+  block/run w
+  block/interleave w out channels
+  block/finish w
+
+-- | Whether the next event falls in the block starting at a time.
+is-due: Clock -> I64 -> List Event -> Bool
+is-due clock start events = case events of
+  Nil -> False
+  Cons event _ -> event.time <= word/add start clock.step
+
+-- | Carry out the events that fall in the block starting at a time. Returns the
+-- rest.
+perform-due: Server -> Clock -> I64 -> List Event -> [IO, Engine] (Server, List Event)
+perform-due engine clock start events = case events of
+  Nil -> (engine, [])
+  Cons event others ->
+    if not (is-due clock start events) then (engine, events)
+    else do
+      set-offset (server/world-of engine) clock (word/sub event.time start)
+      next <- perform-all engine event.messages
+      perform-due next clock start others
+
+-- | Tell plugins where in the block an event falls, to the nearest sample. The
+-- fraction that is left over is for those that can place it more finely. The
+-- rounding to single precision is the same as in scsynth.
+set-offset: Ptr World -> Clock -> I64 -> [Engine] Unit
+set-offset w clock elapsed = do
+  let samples-per-unit = div-f64 (i64-to-f64 clock.rate) 4294967296.0
+  let exact = mul-f64 (f32-to-f64 (i64-to-f32 elapsed)) samples-per-unit
+  let samples = f64-to-f32 (add-f64 exact 0.5)
+  let nearest = saturating-f32-to-i64 samples
+  poke (world/sample-offset w) (word/to-i32 (word/max 0 (word/min nearest (word/sub clock.block-size 1))))
+  poke (world/subsample-offset w) (sub-f32 samples (i64-to-f32 nearest))
+
+perform-all: Server -> List Message -> [IO, Engine] Server
+perform-all engine messages = case messages of
+  Nil -> engine
+  Cons m others -> do
+    next <- server/perform engine m
+    perform-all next others

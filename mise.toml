@@ -1,0 +1,42 @@
+[tools]
+rust = "1.100.1"
+python = "3.14"
+uv = "latest"
+shellcheck = "latest"
+"aqua:rhysd/actionlint" = "latest"
+
+[env]
+# Set SC_ROOT=/usr to use an installed SuperCollider 3.13 with its headers.
+SC_ROOT = "{{ get_env(name='SC_ROOT', default=config_root ~ '/.work/sc/usr') }}"
+_.path = [".work/llvm/usr/lib/llvm-21/bin", ".work/cinch/seed/target/release"]
+
+[tasks.setup]
+description = "Fetch and build the compiler and the reference SuperCollider"
+run = "sh tools/setup.sh"
+
+[tasks.build]
+description = "Build the engine and its tests in .work"
+run = "sh tools/build.sh"
+sources = ["src/**/*.cinch", "native/*", "tests/native/*", "tools/build.sh", "tools/cinch-revision"]
+outputs = [".work/sc-cinch", ".work/test-cinch", ".work/inspect/inspect.so"]
+
+[tasks.test]
+description = "Run the Cinch tests and compare the engine with scsynth"
+depends = ["build"]
+run = [".work/test-cinch", "uv run --locked pytest"]
+
+[tasks.search]
+description = "Look for new differences between the engine and scsynth"
+depends = ["build"]
+run = "uv run --locked pytest --hypothesis-profile=search"
+
+[tasks.lint]
+description = "Check the Python, C++, shell and workflow files"
+run = [
+  "uv run --locked ruff check",
+  "uv run --locked ruff format --check",
+  "uv run --locked ty check",
+  "uv run --locked clang-format --dry-run -Werror native/*.cpp native/*.hpp tests/native/*.cpp",
+  "shellcheck tools/*.sh",
+  "actionlint",
+]

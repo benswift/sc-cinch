@@ -1,0 +1,455 @@
+-- The server's commands, read from OSC messages.
+--
+-- This is the only place that knows what the arguments of each command mean. It is
+-- all pure: a message becomes a request, or is refused.
+
+import data/string as string
+import order (Order, Item, Key, At, Called, order, numbered)
+import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Message)
+import osc as osc
+import record (
+  Operation, MakeSynth, MakeGroup, FreeNode, PauseNode, WakeNode, SetControls, MoveInto,
+  MoveBeside, OrderNodes, EmptyGroup, DeepFreeGroup, ForgetId, SetBuses, FillBuses, SetSamples,
+  FillSamples, Place, First, Last, Before, After, Replace, Source, Value, ControlBus, AudioBus)
+import text/strconv as strconv
+import word as word
+
+export Request (..), Job (..), Refusal (..)
+export read, verb-name
+
+data Request
+  -- | For the audio thread, which stops at the first that fails.
+  | Orders (List Order)
+  -- | For the control side.
+  | Jobs (List Job)
+
+data Job
+  | DefineSynths Bytes
+  | LoadSynths String
+  | LoadFolder String
+  | ForgetSynths String
+  | ForgetAllSynths
+  -- | A buffer, its frames and channels, and its sample rate, which is zero if it is
+  -- the server's.
+  | AllocateBuffer I64 I64 I64 F64
+  | FreeBuffer I64
+  | ZeroBuffer I64
+  | Generate I64 String Bytes
+  | Complete Bytes
+
+data Refusal
+  | NoSuchCommand String
+  | WrongArguments
+  | WrongPlace I64
+
+-- | The commands in order of their numbers.
+verbs: List String
+verbs = [
+  "none", "/notify", "/status", "/quit", "/cmd", "/d_recv", "/d_load", "/d_loadDir", "/d_freeAll",
+  "/s_new", "/n_trace", "/n_free", "/n_run", "/n_cmd", "/n_map", "/n_set", "/n_setn", "/n_fill",
+  "/n_before", "/n_after", "/u_cmd", "/g_new", "/g_head", "/g_tail", "/g_freeAll", "/c_set",
+  "/c_setn", "/c_fill", "/b_alloc", "/b_allocRead", "/b_read", "/b_write", "/b_free", "/b_close",
+  "/b_zero", "/b_set", "/b_setn", "/b_fill", "/b_gen", "/dumpOSC", "/c_get", "/c_getn", "/b_get",
+  "/b_getn", "/s_get", "/s_getn", "/n_query", "/b_query", "/n_mapn", "/s_noid", "/g_deepFree",
+  "/clearSched", "/sync", "/d_free", "/b_allocReadChannel", "/b_readChannel", "/g_dumpTree",
+  "/g_queryTree", "/error", "/s_newargs", "/n_mapa", "/n_mapan", "/n_order", "/p_new", "/version",
+  "/rtMemoryStatus", "/b_setSampleRate"]
+
+verb-name: I64 -> Option String
+verb-name n = do
+  i <-? map u32-to-nat (checked-i64-to-u32 n)
+  nth i verbs
+
+-- | Read a message. Returns the command's number as well, for reports about it.
+read: Message -> Result Refusal (I64, Request)
+read m = do
+  (number, name) <-? identify m.address
+  request <-? request-of name m.arguments
+  Ok (number, request)
+
+identify: Address -> Result Refusal (I64, String)
+identify address = case address of
+  Numbered n -> case verb-name (i32-to-i64 n) of
+    Some name -> Ok (i32-to-i64 n, name)
+    None -> Err (NoSuchCommand (string/from-i64 (i32-to-i64 n)))
+  Named name ->
+    let full = if string/has-prefix "/" name then name else string/concat "/" name in
+    case find-verb full verbs 0 of
+      Some n -> Ok (n, full)
+      None -> Err (NoSuchCommand name)
+
+find-verb: String -> List String -> I64 -> Option I64
+find-verb name names n = case names of
+  Nil -> None
+  Cons first others -> if first == name then Some n else find-verb name others (word/add n 1)
+
+request-of: String -> List Argument -> Result Refusal Request
+request-of name arguments = case name of
+  "/d_recv" -> case arguments of
+    Cons (Blob file) others -> Ok (Jobs (DefineSynths file : completion others))
+    _ -> Err WrongArguments
+  "/d_load" -> with-path LoadSynths arguments
+  "/d_loadDir" -> with-path LoadFolder arguments
+  "/d_free" -> map (\names -> Jobs (map ForgetSynths names)) (all text arguments)
+  "/d_freeAll" -> Ok (Jobs [ForgetAllSynths])
+  "/s_new" -> new-synth arguments
+  "/s_noid" -> each-node ForgetId arguments
+  "/g_new" -> new-groups arguments
+  "/p_new" -> new-groups arguments
+  "/n_free" -> each-node FreeNode arguments
+  "/n_run" -> pairs (\id flag -> order (if flag == 0 then PauseNode else WakeNode) id) arguments
+  "/n_set" -> on-controls set-pairs arguments
+  "/n_setn" -> on-controls set-ranges arguments
+  "/n_fill" -> on-controls fill-ranges arguments
+  "/n_map" -> on-controls (map-pairs ControlBus) arguments
+  "/n_mapa" -> on-controls (map-pairs AudioBus) arguments
+  "/n_mapn" -> on-controls (map-ranges ControlBus) arguments
+  "/n_mapan" -> on-controls (map-ranges AudioBus) arguments
+  "/n_before" -> pairs (\id target -> Order { ..order MoveBeside id, place = Before, target }) arguments
+  "/n_after" -> pairs (\id target -> Order { ..order MoveBeside id, place = After, target }) arguments
+  "/g_head" -> pairs (\target id -> Order { ..order MoveInto id, place = First, target }) arguments
+  "/g_tail" -> pairs (\target id -> Order { ..order MoveInto id, place = Last, target }) arguments
+  "/n_order" -> order-nodes arguments
+  "/g_freeAll" -> each-node EmptyGroup arguments
+  "/g_deepFree" -> each-node DeepFreeGroup arguments
+  "/c_set" -> map (\items -> buses SetBuses items) (index-pairs arguments)
+  "/c_setn" -> map (\items -> buses SetBuses items) (index-ranges arguments)
+  "/c_fill" -> map (\items -> buses FillBuses items) (index-fills arguments)
+  "/b_alloc" -> allocate-buffer arguments
+  "/b_free" -> on-buffer FreeBuffer arguments
+  "/b_zero" -> on-buffer ZeroBuffer arguments
+  "/b_set" -> samples SetSamples index-pairs arguments
+  "/b_setn" -> samples FillSamples index-ranges arguments
+  "/b_fill" -> samples FillSamples index-fills arguments
+  "/b_gen" -> generate arguments
+  -- These ask for a reply or change how the server talks, so a score has no use for
+  -- them.
+  "/notify" -> Ok (Jobs [])
+  "/status" -> Ok (Jobs [])
+  "/sync" -> Ok (Jobs [])
+  "/error" -> Ok (Jobs [])
+  "/dumpOSC" -> Ok (Jobs [])
+  "/clearSched" -> Ok (Jobs [])
+  "/quit" -> Ok (Jobs [])
+  _ -> Err (NoSuchCommand name)
+
+-- Single arguments
+
+whole: Argument -> Option I64
+whole a = case a of
+  Integer n -> Some (i32-to-i64 n)
+  Number x -> Some (saturating-f32-to-i64 x)
+  Precise x -> Some (saturating-f64-to-i64 x)
+  Text _ -> None
+  Blob _ -> None
+  Array _ -> None
+
+real: Argument -> Option F32
+real a = case a of
+  Integer n -> Some (i32-to-f32 n)
+  Number x -> Some x
+  Precise x -> Some (f64-to-f32 x)
+  Text _ -> None
+  Blob _ -> None
+  Array _ -> None
+
+text: Argument -> Option String
+text a = case a of
+  Text s -> Some s
+  _ -> None
+
+control-key: Argument -> Option Key
+control-key a = case a of
+  Text name -> Some (Called name)
+  _ -> map At (whole a)
+
+-- | An item for a control, which has a value of its own or follows a bus. A bus is a
+-- letter and a number, as in "c3". Any other text is no use to a control.
+level: Key -> I64 -> Argument -> Option Item
+level key offset a = case a of
+  Text s ->
+    if string/has-prefix "c" s then map (follow ControlBus key offset) (bus-number s)
+    else if string/has-prefix "a" s then map (follow AudioBus key offset) (bus-number s)
+    else None
+  _ -> map (\number -> Item { key, offset, source = Value, number, bus = 0 }) (real a)
+
+follow: Source -> Key -> I64 -> I32 -> Item
+follow source key offset bus = Item { key, offset, source, number = 0.0, bus }
+
+bus-number: String -> Option I32
+bus-number s = case strconv/parse-int (string/slice-bytes s 1 (string/byte-length s)) 10 32 of
+  Ok n -> checked-i64-to-i32 n
+  Err _ -> None
+
+place-of: I64 -> Result Refusal Place
+place-of n = case n of
+  0 -> Ok First
+  1 -> Ok Last
+  2 -> Ok Before
+  3 -> Ok After
+  4 -> Ok Replace
+  _ -> Err (WrongPlace n)
+
+need: forall a. Option a -> Result Refusal a
+need found = case found of
+  Some x -> Ok x
+  None -> Err WrongArguments
+
+-- | The next argument as a whole number, and the arguments after it. If there are no
+-- more arguments, it is zero.
+next-whole: List Argument -> Result Refusal (I64, List Argument)
+next-whole arguments = case arguments of
+  Nil -> Ok (0, [])
+  Cons a others -> do
+    n <-? need (whole a)
+    Ok (n, others)
+
+-- Lists of arguments
+
+all: forall a. (Argument -> Option a) -> List Argument -> Result Refusal (List a)
+all from arguments = case arguments of
+  Nil -> Ok []
+  Cons a others -> do
+    x <-? need (from a)
+    xs <-? all from others
+    Ok (x : xs)
+
+-- | An order for each node or group.
+each-node: Operation -> List Argument -> Result Refusal Request
+each-node operation arguments = map (\ids -> Orders (map (order operation) ids)) (all whole arguments)
+
+-- | An order for each pair of whole numbers.
+pairs: (I64 -> I64 -> Order) -> List Argument -> Result Refusal Request
+pairs make arguments = map (\ns -> Orders (in-pairs make ns)) (all whole arguments)
+
+in-pairs: (I64 -> I64 -> Order) -> List I64 -> List Order
+in-pairs make ns = case ns of
+  Cons a (Cons b others) -> make a b : in-pairs make others
+  _ -> []
+
+completion: List Argument -> List Job
+completion arguments = case arguments of
+  Cons (Blob packet) _ -> [Complete packet]
+  _ -> []
+
+with-path: (String -> Job) -> List Argument -> Result Refusal Request
+with-path make arguments = case arguments of
+  Cons (Text path) others -> Ok (Jobs (make path : completion others))
+  _ -> Err WrongArguments
+
+-- Synths and groups
+
+new-synth: List Argument -> Result Refusal Request
+new-synth arguments = case arguments of
+  Cons (Text definition) a -> do
+    (id, b) <-? next-whole a
+    (n, c) <-? next-whole b
+    (target, settings) <-? next-whole c
+    place <-? place-of n
+    items <-? set-pairs settings
+    Ok (Orders [Order { ..order MakeSynth id, place, target, definition, items }])
+  _ -> Err WrongArguments
+
+new-groups: List Argument -> Result Refusal Request
+new-groups arguments = map Orders (groups-from (length-nat arguments) arguments)
+
+#[decreases(limit)]
+groups-from: Nat -> List Argument -> Result Refusal (List Order)
+groups-from limit arguments =
+  if limit == 0 then Ok []
+  else case arguments of
+    Nil -> Ok []
+    Cons first a -> do
+      id <-? need (whole first)
+      (n, b) <-? next-whole a
+      (target, others) <-? next-whole b
+      place <-? place-of n
+      later <-? groups-from (limit - 1) others
+      Ok (Order { ..order MakeGroup id, place, target } : later)
+
+order-nodes: List Argument -> Result Refusal Request
+order-nodes arguments = do
+  (n, a) <-? next-whole arguments
+  (target, nodes) <-? next-whole a
+  place <-? if n == 4 then Err (WrongPlace n) else place-of n
+  ids <-? all whole nodes
+  Ok (Orders [Order { ..order OrderNodes 0, place, target, items = map (\id -> numbered id 0.0) ids }])
+
+-- Controls
+
+on-controls: (List Argument -> Result Refusal (List Item)) -> List Argument -> Result Refusal Request
+on-controls settings arguments = case arguments of
+  Cons node others -> do
+    id <-? need (whole node)
+    items <-? settings others
+    Ok (Orders [Order { ..order SetControls id, items }])
+  Nil -> Err WrongArguments
+
+-- | Pairs of a control and its value. An array sets the controls that follow too.
+set-pairs: List Argument -> Result Refusal (List Item)
+set-pairs arguments = case arguments of
+  Cons which (Cons value others) -> do
+    key <-? need (control-key which)
+    let first = case value of
+          Array values -> levels key 0 values
+          _ -> levels key 0 [value]
+    later <-? set-pairs others
+    Ok (append first later)
+  _ -> Ok []
+
+-- | An item for each control from a key on. Clients send values that are no use to
+-- any control, and expect the rest of the message to count.
+levels: Key -> I64 -> List Argument -> List Item
+levels key offset values = case values of
+  Nil -> []
+  Cons value others ->
+    let later = levels key (word/add offset 1) others in
+    maybe later (\item -> item : later) (level key offset value)
+
+set-ranges: List Argument -> Result Refusal (List Item)
+set-ranges arguments = set-ranges-from (length-nat arguments) arguments
+
+#[decreases(limit)]
+set-ranges-from: Nat -> List Argument -> Result Refusal (List Item)
+set-ranges-from limit arguments =
+  if limit == 0 then Ok []
+  else case arguments of
+    Cons which (Cons count others) -> do
+      key <-? need (control-key which)
+      n <-? need (whole count)
+      let (values, left) = split-at (count-of n) others
+      let first = levels key 0 values
+      later <-? set-ranges-from (limit - 1) left
+      Ok (append first later)
+    _ -> Ok []
+
+count-of: I64 -> Nat
+count-of n = maybe 0 u32-to-nat (checked-i64-to-u32 n)
+
+fill-ranges: List Argument -> Result Refusal (List Item)
+fill-ranges arguments = case arguments of
+  Cons which (Cons count (Cons value others)) -> do
+    key <-? need (control-key which)
+    n <-? need (whole count)
+    let first = levels key 0 (replicate (sane-count n) value)
+    later <-? fill-ranges others
+    Ok (append first later)
+  _ -> Ok []
+
+-- | No synth has more controls than this, so a larger count does nothing more.
+sane-count: I64 -> Nat
+sane-count n = at-most 65536 (count-of n)
+
+at-most: Nat -> Nat -> Nat
+at-most limit n = if n <= limit then n else limit
+
+map-pairs: Source -> List Argument -> Result Refusal (List Item)
+map-pairs source arguments = case arguments of
+  Cons which (Cons bus others) -> do
+    key <-? need (control-key which)
+    n <-? need (whole bus)
+    later <-? map-pairs source others
+    Ok (follow source key 0 (saturating-i64-to-i32 n) : later)
+  _ -> Ok []
+
+map-ranges: Source -> List Argument -> Result Refusal (List Item)
+map-ranges source arguments = case arguments of
+  Cons which (Cons bus (Cons count others)) -> do
+    key <-? need (control-key which)
+    first <-? need (whole bus)
+    n <-? need (whole count)
+    later <-? map-ranges source others
+    Ok (append (follow-each source key first (sane-count n) 0) later)
+  _ -> Ok []
+
+#[decreases(count)]
+follow-each: Source -> Key -> I64 -> Nat -> I64 -> List Item
+follow-each source key bus count offset =
+  if count == 0 then []
+  else
+    -- Unmapping is the same for every control in the range.
+    let next = if bus < 0 then bus else word/add bus 1 in
+    follow source key offset (saturating-i64-to-i32 bus)
+      : follow-each source key next (count - 1) (word/add offset 1)
+
+-- Buses and samples
+
+buses: Operation -> List Item -> Request
+buses operation items = Orders [Order { ..order operation 0, items }]
+
+index-pairs: List Argument -> Result Refusal (List Item)
+index-pairs arguments = case arguments of
+  Cons index (Cons value others) -> do
+    i <-? need (whole index)
+    x <-? need (real value)
+    later <-? index-pairs others
+    Ok (numbered i x : later)
+  _ -> Ok []
+
+index-ranges: List Argument -> Result Refusal (List Item)
+index-ranges arguments = index-ranges-from (length-nat arguments) arguments
+
+#[decreases(limit)]
+index-ranges-from: Nat -> List Argument -> Result Refusal (List Item)
+index-ranges-from limit arguments =
+  if limit == 0 then Ok []
+  else case arguments of
+    Cons index (Cons count others) -> do
+      i <-? need (whole index)
+      n <-? need (whole count)
+      let (values, left) = split-at (count-of n) others
+      first <-? numbers-from i values
+      later <-? index-ranges-from (limit - 1) left
+      Ok (append first later)
+    _ -> Ok []
+
+numbers-from: I64 -> List Argument -> Result Refusal (List Item)
+numbers-from i values = case values of
+  Nil -> Ok []
+  Cons value others -> do
+    x <-? need (real value)
+    later <-? numbers-from (word/add i 1) others
+    Ok (numbered i x : later)
+
+index-fills: List Argument -> Result Refusal (List Item)
+index-fills arguments = case arguments of
+  Cons index (Cons count (Cons value others)) -> do
+    i <-? need (whole index)
+    n <-? need (whole count)
+    first <-? numbers-from i (replicate (at-most 16777216 (count-of n)) value)
+    later <-? index-fills others
+    Ok (append first later)
+  _ -> Ok []
+
+-- Buffers
+
+allocate-buffer: List Argument -> Result Refusal Request
+allocate-buffer arguments = do
+  (buffer, a) <-? next-whole arguments
+  (frames, b) <-? next-whole a
+  let (channels, c) = case b of
+        Cons (Integer n) others -> (i32-to-i64 n, others)
+        _ -> (1, b)
+  let rate = case c of
+        Cons (Blob _) (Cons x _) -> real x
+        Cons x _ -> real x
+        Nil -> None
+  Ok (Jobs (AllocateBuffer buffer frames channels (maybe 0.0 f32-to-f64 rate) : completion c))
+
+on-buffer: (I64 -> Job) -> List Argument -> Result Refusal Request
+on-buffer make arguments = do
+  (buffer, others) <-? next-whole arguments
+  Ok (Jobs (make buffer : completion others))
+
+samples: Operation -> (List Argument -> Result Refusal (List Item)) -> List Argument -> Result Refusal Request
+samples operation items-from arguments = do
+  (buffer, others) <-? next-whole arguments
+  items <-? items-from others
+  Ok (Orders [Order { ..order operation buffer, items }])
+
+generate: List Argument -> Result Refusal Request
+generate arguments = case arguments of
+  Cons buffer (Cons (Text name) others) -> do
+    b <-? need (whole buffer)
+    Ok (Jobs [Generate b name (osc/encode-arguments others)])
+  _ -> Err WrongArguments

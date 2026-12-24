@@ -1,0 +1,281 @@
+-- Synth definitions, read from the SCgf format (versions 1 and 2).
+--
+-- `decode` is the only way to make a `SynthDef`. It checks that every input
+-- refers to a constant, or to an output of an earlier unit, that exists, that
+-- units only read controls that exist, and that units with a whole block of output
+-- have somewhere to put it. The engine and the plugins access memory without
+-- checking, so they depend on this. A plugin that is given fewer inputs than it
+-- expects still reads past the end, since plugins do not say how many they expect.
+
+import data/map as table
+import data/string as string
+import reader (Input, Malformed, describe)
+import reader as reader
+
+export SynthDef, UnitSpec, Rate (..), Source (..), Problem (..), problem-message
+export decode
+export def-name, def-constants, def-controls, def-names, def-units, def-variants
+export unit-name, unit-rate, unit-special, unit-inputs, unit-outputs
+
+data Rate
+  | Scalar
+  | Control
+  | Audio
+  | Demand
+
+-- | Where an input comes from: a constant, or an output of a unit.
+data Source
+  | Constant Nat
+  | Output Nat Nat
+
+data UnitSpec = {
+  class: String,
+  rate: Rate,
+  special: I16,
+  inputs: List Source,
+  outputs: List Rate
+}
+
+data SynthDef = {
+  name: String,
+  constants: List F32,
+  controls: List F32,
+  names: List (String, Nat),
+  units: List UnitSpec,
+  variants: List (String, List F32)
+}
+
+data Problem
+  | Damaged Malformed
+  | NotSynthDefs
+  | UnknownVersion I32
+  | UnknownRate String U8
+  | BadInput String Nat
+  | BadControls String Nat
+  | BadOutput String Nat
+
+problem-message: Problem -> String
+problem-message problem = case problem of
+  Damaged cause -> describe cause
+  NotSynthDefs -> "this is not a synth definition file"
+  UnknownVersion n -> string/concat "unknown format version " (string/from-i64 (i32-to-i64 n))
+  UnknownRate def rate -> string/concat-all [def, ": unknown rate ", string/from-i64 (u8-to-i64 rate)]
+  BadInput def unit ->
+    string/concat-all [def, ": an input of unit ", nat-to-string unit, " refers to nothing before it"]
+  BadControls def unit ->
+    string/concat-all [def, ": unit ", nat-to-string unit, " reads controls that do not exist"]
+  BadOutput def unit ->
+    string/concat-all [def, ": unit ", nat-to-string unit, " runs at audio rate and an output does not"]
+
+def-name: SynthDef -> String
+def-name d = d.name
+
+def-constants: SynthDef -> List F32
+def-constants d = d.constants
+
+-- | The initial value of each control.
+def-controls: SynthDef -> List F32
+def-controls d = d.controls
+
+-- | The names of controls and their indices.
+def-names: SynthDef -> List (String, Nat)
+def-names d = d.names
+
+def-units: SynthDef -> List UnitSpec
+def-units d = d.units
+
+-- | Other sets of initial values, under names such as "bell.soft".
+def-variants: SynthDef -> List (String, List F32)
+def-variants d = d.variants
+
+unit-name: UnitSpec -> String
+unit-name u = u.class
+
+unit-rate: UnitSpec -> Rate
+unit-rate u = u.rate
+
+unit-special: UnitSpec -> I16
+unit-special u = u.special
+
+unit-inputs: UnitSpec -> List Source
+unit-inputs u = u.inputs
+
+unit-outputs: UnitSpec -> List Rate
+unit-outputs u = u.outputs
+
+-- | Version 2 widened most counts from 16 to 32 bits.
+data Version
+  | One
+  | Two
+
+count: Version -> Input -> Result Malformed (Nat, Input)
+count version input = case version of
+  One -> reader/count16 input
+  Two -> reader/count32 input
+
+decode: Bytes -> Result Problem (List SynthDef)
+decode file = do
+  let input = reader/start file
+  (magic, a) <-? map-err Damaged (reader/u32 input)
+  _ <-? if magic == 1396926310 then Ok () else Err NotSynthDefs
+  (number, b) <-? map-err Damaged (reader/i32 a)
+  version <-? if number == 1 then Ok One else if number == 2 then Ok Two else Err (UnknownVersion number)
+  (defs, c) <-? map-err Damaged (reader/count16 b)
+  (found, _) <-? definitions version defs c []
+  Ok found
+
+#[decreases(left)]
+definitions: Version -> Nat -> Input -> List SynthDef -> Result Problem (List SynthDef, Input)
+definitions version left input found =
+  if left == 0 then Ok (reverse found, input)
+  else do
+    (def, end) <-? definition version input
+    definitions version (left - 1) end (def : found)
+
+definition: Version -> Input -> Result Problem (SynthDef, Input)
+definition version input = do
+  (name, a) <-? map-err Damaged (reader/pascal-string input)
+  (constant-count, b) <-? map-err Damaged (count version a)
+  (constants, c) <-? map-err Damaged (reader/many constant-count reader/f32 b)
+  (control-count, d) <-? map-err Damaged (count version c)
+  (controls, e) <-? map-err Damaged (reader/many control-count reader/f32 d)
+  (name-count, f) <-? map-err Damaged (count version e)
+  (names, g) <-? map-err Damaged (reader/many name-count (control-name version) f)
+  (unit-count, h) <-? map-err Damaged (count version g)
+  (raw-units, i) <-? map-err Damaged (reader/many unit-count (unit version) h)
+  units <-? resolve name constant-count control-count raw-units
+  (variant-count, j) <-? map-err Damaged (reader/count16 i)
+  (variants, end) <-? map-err Damaged (reader/many variant-count (variant control-count) j)
+  Ok (SynthDef { name, constants, controls, names, units, variants }, end)
+
+control-name: Version -> Input -> Result Malformed ((String, Nat), Input)
+control-name version input = do
+  (name, a) <-? reader/pascal-string input
+  (index, end) <-? count version a
+  Ok ((name, index), end)
+
+variant: Nat -> Input -> Result Malformed ((String, List F32), Input)
+variant size input = do
+  (name, a) <-? reader/pascal-string input
+  (values, end) <-? reader/many size reader/f32 a
+  Ok ((name, values), end)
+
+-- Units as they are in the file, with rates and inputs still to check
+
+data RawUnit = {
+  raw-class: String,
+  raw-rate: U8,
+  raw-special: I16,
+  raw-inputs: List (I32, I32),
+  raw-outputs: List U8
+}
+
+unit: Version -> Input -> Result Malformed (RawUnit, Input)
+unit version input = do
+  (raw-class, a) <-? reader/pascal-string input
+  (raw-rate, b) <-? reader/u8 a
+  (input-count, c) <-? count version b
+  (output-count, d) <-? count version c
+  (raw-special, e) <-? reader/i16 d
+  (raw-inputs, f) <-? reader/many input-count (raw-input version) e
+  (raw-outputs, end) <-? reader/many output-count reader/u8 f
+  Ok (RawUnit { raw-class, raw-rate, raw-special, raw-inputs, raw-outputs }, end)
+
+raw-input: Version -> Input -> Result Malformed ((I32, I32), Input)
+raw-input version input = do
+  (from, a) <-? index version input
+  (which, end) <-? index version a
+  Ok ((from, which), end)
+
+index: Version -> Input -> Result Malformed (I32, Input)
+index version input = case version of
+  Two -> reader/i32 input
+  One -> do
+    (n, end) <-? reader/i16 input
+    Ok (i16-to-i32 n, end)
+
+resolve: String -> Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
+resolve def constant-count control-count raw = do
+  units <-? resolve-from def constant-count table/empty 0 raw
+  case find (\(_, u) -> not (controls-exist control-count u)) (with-positions 0 units) of
+    Some (position, _) -> Err (BadControls def position)
+    None -> case find (\(_, u) -> not (outputs-fit u)) (with-positions 0 units) of
+      Some (position, _) -> Err (BadOutput def position)
+      None -> Ok units
+
+with-positions: Nat -> List UnitSpec -> List (Nat, UnitSpec)
+with-positions n units = case units of
+  Nil -> []
+  Cons u others -> (n, u) : with-positions (n + 1) others
+
+-- | Units of these classes copy controls to their outputs, starting with the one at
+-- their special index.
+controls-exist: Nat -> UnitSpec -> Bool
+controls-exist control-count u =
+  if elem u.class ["Control", "TrigControl", "LagControl", "AudioControl"] then
+    case checked-i32-to-u32 (i16-to-i32 u.special) of
+      Some first -> u32-to-nat first + length-nat u.outputs <= control-count
+      None -> False
+  else True
+
+outputs-fit: UnitSpec -> Bool
+outputs-fit u = case u.rate of
+  Audio -> all is-audio u.outputs
+  Scalar -> True
+  Control -> True
+  Demand -> True
+
+is-audio: Rate -> Bool
+is-audio rate = case rate of
+  Audio -> True
+  Scalar -> False
+  Control -> False
+  Demand -> False
+
+-- | Check units in order, keeping the number of outputs of each one so far.
+resolve-from: String -> Nat -> Map Nat Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
+resolve-from def constant-count earlier position raw = case raw of
+  Nil -> Ok []
+  Cons u others -> do
+    rate <-? rate-of def u.raw-rate
+    outputs <-? traverse-result (rate-of def) u.raw-outputs
+    inputs <-? case traverse-option (source constant-count earlier) u.raw-inputs of
+      Some found -> Ok found
+      None -> Err (BadInput def position)
+    let checked = UnitSpec { class = u.raw-class, rate, special = u.raw-special, inputs, outputs }
+    later <-? resolve-from def constant-count (table/insert position (length-nat outputs) earlier) (position + 1) others
+    Ok (checked : later)
+
+source: Nat -> Map Nat Nat -> (I32, I32) -> Option Source
+source constant-count earlier (from, which) = do
+  output <-? map u32-to-nat (checked-i32-to-u32 which)
+  if from == -1 then
+      if output < constant-count then Some (Constant output) else None
+    else do
+      unit <-? map u32-to-nat (checked-i32-to-u32 from)
+      outputs <-? table/lookup unit earlier
+      if output < outputs then Some (Output unit output) else None
+
+rate-of: String -> U8 -> Result Problem Rate
+rate-of def n =
+  if n == 0 then Ok Scalar
+  else if n == 1 then Ok Control
+  else if n == 2 then Ok Audio
+  else if n == 3 then Ok Demand
+  else Err (UnknownRate def n)
+
+traverse-result: forall e a b. (a -> Result e b) -> List a -> Result e (List b)
+traverse-result f xs = case xs of
+  Nil -> Ok []
+  Cons x others -> do
+    y <-? f x
+    ys <-? traverse-result f others
+    Ok (y : ys)
+
+traverse-option: forall a b. (a -> Option b) -> List a -> Option (List b)
+traverse-option f xs = case xs of
+  Nil -> Some []
+  Cons x others -> do
+    y <-? f x
+    ys <-? traverse-option f others
+    Some (y : ys)

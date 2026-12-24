@@ -1,0 +1,148 @@
+-- No unit ever reads a buffer that something else has written over.
+--
+-- Random definitions go through the decoder and then the wiring. Running through
+-- the units in order, and keeping track of which wire each buffer holds, shows
+-- whether every input would find what it expects.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/map as table
+import data/nat as nat
+import data/string as string
+import effect/test (assert)
+import effect/test as test
+import effect/test/property (Gen, PropConfig, gen-list, gen-map, gen-nat, gen-pair, prop-check-with, prop-seed)
+import synthdef (UnitSpec, Audio, Scalar, Control, Demand, Output)
+import synthdef as synthdef
+import text/binary (u16, u32, BigEndian)
+import wiring (Wiring)
+import wiring as wiring
+
+export cases
+
+-- | A unit before it is known how many wires there are for it to read: any numbers
+-- for its inputs, and the rates of its outputs.
+data Sketch = {
+  reads: List Nat,
+  rates: List Nat
+}
+
+gen-sketch: Gen Sketch
+gen-sketch =
+  gen-map
+    (\(reads, rates) -> Sketch { reads, rates = map (\n -> if n > 3 then 2 else n) rates })
+    (gen-pair (gen-list 5 (gen-nat 1000)) (gen-list 4 (gen-nat 9)))
+
+-- | The definition as a file.
+encoded: Nat -> List Sketch -> Bytes
+encoded constants sketches =
+  build/concat [
+    string/to-bytes "SCgf", long 2, short 1,
+    bytes/from-u8s [1], string/to-bytes "x",
+    long constants, bytes/new (4 * constants),
+    long 0, long 0,
+    long (length-nat sketches), units (wires-from-constants constants) 0 sketches,
+    short 0]
+
+long: Nat -> Bytes
+long n = u32 BigEndian (to-u32 n)
+
+to-u32: Nat -> U32
+to-u32 n = wrapping-i64-to-u32 (maybe 0 (\x -> x) (nat/checked-to-i64 n))
+
+short: Nat -> Bytes
+short n = u16 BigEndian (wrapping-u32-to-u16 (to-u32 n))
+
+-- | The unit and output that each wire comes from, as they are in a file.
+wires-from-constants: Nat -> List (U32, Nat)
+wires-from-constants constants = map (\n -> (4294967295, n)) (upto constants)
+
+upto: Nat -> List Nat
+upto n = if n == 0 then [] else append (upto (n - 1)) [n - 1]
+
+units: List (U32, Nat) -> Nat -> List Sketch -> Bytes
+units wires position sketches = case sketches of
+  Nil -> bytes/new 0
+  Cons sketch others ->
+    let
+      inputs = filter-map (\n -> pick n wires) sketch.reads
+      made = map (\n -> (to-u32 position, n)) (upto (length-nat sketch.rates))
+      unit = build/concat [
+        -- A control-rate unit can have outputs at any rate.
+        bytes/from-u8s [1], string/to-bytes "U", bytes/from-u8s [1],
+        long (length-nat inputs), long (length-nat sketch.rates), short 0,
+        build/concat (map (\(from, n) -> build/concat [u32 BigEndian from, long n]) inputs),
+        bytes/from-u8s (map (\n -> wrapping-u32-to-u8 (to-u32 n)) sketch.rates)]
+    in build/concat [unit, units (append wires made) (position + 1) others]
+
+-- | One of the wires, whatever the number.
+pick: Nat -> List (U32, Nat) -> Option (U32, Nat)
+pick n wires = case length-nat wires of
+  size -> if size == 0 then None else nth (n % size) wires
+
+-- | What the buffers hold after some units have run, and whether each input found
+-- the right thing.
+data Memory = {
+  held: Map Nat Nat,
+  right: Bool
+}
+
+intact: Wiring -> List UnitSpec -> Bool
+intact w specs =
+  let end = foldl (step w) (Memory { held = table/empty, right = True }) (numbered-from 0 specs)
+  in end.right
+
+numbered-from: forall a. Nat -> List a -> List (Nat, a)
+numbered-from n xs = case xs of
+  Nil -> []
+  Cons x others -> (n, x) : numbered-from (n + 1) others
+
+step: Wiring -> Memory -> (Nat, UnitSpec) -> Memory
+step w memory (position, unit) =
+  let
+    read = filter-map (buffered w) (map (wiring/wire-number w) (synthdef/unit-inputs unit))
+    outputs = numbered-from 0 (synthdef/unit-outputs unit)
+    audio = filter-map (\(n, rate) -> if is-audio rate then Some (wiring/wire-number w (Output position n)) else None) outputs
+    written = filter-map (buffered w) audio
+    found = all (\(wire, buffer) -> table/lookup buffer memory.held == Some wire) read
+    apart = all (\(_, buffer) -> not (any (\(_, other) -> other == buffer) read)) written
+    distinct = length-nat (table/keys (table/from-pairs (map (\(wire, buffer) -> (buffer, wire)) written))) == length-nat audio
+    enough = all (\(_, buffer) -> buffer < wiring/buffers-needed w) written
+  in Memory {
+    held = foldl (\held (wire, buffer) -> table/insert buffer wire held) memory.held written,
+    right = memory.right && found && apart && distinct && enough
+  }
+
+buffered: Wiring -> Nat -> Option (Nat, Nat)
+buffered w wire = case wiring/buffer-of w wire of
+  Some buffer -> Some (wire, buffer)
+  None -> None
+
+is-audio: synthdef/Rate -> Bool
+is-audio rate = case rate of
+  Audio -> True
+  Scalar -> False
+  Control -> False
+  Demand -> False
+
+holds: (Nat, List Sketch) -> Bool
+holds (constants, sketches) = case synthdef/decode (encoded constants sketches) of
+  Ok [def] ->
+    let specs = synthdef/def-units def
+    in length-nat specs == length-nat sketches && intact (wiring/wire constants specs) specs
+  _ -> False
+
+cases: List test/Case
+cases = [
+  test/Case "wiring: random definitions" (\_ ->
+    [assert "every input finds what it reads" (case prop-check-with trials sketches holds of
+      Ok _ -> True
+      Err _ -> False)])]
+
+-- | A trial that ran out of choices would be skipped, so there are more than the
+-- largest definition needs.
+trials: PropConfig
+trials = PropConfig 500 4096 200 (prop-seed 1)
+
+sketches: Gen (Nat, List Sketch)
+sketches = gen-pair (gen-nat 4) (gen-list 30 gen-sketch)

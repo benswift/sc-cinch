@@ -1,0 +1,396 @@
+-- Turning a synth definition into a template.
+--
+-- The template's image is a complete synth, laid out at an address of its own
+-- with every pointer in place. The addresses of those pointers are noted, so
+-- that the audio thread can copy the image elsewhere and correct them.
+--
+-- This runs on the control side. It writes engine memory, but only memory that
+-- the audio thread has not been told about yet.
+
+import abi/graph as graph
+import abi/kind as kind
+import abi/node as node
+import abi/types
+import abi/ugen as ugen
+import abi/wire as wire
+import abi/world as world
+import allocation as allocation
+import data/bytes as bytes
+import data/nat as nat
+import data/string as string
+import memory
+import state as state
+import synthdef (SynthDef, UnitSpec, Source, Audio, Scalar, Control, Demand)
+import synthdef as synthdef
+import template as template
+import tree as tree
+import wiring (Wiring)
+import wiring as wiring
+import word as word
+
+export Problem (..), problem-message, compile, name-number
+
+data Problem
+  | UnknownUnit String
+  | TooManyBuffers Nat I64
+  | NoMemory
+
+problem-message: Problem -> String
+problem-message problem = case problem of
+  UnknownUnit name -> string/concat-all ["there is no unit generator called ", name]
+  TooManyBuffers needed limit ->
+    string/concat-all [
+      "it needs ", nat-to-string needed, " wire buffers and there are ", string/from-i64 limit]
+  NoMemory -> "there is not enough memory"
+
+foreign import ccall "plugins_unit" plugins-unit: I64 -> I64 -> [IO] I64
+
+-- | The number that stands for a control's name in commands and templates. It is a
+-- hash, so that the control side does not have to keep a table of names.
+name-number: String -> I64
+name-number name =
+  let digest = bytes/sha256-bytes (string/to-bytes name) in
+  if 8 <= bytes/len digest then word/and (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903
+  else 0
+
+-- | A count or a position as a machine word. None of them come near the limit.
+to-word: Nat -> I64
+to-word n = maybe 9223372036854775807 (\x -> x) (nat/checked-to-i64 n)
+
+size-of: forall a. List a -> I64
+size-of xs = to-word (length-nat xs)
+
+-- Finding the class of each unit
+
+data Part = {
+  description: UnitSpec,
+  class: Ptr Kind,
+  body-size: I64
+}
+
+find-class: String -> [IO] Ptr Kind
+find-class name = do
+  let raw = string/to-bytes name
+  found <- plugins-unit (bytes/bytes-data raw) (bytes/len-i64 raw)
+  hold raw (Ptr found)
+
+-- | Keep a buffer alive until a call that borrowed its address has returned.
+#[noinline]
+hold: forall a. Bytes -> a -> a
+hold raw result = let _ = bytes/len raw in result
+
+parts-of: List UnitSpec -> [IO, Engine] Result Problem (List Part)
+parts-of units = case units of
+  Nil -> Ok []
+  Cons unit others -> do
+    class <- find-class (synthdef/unit-name unit)
+    if is-null class then Err (UnknownUnit (synthdef/unit-name unit))
+      else do
+        bytes <- peek (kind/unit-size class)
+        rest <-? parts-of others
+        Ok (Part { description = unit, class, body-size = word/align-up bytes 32 } : rest)
+
+-- Laying out the image
+
+-- | Offsets in the image, in bytes.
+data Layout = {
+  controls: I64,
+  mapped: I64,
+  bus-offsets: I64,
+  rates: I64,
+  wires: I64,
+  table: I64,
+  active: I64,
+  units: I64,
+  total: I64
+}
+
+plan: Nat -> Nat -> List Part -> Layout
+plan controls wires parts =
+  let
+    p = to-word controls
+    u = size-of parts
+    start = word/add tree/prefix-size (word/align-up graph/size 16)
+    mapped = word/add start (word/align-up (word/mul p 4) 16)
+    bus-offsets = word/add mapped (word/mul p 8)
+    rates = word/add bus-offsets (word/mul p 4)
+    -- A plugin that takes a control-rate wire for an audio-rate one reads its value
+    -- with aligned vector instructions. With each value on a 32-byte boundary the
+    -- plugin reads nonsense, where it would otherwise crash.
+    lead = distance (null ()) (wire/scalar (null ()))
+    wires-start = word/sub (word/align-up (word/add lead (word/add rates (word/mul p 4))) 32) lead
+    table = word/add wires-start (word/mul (to-word wires) wire/size)
+    active = word/add table (word/mul u 8)
+    units = word/align-up (word/add active (word/mul u 8)) 32
+  in Layout {
+    controls = start,
+    mapped,
+    bus-offsets,
+    rates,
+    wires = wires-start,
+    table,
+    active,
+    units,
+    total = foldl (\at part -> word/add at (part-size part)) units parts
+  }
+
+-- | A unit's own struct, followed by its four arrays of pointers.
+part-size: Part -> I64
+part-size part =
+  let
+    inputs = size-of (synthdef/unit-inputs part.description)
+    outputs = size-of (synthdef/unit-outputs part.description)
+  in word/add part.body-size (word/align-up (word/mul (word/add inputs outputs) 16) 32)
+
+-- | At most this many pointers in an image refer to the image.
+pointer-limit: Nat -> Nat -> List Part -> I64
+pointer-limit controls wires parts =
+  foldl
+    (\n part ->
+      word/add n (word/add 8 (word/shr (word/sub (part-size part) part.body-size) 3)))
+    (word/add 16 (word/add (to-word controls) (word/mul (to-word wires) 2)))
+    parts
+
+-- Building the image
+
+-- | An image being built, and its list of pointers so far.
+opaque type Builder: Type
+
+image-of: Ptr Builder -> Ptr (Ptr Anything)
+image-of b = offset b 0
+
+list-of: Ptr Builder -> Ptr (Ptr I32)
+list-of b = offset b 8
+
+length-of: Ptr Builder -> Ptr I64
+length-of b = offset b 16
+
+-- | Store a pointer to another part of the image, and note where it is.
+refer: forall a. Ptr Builder -> Ptr (Ptr a) -> Ptr a -> [Engine] Unit
+refer b place target = do
+  poke place target
+  image <- peek (image-of b)
+  list <- peek (list-of b)
+  n <- peek (length-of b)
+  store list n (word/to-i32 (distance image place))
+  poke (length-of b) (word/add n 1)
+
+-- | Where the parts of the image are, as typed addresses.
+data Site = {
+  world: Ptr World,
+  state: Ptr State,
+  builder: Ptr Builder,
+  image: Ptr Anything,
+  layout: Layout,
+  wiring: Wiring
+}
+
+graph-at: Site -> Ptr Graph
+graph-at site = offset site.image tree/prefix-size
+
+wire-at: Site -> Nat -> Ptr Wire
+wire-at site n = offset site.image (word/add site.layout.wires (word/mul (to-word n) wire/size))
+
+compile: Ptr World -> Ptr State -> SynthDef -> List F32 -> [IO, Engine] Result Problem (Ptr Template)
+compile w s def controls = do
+  parts <-? parts-of (synthdef/def-units def)
+  limit <- peek (state/scratch-count s)
+  let wiring = wiring/wire (length-nat (synthdef/def-constants def)) (synthdef/def-units def)
+  let needed = wiring/buffers-needed wiring
+  if to-word needed > limit then Err (TooManyBuffers needed limit)
+    else build w s def controls parts wiring
+
+build: Ptr World -> Ptr State -> SynthDef -> List F32 -> List Part -> Wiring -> [IO, Engine] Result Problem (Ptr Template)
+build w s def controls parts wiring = do
+  let control-count = length-nat controls
+  let names = number-names control-count (synthdef/def-names def)
+  let layout = plan control-count (wiring/wires-needed wiring) parts
+  let names-start = word/add template/size 32
+  let list-start = word/add names-start (word/mul (size-of names) 16)
+  let list-size = word/mul (pointer-limit control-count (wiring/wires-needed wiring) parts) 4
+  let image-start = word/align-up (word/add list-start list-size) 64
+  memory <- allocation/allocate (word/add image-start layout.total)
+  if is-null memory then Err NoMemory
+    else do
+      let t = (cast memory: Ptr Template)
+      let b = (offset memory template/size: Ptr Builder)
+      let list = (offset memory list-start: Ptr I32)
+      let image = (offset memory image-start: Ptr Anything)
+      poke (image-of b) image
+      poke (list-of b) list
+      let site = Site { world = w, state = s, builder = b, image, layout, wiring }
+      write-names (offset memory names-start) names
+      write-graph site t def controls (size-of parts)
+      write-constants site (synthdef/def-constants def) 0
+      active <- write-units site parts 0 0 (offset image layout.units)
+      poke (graph/active-count (graph-at site)) (word/to-u32 active)
+      count <- peek (length-of b)
+      poke (template/image t) image
+      poke (template/image-size t) layout.total
+      poke (template/pointers t) list
+      poke (template/pointer-count t) count
+      poke (template/names t) (offset memory names-start)
+      poke (template/name-count t) (size-of names)
+      Ok t
+
+-- | The control names as numbers, each with its index and how many controls it stands
+-- for. A name stands for all of the controls up to the next one that has a name.
+number-names: Nat -> List (String, Nat) -> List (I64, I64)
+number-names controls names =
+  let
+    starts = sort-by (comparing (\i -> i)) (map (\(_, i) -> i) names)
+    end-of i = maybe controls (\next -> next) (find (\start -> start > i) starts)
+    place i = word/or (word/shl (to-word (saturating-sub (end-of i) i)) 32) (to-word i)
+  in sort-by (comparing (\(number, _) -> number)) (map (\(name, i) -> (name-number name, place i)) names)
+
+write-names: Ptr I64 -> List (I64, I64) -> [Engine] Unit
+write-names p names = case names of
+  Nil -> ()
+  Cons (number, i) others -> do
+    store p 0 number
+    store p 1 i
+    write-names (at p 2) others
+
+write-graph: Site -> Ptr Template -> SynthDef -> List F32 -> I64 -> [Engine] Unit
+write-graph site t def controls unit-count = do
+  let g = graph-at site
+  let n = (cast g: Ptr Node)
+  let b = site.builder
+  let layout = site.layout
+  let count = size-of controls
+  random <- peek (world/random site.world)
+  poke (node/world n) site.world
+  poke (node/template n) t
+  poke (graph/wire-count g) (word/to-u32 (to-word (wiring/wires-needed site.wiring)))
+  refer b (graph/wires g) (offset site.image layout.wires)
+  poke (graph/control-count g) (word/to-u32 count)
+  refer b (graph/controls g) (offset site.image layout.controls)
+  refer b (graph/mapped-controls g) (offset site.image layout.mapped)
+  refer b (graph/audio-bus-offsets g) (offset site.image layout.bus-offsets)
+  refer b (graph/control-rates g) (offset site.image layout.rates)
+  poke (graph/unit-count g) (word/to-u32 unit-count)
+  refer b (graph/units g) (offset site.image layout.table)
+  refer b (graph/active-units g) (offset site.image layout.active)
+  poke (graph/random g) random
+  write-controls b (offset site.image layout.controls) (offset site.image layout.mapped) controls
+
+write-controls: Ptr Builder -> Ptr F32 -> Ptr (Ptr F32) -> List F32 -> [Engine] Unit
+write-controls b value source controls = case controls of
+  Nil -> ()
+  Cons x others -> do
+    poke value x
+    refer b source value
+    write-controls b (at value 1) (at source 1) others
+
+write-constants: Site -> List F32 -> Nat -> [Engine] Unit
+write-constants site constants n = case constants of
+  Nil -> ()
+  Cons x others -> do
+    let c = wire-at site n
+    poke (wire/scalar c) x
+    refer site.builder (wire/samples c) (wire/scalar c)
+    write-constants site others (n + 1)
+
+-- | Write the units from a position on. Returns how many run in every block.
+write-units: Site -> List Part -> Nat -> I64 -> Ptr Ugen -> [Engine] I64
+write-units site parts position active u = case parts of
+  Nil -> active
+  Cons part others -> do
+    let g = graph-at site
+    let description = part.description
+    let table = (offset site.image site.layout.table: Ptr (Ptr Ugen))
+    let running = (offset site.image site.layout.active: Ptr (Ptr Ugen))
+    refer site.builder (at table (to-word position)) u
+    write-unit site part position u
+    now <- if runs (synthdef/unit-rate description) then do
+        refer site.builder (at running active) u
+        word/add active 1
+      else active
+    write-units site others (position + 1) now (offset u (part-size part))
+
+-- | Whether a unit runs in every block. Scalar units only run when they are
+-- constructed, and demand-rate units when another unit asks them to.
+runs: synthdef/Rate -> Bool
+runs rate = case rate of
+  Scalar -> False
+  Control -> True
+  Audio -> True
+  Demand -> False
+
+rate-number: synthdef/Rate -> I64
+rate-number rate = case rate of
+  Scalar -> 0
+  Control -> 1
+  Audio -> 2
+  Demand -> 3
+
+is-audio: synthdef/Rate -> Bool
+is-audio rate = case rate of
+  Audio -> True
+  Scalar -> False
+  Control -> False
+  Demand -> False
+
+write-unit: Site -> Part -> Nat -> Ptr Ugen -> [Engine] Unit
+write-unit site part position u = do
+  let w = site.world
+  let b = site.builder
+  let description = part.description
+  let rate = synthdef/unit-rate description
+  let inputs = synthdef/unit-inputs description
+  let outputs = synthdef/unit-outputs description
+  let input-wires = (offset u part.body-size: Ptr (Ptr Wire))
+  let output-wires = at input-wires (size-of inputs)
+  let input-samples = (cast (at output-wires (size-of outputs)): Ptr (Ptr F32))
+  let output-samples = at input-samples (size-of inputs)
+  block <- peek (world/block-size w)
+  poke (ugen/world u) w
+  poke (ugen/kind u) part.class
+  refer b (ugen/parent u) (graph-at site)
+  poke (ugen/input-count u) (word/to-u32 (size-of inputs))
+  poke (ugen/output-count u) (word/to-u32 (size-of outputs))
+  poke (ugen/calculation-rate u) (word/to-i16 (rate-number rate))
+  poke (ugen/special-index u) (synthdef/unit-special description)
+  poke (ugen/parent-index u) (word/to-i16 (to-word position))
+  refer b (ugen/inputs u) input-wires
+  refer b (ugen/outputs u) output-wires
+  refer b (ugen/input-samples u) input-samples
+  refer b (ugen/output-samples u) output-samples
+  poke (ugen/rate u) (if is-audio rate then world/audio-rate w else world/control-rate w)
+  poke (ugen/block-size u) (if is-audio rate then block else 1)
+  write-inputs site input-wires input-samples inputs
+  write-outputs site u output-wires output-samples (wiring/wire-number site.wiring (synthdef/Output position 0)) outputs
+
+write-inputs: Site -> Ptr (Ptr Wire) -> Ptr (Ptr F32) -> List Source -> [Engine] Unit
+write-inputs site wires samples inputs = case inputs of
+  Nil -> ()
+  Cons source others -> do
+    let from = wire-at site (wiring/wire-number site.wiring source)
+    refer site.builder wires from
+    place <- peek (wire/samples from)
+    point-at-samples site samples place from
+    write-inputs site (at wires 1) (at samples 1) others
+
+write-outputs: Site -> Ptr Ugen -> Ptr (Ptr Wire) -> Ptr (Ptr F32) -> Nat -> List synthdef/Rate -> [Engine] Unit
+write-outputs site u wires samples n rates = case rates of
+  Nil -> ()
+  Cons rate others -> do
+    let to = wire-at site n
+    scratch <- peek (state/scratch site.state)
+    block <- peek (world/block-size site.world)
+    let place = case wiring/buffer-of site.wiring n of
+          Some i -> at scratch (word/mul (to-word i) (word/align-up (word/of-i32 block) 16))
+          None -> wire/scalar to
+    refer site.builder (wire/source to) u
+    poke (wire/calculation-rate to) (word/to-i32 (rate-number rate))
+    point-at-samples site (wire/samples to) place to
+    refer site.builder wires to
+    point-at-samples site samples place to
+    write-outputs site u (at wires 1) (at samples 1) (n + 1) others
+
+-- | Store the address of a wire's samples, which are in the wire itself or in a
+-- buffer outside the image.
+point-at-samples: Site -> Ptr (Ptr F32) -> Ptr F32 -> Ptr Wire -> [Engine] Unit
+point-at-samples site place samples from =
+  if word/eq (distance samples (wire/scalar from)) 0 then refer site.builder place samples
+  else poke place samples

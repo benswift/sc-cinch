@@ -1,0 +1,493 @@
+-- Carrying out commands on the audio thread.
+
+import abi/buffer as buffer
+import abi/node as node
+import abi/types
+import abi/world as world
+import index as index
+import lookup as lookup
+import memory
+import nodes as nodes
+import notice (
+  Reason, NoSuchNode, NoSuchGroup, NoSuchTemplate, DuplicateId, ReservedId, TooManyNodes, NoMemory,
+  OutOfRange, BesideRoot, InsideItself)
+import notice as notice
+import record (
+  Batch, Record, Assign, MakeSynth, MakeGroup, FreeNode, PauseNode, WakeNode, SetControls,
+  MoveInto, MoveBeside, OrderNodes, EmptyGroup, DeepFreeGroup, ForgetId, SetBuses, FillBuses,
+  SetSamples, FillSamples, SwapBuffer, SwapTemplates, Place, First, Last, Before, After, Replace,
+  Value, ControlBus, AudioBus)
+import record as record
+import state as state
+import synth as synth
+import template as template
+import tree as tree
+import word as word
+
+export execute
+
+-- | Carry out a batch, up to the first record that fails, and give it back.
+execute: Ptr World -> Ptr State -> Ptr Batch -> [Engine] Unit
+execute w s b = do
+  count <- peek (record/length b)
+  each w s (record/records b) count
+  notice/finished s b
+
+#[decreases(count)]
+each: Ptr World -> Ptr State -> Ptr Record -> I64 -> [Engine] Unit
+each w s r count =
+  if word/gt count 0 then do
+    ok <- carry-out w s r
+    next <- record/following r
+    if ok then each w s next (word/sub count 1) else ()
+  else ()
+
+-- | Carry out one record. Returns whether to go on with the batch.
+carry-out: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+carry-out w s r = do
+  operation <- peek (record/operation r)
+  case operation of
+    MakeSynth -> make-synth w s r
+    MakeGroup -> make-group w s r
+    FreeNode -> with-node s r (\n -> free-node w s n)
+    PauseNode -> with-node s r nodes/pause
+    WakeNode -> with-node s r nodes/wake
+    SetControls -> set-controls w s r
+    MoveInto -> move-into w s r
+    MoveBeside -> move-beside w s r
+    OrderNodes -> order w s r
+    EmptyGroup -> with-group s r (\group -> nodes/empty w s group)
+    DeepFreeGroup -> with-group s r (\group -> nodes/deep-free w s group)
+    ForgetId -> forget-id s r
+    SetBuses -> set-buses w s r True
+    FillBuses -> set-buses w s r False
+    SetSamples -> set-samples w s r True
+    FillSamples -> set-samples w s r False
+    SwapBuffer -> swap-buffer w s r
+    SwapTemplates -> swap-templates s r
+
+-- | Report a failure, and stop the batch.
+fail: Ptr State -> Ptr Record -> Reason -> I64 -> [Engine] Bool
+fail s r reason id = do
+  notice/failed s reason r id
+  False
+
+-- Finding nodes
+
+-- | The group that a command's ID refers to, or null.
+find-group: Ptr State -> I64 -> [Engine] Ptr Group
+find-group s id = do
+  n <- nodes/find s id
+  if is-null n then null () else tree/as-group n
+
+#[inline(always)]
+with-node: Ptr State -> Ptr Record -> (Ptr Node -> [Engine] Unit) -> [Engine] Bool
+with-node s r action = do
+  id <- peek (record/id r)
+  n <- nodes/find s id
+  if is-null n then fail s r NoSuchNode id
+    else do
+      action n
+      True
+
+#[inline(always)]
+with-group: Ptr State -> Ptr Record -> (Ptr Group -> [Engine] Unit) -> [Engine] Bool
+with-group s r action = do
+  id <- peek (record/id r)
+  group <- find-group s id
+  if is-null group then fail s r NoSuchGroup id
+    else do
+      action group
+      True
+
+is-root: Ptr Node -> [Engine] Bool
+is-root n = do
+  parent <- peek (node/parent n)
+  is-null parent
+
+-- | The root group cannot be freed.
+free-node: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+free-node w s n = do
+  root <- is-root n
+  if root then () else nodes/release w s n
+
+-- Making nodes
+
+-- | The node that a new one goes beside or into, or null after reporting why there
+-- is none.
+find-target: Ptr State -> Ptr Record -> Place -> [Engine] Ptr Node
+find-target s r place = do
+  id <- peek (record/target r)
+  n <- nodes/find s id
+  group <- if is-null n then False else tree/is-group n
+  root <- if is-null n then False else is-root n
+  if goes-inside place then
+      if group then n else refuse s r NoSuchGroup id
+    else if is-null n then refuse s r NoSuchNode id
+    else if root then refuse s r BesideRoot id
+    else n
+
+-- | Report a failure, and return a null node.
+refuse: Ptr State -> Ptr Record -> Reason -> I64 -> [Engine] Ptr Node
+refuse s r reason id = do
+  notice/failed s reason r id
+  null ()
+
+goes-inside: Place -> Bool
+goes-inside place = case place of
+  First -> True
+  Last -> True
+  Before -> False
+  After -> False
+  Replace -> False
+
+replaces: Place -> Bool
+replaces place = case place of
+  Replace -> True
+  First -> False
+  Last -> False
+  Before -> False
+  After -> False
+
+put: Ptr World -> Ptr State -> Ptr Node -> Place -> Ptr Node -> [Engine] Unit
+put w s n place target = case place of
+  First -> tree/prepend n (cast target)
+  Last -> tree/append n (cast target)
+  Before -> tree/place-before n target
+  After -> tree/place-after n target
+  Replace -> do
+    tree/place-before n target
+    nodes/release w s target
+
+-- | The ID for a new node, making one up if the command asks for that.
+new-id: Ptr State -> I64 -> [Engine] I64
+new-id s id =
+  if word/eq id (-1) then do
+    next <- peek (state/next-id s)
+    poke (state/next-id s) (word/sub next 1)
+    next
+  else id
+
+-- | Whether there can be a new node with this ID. If not, say why. A node can have
+-- the ID of the one that it replaces.
+can-make: Ptr State -> Ptr Record -> I64 -> Place -> Ptr Node -> [Engine] Bool
+can-make s r id place target = do
+  wanted <- peek (record/id r)
+  holder <- index/find s id
+  count <- peek (state/node-count s)
+  limit <- peek (state/node-limit s)
+  let replaced = replaces place && word/eq (distance holder target) 0
+  if word/lt wanted (-1) then fail s r ReservedId id
+    else if not (is-null holder) && not replaced then fail s r DuplicateId id
+    else if word/ge count limit then fail s r TooManyNodes id
+    else True
+
+-- | Put a new node in the tree, and give it its ID. If it replaces another node,
+-- that one has to go first, since they can have the same ID.
+settle: Ptr World -> Ptr State -> Ptr Node -> I64 -> Place -> Ptr Node -> [Engine] Unit
+settle w s n id place target = do
+  put w s n place target
+  nodes/register s n id
+  poke (state/last-node s) id
+
+find-template: Ptr State -> I64 -> [Engine] Ptr Template
+find-template s name = do
+  table <- peek (state/templates s)
+  count <- peek (state/template-count s)
+  found <- lookup/find table count name
+  if word/eq found (-1) then null () else Ptr found
+
+make-synth: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+make-synth w s r = do
+  name <- peek (record/label r)
+  wanted <- peek (record/id r)
+  t <- find-template s name
+  if is-null t then fail s r NoSuchTemplate wanted
+    else do
+      place <- peek (record/place r)
+      target <- find-target s r place
+      id <- new-id s wanted
+      ok <- if is-null target then False else can-make s r id place target
+      if not ok then False
+        else do
+          g <- synth/make w s t
+          if is-null g then fail s r NoMemory id
+            else do
+              count <- peek (record/count r)
+              assign-all w g (record/assigns r) count
+              settle w s (cast g) id place target
+              True
+
+-- | Make a group. If there is already a group with this ID in the same place, that
+-- will do, so a client can ask for its groups without knowing whether they exist.
+make-group: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+make-group w s r = do
+  wanted <- peek (record/id r)
+  place <- peek (record/place r)
+  target <- find-target s r place
+  if is-null target then False
+    else do
+      exists <- has-group s wanted place target
+      if exists then True
+        else do
+          id <- new-id s wanted
+          ok <- can-make s r id place target
+          if not ok then False
+            else do
+              group <- nodes/make-group w s
+              if is-null group then fail s r NoMemory id
+                else do
+                  settle w s (cast group) id place target
+                  True
+
+-- | Whether there is a group with this ID in the group that the target is or is in.
+has-group: Ptr State -> I64 -> Place -> Ptr Node -> [Engine] Bool
+has-group s id place target = do
+  n <- index/find s id
+  group <- if is-null n then null () else tree/as-group n
+  if is-null group || replaces place then False
+    else do
+      parent <- peek (node/parent n)
+      above <- if goes-inside place then cast target else peek (node/parent target)
+      not (is-null parent) && word/eq (distance parent above) 0
+
+-- Moving nodes
+
+-- | Whether a node can go beside or into a target. It cannot if it is the target,
+-- or if the target is somewhere inside it.
+can-go: Ptr State -> Ptr Node -> Ptr Node -> [Engine] Bool
+can-go s n target = do
+  steps <- nodes/step-limit s
+  inside <- nodes/contains n target steps
+  not inside
+
+-- | Move a node to the head or the tail of a group.
+move-into: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+move-into w s r = do
+  group-id <- peek (record/target r)
+  group <- find-group s group-id
+  id <- peek (record/id r)
+  n <- nodes/find s id
+  place <- peek (record/place r)
+  if is-null group then fail s r NoSuchGroup group-id
+    else if is-null n then fail s r NoSuchNode id
+    else do
+      ok <- can-go s n (tree/as-node group)
+      if not ok then fail s r InsideItself id
+        else do
+          tree/detach n
+          put w s n place (tree/as-node group)
+          True
+
+-- | Move a node to just before or after another one. If either does not exist, then
+-- nothing happens, and this is not a failure.
+move-beside: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+move-beside w s r = do
+  id <- peek (record/id r)
+  n <- nodes/find s id
+  target-id <- peek (record/target r)
+  target <- nodes/find s target-id
+  place <- peek (record/place r)
+  if is-null n || is-null target || word/eq (distance n target) 0 then True
+    else do
+      root <- is-root target
+      ok <- can-go s n target
+      if root then fail s r BesideRoot id
+        else if not ok then fail s r InsideItself id
+        else do
+          tree/detach n
+          put w s n place target
+          True
+
+-- | Put a list of nodes beside or into a target, in the order of the list. Nodes
+-- that do not exist are left out, but it is a failure if none of them do.
+order: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+order w s r = do
+  place <- peek (record/place r)
+  target <- find-target s r place
+  count <- peek (record/count r)
+  if is-null target then False
+    else do
+      found <- order-each w s r place target (record/assigns r) count False
+      last <- if word/eq count 0 then 0
+        else peek (record/index (offset (record/assigns r) (word/mul (word/sub count 1) record/assign-size)))
+      if found then True else fail s r NoSuchNode last
+
+-- | Returns whether it found any of the nodes, or `found` if there are no more.
+#[decreases(count)]
+order-each: Ptr World -> Ptr State -> Ptr Record -> Place -> Ptr Node -> Ptr Assign -> I64 -> Bool -> [Engine] Bool
+order-each w s r place target a count found =
+  if word/gt count 0 then do
+    let others = offset a record/assign-size
+    id <- peek (record/index a)
+    n <- nodes/find s id
+    if is-null n then do
+        notice/skipped s r id
+        order-each w s r place target others (word/sub count 1) found
+      -- A node that the others go beside is already where it belongs.
+      else if word/eq (distance n target) 0 && not (goes-inside place) then
+        order-each w s r After n others (word/sub count 1) True
+      else do
+        ok <- can-go s n target
+        if not ok then do
+            notice/failed s InsideItself r id
+            order-each w s r place target others (word/sub count 1) True
+          else do
+            tree/detach n
+            put w s n place target
+            order-each w s r After n others (word/sub count 1) True
+  else found
+
+-- | Give a synth an ID that no client will use, so that its own can be used again.
+forget-id: Ptr State -> Ptr Record -> [Engine] Bool
+forget-id s r = do
+  wanted <- peek (record/id r)
+  n <- nodes/find s wanted
+  group <- if is-null n then True else tree/is-group n
+  if group then True
+    else do
+      id <- new-id s (-1)
+      index/remove s n
+      poke (node/id n) (word/to-i32 id)
+      index/insert s n
+      True
+
+-- Controls
+
+set-controls: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+set-controls w s r = do
+  id <- peek (record/id r)
+  n <- nodes/find s id
+  if is-null n then fail s r NoSuchNode id
+    else do
+      count <- peek (record/count r)
+      steps <- nodes/step-limit s
+      assign-within w n n (record/assigns r) count steps
+      True
+
+-- | Set controls in a synth, or in every synth inside a group.
+#[decreases(steps)]
+assign-within: Ptr World -> Ptr Node -> Ptr Node -> Ptr Assign -> I64 -> I64 -> [Engine] Unit
+assign-within w top n assigns count steps =
+  if word/gt steps 0 then
+    if is-null n then ()
+    else do
+      group <- tree/is-group n
+      if group then () else assign-all w (cast n) assigns count
+      next <- nodes/next-within top n steps
+      assign-within w top next assigns count (word/sub steps 1)
+  else ()
+
+#[decreases(count)]
+assign-all: Ptr World -> Ptr Graph -> Ptr Assign -> I64 -> [Engine] Unit
+assign-all w g a count =
+  if word/gt count 0 then do
+    name <- peek (record/name a)
+    index <- peek (record/index a)
+    control <- if word/lt name 0 then index else synth/find-control g name index
+    assign w g a control
+    assign-all w g (offset a record/assign-size) (word/sub count 1)
+  else ()
+
+assign: Ptr World -> Ptr Graph -> Ptr Assign -> I64 -> [Engine] Unit
+assign w g a control = do
+  source <- peek (record/source a)
+  number <- peek (record/number a)
+  bus <- peek (record/bus a)
+  case source of
+    Value -> synth/set-control g control number
+    ControlBus -> synth/map-to-control-bus w g control (word/of-i32 bus)
+    AudioBus -> synth/map-to-audio-bus w g control (word/of-i32 bus)
+
+-- Buses and samples
+
+set-buses: Ptr World -> Ptr State -> Ptr Record -> Bool -> [Engine] Bool
+set-buses w s r strict = do
+  buses <- peek (world/control-bus w)
+  limit <- peek (world/control-buses w)
+  count <- peek (record/count r)
+  set-each s r strict buses (word/of-u32 limit) (record/assigns r) count
+
+set-samples: Ptr World -> Ptr State -> Ptr Record -> Bool -> [Engine] Bool
+set-samples w s r strict = do
+  i <- peek (record/id r)
+  b <- find-buffer w i
+  if is-null b then fail s r OutOfRange i
+    else do
+      samples <- peek (buffer/contents b)
+      limit <- peek (buffer/samples b)
+      count <- peek (record/count r)
+      set-each s r strict samples (word/of-i32 limit) (record/assigns r) count
+
+-- | Store each number at its index. An index out of range is a failure if `strict`,
+-- and makes no difference if not.
+#[decreases(count)]
+set-each: Ptr State -> Ptr Record -> Bool -> Ptr F32 -> I64 -> Ptr Assign -> I64 -> [Engine] Bool
+set-each s r strict numbers limit a count =
+  if word/gt count 0 then do
+    index <- peek (record/index a)
+    number <- peek (record/number a)
+    let inside = word/ge index 0 && word/lt index limit
+    if inside then store numbers index number else ()
+    if strict && not inside then fail s r OutOfRange index
+      else set-each s r strict numbers limit (offset a record/assign-size) (word/sub count 1)
+  else True
+
+-- What the control side prepares
+
+-- | The buffer with this number, or null.
+find-buffer: Ptr World -> I64 -> [Engine] Ptr Buffer
+find-buffer w i = do
+  buffers <- peek (world/buffers w)
+  limit <- peek (world/buffer-count w)
+  if word/ge i 0 && word/lt i (word/of-u32 limit) then offset buffers (word/mul i buffer/size)
+    else null ()
+
+-- | Exchange a buffer with the one that the record points to.
+swap-buffer: Ptr World -> Ptr State -> Ptr Record -> [Engine] Bool
+swap-buffer w s r = do
+  i <- peek (record/id r)
+  b <- find-buffer w i
+  if is-null b then fail s r OutOfRange i
+    else do
+      new <- peek (record/pointer r)
+      swap-words (cast b) new (word/shr buffer/size 3)
+      True
+
+#[decreases(count)]
+swap-words: Ptr I64 -> Ptr I64 -> I64 -> [Engine] Unit
+swap-words p q count =
+  if word/gt count 0 then do
+    x <- peek p
+    y <- peek q
+    poke p y
+    poke q x
+    swap-words (at p 1) (at q 1) (word/sub count 1)
+  else ()
+
+-- | Exchange the table of definitions with the one that the record points to, which
+-- has as many entries as its ID says. The record also lists the templates that
+-- were in the old table and are not in the new one.
+swap-templates: Ptr State -> Ptr Record -> [Engine] Bool
+swap-templates s r = do
+  old <- peek (state/templates s)
+  new <- peek (record/pointer r)
+  size <- peek (record/id r)
+  poke (state/templates s) new
+  poke (state/template-count s) size
+  poke (record/pointer r) old
+  count <- peek (record/count r)
+  retire-each s (record/assigns r) count
+  True
+
+#[decreases(count)]
+retire-each: Ptr State -> Ptr Assign -> I64 -> [Engine] Unit
+retire-each s a count =
+  if word/gt count 0 then do
+    address <- peek (record/index a)
+    let t = (Ptr address: Ptr Template)
+    poke (template/retired t) 1
+    users <- peek (template/users t)
+    if word/eq users 0 then notice/template-free s t else ()
+    retire-each s (offset a record/assign-size) (word/sub count 1)
+  else ()

@@ -1,0 +1,126 @@
+-- Setting up the world: the memory that the engine and the plugins share.
+
+import abi/buffer as buffer
+import abi/node as node
+import abi/random as random
+import abi/rate as rate
+import abi/types
+import abi/world as world
+import allocation as allocation
+import memory
+import nodes as nodes
+import notice as notice
+import options (Options)
+import pool as pool
+import state as state
+import tree as tree
+import word as word
+
+export build
+
+foreign import ccall "plugins_table" plugins-table: [IO] I64
+foreign import ccall "random_start" random-start: I64 -> I64 -> [IO] Unit
+
+notice-limit: I64
+notice-limit = 1024
+
+-- | Make a world with nothing in it but the root group, or null if there is not
+-- enough memory. The plugins have to be loaded first.
+build: Options -> Bool -> F64 -> [IO, Engine] Ptr World
+build o real-time sample-rate = do
+  let block = o.block-size
+  let index-size = word/shl 2 (word/add (word/highest-bit o.nodes) 1)
+  let pool-size = word/mul o.memory 1024
+  w <- allocation/allocate world/size
+  s <- allocation/allocate state/size
+  audio <- allocation/allocate (word/mul (word/mul o.audio-buses block) 4)
+  control <- allocation/allocate (word/mul o.control-buses 4)
+  audio-touched <- allocation/allocate (word/mul o.audio-buses 4)
+  control-touched <- allocation/allocate (word/mul o.control-buses 4)
+  buffers <- allocation/allocate (word/mul o.buffers buffer/size)
+  mirror <- allocation/allocate (word/mul o.buffers buffer/size)
+  generators <- allocation/allocate (word/mul o.generators random/size)
+  index <- allocation/allocate (word/mul index-size 8)
+  memory <- allocation/allocate pool-size
+  scratch <- allocation/allocate (word/mul (word/mul o.wire-buffers (word/align-up block 16)) 4)
+  notices <- allocation/allocate (word/mul notice-limit notice/entry-size)
+  let missing = is-null w || is-null s || is-null audio || is-null control || is-null audio-touched || is-null control-touched
+  let missing-more = is-null buffers || is-null mirror || is-null generators || is-null index || is-null memory || is-null scratch || is-null notices
+  if missing || missing-more then null ()
+    else do
+      poke (world/state w) s
+      table <- plugins-table
+      poke (world/host w) (Ptr table)
+      poke (world/sample-rate w) sample-rate
+      poke (world/block-size w) (word/to-i32 block)
+      poke (world/audio-buses w) (word/to-u32 o.audio-buses)
+      poke (world/control-buses w) (word/to-u32 o.control-buses)
+      poke (world/inputs w) (word/to-u32 o.inputs)
+      poke (world/outputs w) (word/to-u32 o.outputs)
+      poke (world/audio-bus w) audio
+      poke (world/control-bus w) control
+      poke (world/audio-touched w) audio-touched
+      poke (world/control-touched w) control-touched
+      -- No bus has been written to in any block yet.
+      fill audio-touched (-1) o.audio-buses
+      fill control-touched (-1) o.control-buses
+      poke (world/buffer-count w) (word/to-u32 o.buffers)
+      poke (world/buffers w) buffers
+      poke (world/buffer-mirror w) mirror
+      set-rate (world/audio-rate w) sample-rate block
+      set-rate (world/control-rate w) (div-f64 sample-rate (i64-to-f64 block)) 1
+      poke (world/random-count w) (word/to-u32 o.generators)
+      poke (world/random w) generators
+      start-generators generators 0 o.generators
+      poke (world/real-time w) (if real-time then 1 else 0)
+      poke (world/running w) 1
+      poke (world/verbosity w) (word/to-i32 o.verbosity)
+      poke (world/error-notification w) 1
+      poke (state/pool s) (cast memory)
+      pool/start (cast memory) pool-size
+      poke (state/index s) index
+      poke (state/index-mask s) (word/sub index-size 1)
+      poke (state/node-limit s) o.nodes
+      poke (state/next-id s) (-1000)
+      poke (state/scratch s) scratch
+      poke (state/scratch-count s) o.wire-buffers
+      poke (state/notices s) notices
+      poke (state/notice-limit s) notice-limit
+      root <- nodes/make-group w s
+      if is-null root then null ()
+        else do
+          nodes/register s (tree/as-node root) 0
+          poke (world/root w) root
+          w
+
+#[decreases(count)]
+fill: Ptr I32 -> I32 -> I64 -> [Engine] Unit
+fill p x count =
+  if word/gt count 0 then do
+    poke p x
+    fill (at p 1) x (word/sub count 1)
+  else ()
+
+#[decreases(limit - i)]
+start-generators: Ptr Random -> I64 -> I64 -> [IO] Unit
+start-generators p i limit =
+  if word/lt i limit then do
+    random-start (distance (null ()) p) (word/add i 1)
+    start-generators (offset p random/size) (word/add i 1) limit
+  else ()
+
+-- | What a unit generator needs to know about the rate it runs at. Many filters
+-- compute three samples at a time, and use the last group of fields.
+set-rate: Ptr Rate -> F64 -> I64 -> [Engine] Unit
+set-rate r per-second length = do
+  let loops = word/div length 3
+  poke (rate/sample-rate r) per-second
+  poke (rate/sample-duration r) (div-f64 1.0 per-second)
+  poke (rate/block-duration r) (div-f64 (i64-to-f64 length) per-second)
+  poke (rate/block-rate r) (div-f64 per-second (i64-to-f64 length))
+  poke (rate/slope-factor r) (div-f64 1.0 (i64-to-f64 length))
+  poke (rate/radians-per-sample r) (div-f64 6.283185307179586 per-second)
+  poke (rate/block-size r) (word/to-i32 length)
+  poke (rate/filter-loops r) (word/to-i32 loops)
+  poke (rate/filter-remain r) (word/to-i32 (word/sub length (word/mul loops 3)))
+  poke (rate/filter-slope r) (if word/eq loops 0 then 0.0 else div-f64 1.0 (i64-to-f64 loops))

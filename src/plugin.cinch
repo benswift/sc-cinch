@@ -1,0 +1,43 @@
+-- Calls into plugin code that the audio thread makes.
+--
+-- Each goes through a function in native/plugins.cpp, because Cinch cannot call
+-- a function pointer. These are the only C functions with the `Engine` effect.
+-- What a unit generator does in its own code is out of the compiler's sight.
+
+import abi/types
+import memory
+
+export construct, calculate, destroy
+
+prim call-construct: I64 -> [Engine] Unit
+  unsafe llvm {
+    call void @unit_construct(i64 %0)
+    ret void
+  } uses (unit_construct: I64 -> ())
+
+prim call-calculate: I64 -> [Engine] Unit
+  unsafe llvm {
+    call void @unit_calculate(i64 %0)
+    ret void
+  } uses (unit_calculate: I64 -> ())
+
+prim call-destroy: I64 -> [Engine] Unit
+  unsafe llvm {
+    call void @unit_destroy(i64 %0)
+    ret void
+  } uses (unit_destroy: I64 -> ())
+
+-- | Set a unit generator up. It also computes one sample of its output.
+#[inline(always)]
+construct: Ptr Ugen -> [Engine] Unit
+construct (Ptr u) = call-construct u
+
+-- | Compute one block of a unit generator's output.
+#[inline(always)]
+calculate: Ptr Ugen -> [Engine] Unit
+calculate (Ptr u) = call-calculate u
+
+-- | Let a constructed unit generator release what it holds.
+#[inline(always)]
+destroy: Ptr Ugen -> [Engine] Unit
+destroy (Ptr u) = call-destroy u

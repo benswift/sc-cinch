@@ -1,0 +1,319 @@
+// Host for SuperCollider's unit generator plugins.
+//
+// Plugins are C++ libraries that talk to their host through a table of function
+// pointers. Cinch can export functions to C, but it cannot call through a
+// pointer. This file has the parts that need one: loading the plugins, the
+// registry of what they define, the function table, and a small function for
+// each kind of pointer that the engine calls. The engine is in src/.
+
+#include "kind.hpp"
+#include "sc_msg_iter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+#include <vector>
+
+// Exported by src/callbacks.cinch. They run on the audio thread.
+extern "C" {
+int64_t engine_allocate(World* world, int64_t bytes);
+int64_t engine_reallocate(World* world, void* block, int64_t bytes);
+void engine_free(World* world, void* block);
+void engine_run_node(Node* node, int64_t run);
+void engine_end_node(Node* node);
+void engine_empty_group(Group* group);
+void engine_done(Unit* unit, int64_t action);
+int64_t engine_find_node(World* world, int64_t id);
+int64_t engine_find_synth(World* world, int64_t id);
+}
+
+extern "C" int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate);
+
+namespace {
+
+std::vector<void*> libraries;
+std::unordered_map<std::string, UnitDef> units;
+std::unordered_map<std::string, BufGenFunc> generators;
+std::mutex non_real_time;
+InterfaceTable table;
+
+// Lookup tables
+
+constexpr int kTableSize = 8192;
+constexpr float kNearZero = 1e20f;
+
+float sine[kTableSize + 1];
+float sine_wavetable[2 * kTableSize];
+float cosecant[kTableSize + 1];
+
+void fill_tables()
+{
+    for (int i = 0; i <= kTableSize; ++i) {
+        sine[i] = static_cast<float>(std::sin(i * (2.0 * M_PI / kTableSize)));
+        // The cosecant is a stand-in value within eight steps of each pole.
+        const int half = i % (kTableSize / 2);
+        const bool pole = half <= 8 || half >= kTableSize / 2 - 8;
+        cosecant[i] = pole ? kNearZero : 1.f / sine[i];
+    }
+    for (int i = 0; i < kTableSize; ++i) {
+        sine_wavetable[2 * i] = 2.f * sine[i] - sine[i + 1];
+        sine_wavetable[2 * i + 1] = sine[i + 1] - sine[i];
+    }
+}
+
+// Entries that plugins call while they load
+
+bool define_unit(const char* name, size_t size, UnitCtorFunc construct, UnitDtorFunc destroy, uint32 flags)
+{
+    units[name] = UnitDef { construct, destroy, static_cast<int64_t>(size), flags };
+    return true;
+}
+
+bool define_generator(const char* name, BufGenFunc function)
+{
+    generators[name] = function;
+    return true;
+}
+
+bool define_plugin_command(const char*, PlugInCmdFunc, void*) { return true; }
+
+bool define_unit_command(const char*, const char*, UnitCmdFunc) { return true; }
+
+// Entries for any time
+
+int print(const char* format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    const int count = std::vprintf(format, arguments);
+    va_end(arguments);
+    return count;
+}
+
+int32 random_seed()
+{
+    static int32 count = 0;
+    return ++count;
+}
+
+void clear_outputs(Unit* unit, int count)
+{
+    for (uint32 i = 0; i < unit->mNumOutputs; ++i) {
+        std::fill_n(unit->mOutBuf[i], count, 0.f);
+    }
+}
+
+int no_sound_file(SF_INFO*, const char*, const char*) { return 1; }
+
+bool no_message(World*, FifoMsg&) { return false; }
+
+int no_asynchronous_command(
+    World*, void*, const char*, void*, AsyncStageFn, AsyncStageFn, AsyncStageFn, AsyncFreeFn, int, void*)
+{
+    return 1;
+}
+
+bool no_scope(World*, int, int, int, ScopeBufferHnd&) { return false; }
+void no_scope_push(World*, ScopeBufferHnd&, int) { }
+void no_scope_release(World*, ScopeBufferHnd&) { }
+
+scfft* no_fft(size_t, size_t, SCFFT_WindowFunction, float*, float*, SCFFT_Direction, SCFFT_Allocator&)
+{
+    return nullptr;
+}
+
+void fill_interface()
+{
+    table.mSineSize = kTableSize;
+    table.mSine = sine;
+    table.mSineWavetable = sine_wavetable;
+    table.mCosecant = cosecant;
+
+    table.fPrint = print;
+    table.fRanSeed = random_seed;
+    table.fDefineUnit = define_unit;
+    table.fDefinePlugInCmd = define_plugin_command;
+    table.fDefineUnitCmd = define_unit_command;
+    table.fDefineBufGen = define_generator;
+    table.fClearUnitOutputs = clear_outputs;
+
+    table.fNRTAlloc = std::malloc;
+    table.fNRTRealloc = std::realloc;
+    table.fNRTFree = std::free;
+    table.fNRTLock = [](World*) { non_real_time.lock(); };
+    table.fNRTUnlock = [](World*) { non_real_time.unlock(); };
+
+    table.fRTAlloc = [](World* world, size_t bytes) {
+        return reinterpret_cast<void*>(engine_allocate(world, static_cast<int64_t>(bytes)));
+    };
+    table.fRTRealloc = [](World* world, void* block, size_t bytes) {
+        return reinterpret_cast<void*>(engine_reallocate(world, block, static_cast<int64_t>(bytes)));
+    };
+    table.fRTFree = engine_free;
+
+    table.fNodeRun = [](Node* node, int run) { engine_run_node(node, run); };
+    table.fNodeEnd = engine_end_node;
+    table.fDoneAction = [](int action, Unit* unit) { engine_done(unit, action); };
+    table.fGroup_DeleteAll = engine_empty_group;
+    table.fGetNode
+        = [](World* world, int id) { return reinterpret_cast<Node*>(engine_find_node(world, id)); };
+    table.fGetGraph
+        = [](World* world, int id) { return reinterpret_cast<Graph*>(engine_find_synth(world, id)); };
+    table.fSendTrigger = [](Node*, int, float) { };
+    table.fSendNodeReply = [](Node*, int, const char*, int, const float*) { };
+
+    table.fSendMsgFromRT = no_message;
+    table.fSendMsgToRT = no_message;
+    table.fSndFileFormatInfoFromStrings = no_sound_file;
+    table.fDoAsynchronousCommand = no_asynchronous_command;
+    table.fBufAlloc = [](SndBuf* buffer, int channels, int frames, double rate) -> int {
+        return buffer_allocate(buffer, channels, frames, rate) ? 0 : 1;
+    };
+    table.fSCfftCreate = no_fft;
+    table.fGetScopeBuffer = no_scope;
+    table.fPushScopeBuffer = no_scope_push;
+    table.fReleaseScopeBuffer = no_scope_release;
+}
+
+template <class Function> Function symbol(void* library, const char* name)
+{
+    return reinterpret_cast<Function>(dlsym(library, name));
+}
+
+// Load one library. Files that are not plugins for this interface are skipped.
+bool load(const std::string& path)
+{
+    void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        std::fprintf(stderr, "cannot load %s\n", dlerror());
+        return false;
+    }
+    const auto version = symbol<int (*)()>(library, "api_version");
+    const auto server = symbol<int (*)()>(library, "server_type");
+    const auto start = symbol<void (*)(InterfaceTable*)>(library, "load");
+    if (!version || !server || !start || version() != sc_api_version || server() != sc_server_scsynth) {
+        dlclose(library);
+        return false;
+    }
+    start(&table);
+    libraries.push_back(library);
+    return true;
+}
+
+} // namespace
+
+extern "C" {
+
+// Load every plugin in the folders of a colon-separated list and below them.
+// Returns how many there were.
+int64_t plugins_open(const char* folders, int64_t length)
+{
+    fill_tables();
+    fill_interface();
+    std::vector<std::string> paths;
+    const std::string list(folders, static_cast<size_t>(length));
+    for (size_t start = 0; start <= list.size();) {
+        const size_t end = std::min(list.find(':', start), list.size());
+        const std::string folder = list.substr(start, end - start);
+        start = end + 1;
+        std::error_code error;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(folder, error)) {
+            if (entry.path().extension() == ".so" || entry.path().extension() == ".scx") {
+                paths.push_back(entry.path());
+            }
+        }
+    }
+    std::sort(paths.begin(), paths.end());
+    return std::count_if(paths.begin(), paths.end(), load);
+}
+
+void plugins_close()
+{
+    for (void* library : libraries) {
+        if (const auto stop = symbol<void (*)()>(library, "unload")) {
+            stop();
+        }
+    }
+    std::fflush(stdout);
+}
+
+InterfaceTable* plugins_table() { return &table; }
+
+const UnitDef* plugins_unit(const char* name, int64_t length)
+{
+    const auto found = units.find(std::string(name, static_cast<size_t>(length)));
+    return found == units.end() ? nullptr : &found->second;
+}
+
+int64_t plugins_has_generator(const char* name, int64_t length)
+{
+    return generators.count(std::string(name, static_cast<size_t>(length)));
+}
+
+// Calls through the pointers that plugins supply
+
+void unit_construct(Unit* unit) { unit->mUnitDef->construct(unit); }
+
+void unit_calculate(Unit* unit) { unit->mCalcFunc(unit, unit->mBufLength); }
+
+void unit_destroy(Unit* unit)
+{
+    if (const UnitDtorFunc destroy = unit->mUnitDef->destroy) {
+        destroy(unit);
+    }
+}
+
+void random_start(RGen* generator, int64_t seed) { generator->init(static_cast<uint32>(seed)); }
+
+// Fill a buffer record and allocate its samples. Returns 0 if there is no memory.
+int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate)
+{
+    const int64_t samples = channels * frames;
+    float* data
+        = static_cast<float*>(std::calloc(static_cast<size_t>(std::max<int64_t>(samples, 1)), sizeof(float)));
+    if (!data) {
+        return 0;
+    }
+    int mask = 1;
+    while (2LL * mask <= samples) {
+        mask *= 2;
+    }
+    *buffer = SndBuf { };
+    buffer->samplerate = rate;
+    buffer->sampledur = rate > 0 ? 1.0 / rate : 0.0;
+    buffer->data = data;
+    buffer->channels = static_cast<int>(channels);
+    buffer->samples = static_cast<int>(samples);
+    buffer->frames = static_cast<int>(frames);
+    buffer->mask = mask - 1;
+    buffer->mask1 = mask - 2;
+    return 1;
+}
+
+void console_write(const char* text, int64_t length)
+{
+    std::fwrite(text, 1, static_cast<size_t>(length), stdout);
+}
+
+// Run a buffer generator such as "sine1". The arguments are OSC data with its
+// type tags.
+void buffer_generate(
+    World* world, SndBuf* buffer, const char* name, int64_t length, const char* arguments, int64_t size)
+{
+    const auto found = generators.find(std::string(name, static_cast<size_t>(length)));
+    if (found != generators.end()) {
+        sc_msg_iter reader(static_cast<int>(size), arguments);
+        found->second(world, buffer, &reader);
+    }
+}
+
+} // extern "C"

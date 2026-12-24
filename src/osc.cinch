@@ -1,0 +1,174 @@
+-- Open Sound Control, as the server's commands use it.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/string as string
+import reader (Input, Malformed, Unsupported)
+import reader as reader
+import text/binary (u32, u64, BigEndian)
+
+export Address (..), Argument (..), Message (..), Packet (..)
+export packet, messages, address-text, encode-arguments
+
+-- | A command can be given by name or by number.
+data Address
+  | Named String
+  | Numbered I32
+
+data Argument
+  | Integer I32
+  | Number F32
+  | Precise F64
+  | Text String
+  | Blob Bytes
+  | Array (List Argument)
+
+data Message = {
+  address: Address,
+  arguments: List Argument
+}
+
+-- | A bundle has a time in units of 2^-32 seconds.
+data Packet
+  | Single Message
+  | Bundle U64 (List Packet)
+
+-- | Bundles can contain bundles. This is as deep as they can go.
+deepest: Nat
+deepest = 16
+
+packet: Bytes -> Result Malformed Packet
+packet b = packet-at deepest b
+
+#[decreases(depth, 0)]
+packet-at: Nat -> Bytes -> Result Malformed Packet
+packet-at depth b =
+  if depth == 0 then Err (Unsupported "a bundle this deep")
+  else do
+    let input = reader/start b
+    (first, _) <-? reader/u8 input
+    if first == 35 then do
+        (_, start) <-? reader/padded-string input
+        (time, body) <-? reader/u64 start
+        packets <-? elements (depth - 1) (bytes/len b) body
+        Ok (Bundle time packets)
+      else do
+        m <-? message input
+        Ok (Single m)
+
+#[decreases(depth, limit)]
+elements: (depth: Nat) -> (limit: Nat) -> Input -> Result Malformed (List Packet)
+elements depth limit input =
+  if limit == 0 || reader/finished input then Ok []
+  else do
+    (size, start) <-? reader/count32 input
+    (raw, end) <-? reader/take size start
+    first <-? packet-at depth raw
+    others <-? elements depth (limit - 1) end
+    Ok (first : others)
+
+message: Input -> Result Malformed Message
+message input = do
+  (first, _) <-? reader/u8 input
+  (address, body) <-? if first == 0 then numbered input else named input
+  if reader/finished body then Ok (Message { address, arguments = [] })
+    else do
+      (tags, start) <-? reader/padded-string body
+      arguments <-? typed-arguments (string/unpack tags) start
+      Ok (Message { address, arguments })
+
+numbered: Input -> Result Malformed (Address, Input)
+numbered input = do
+  (n, end) <-? reader/i32 input
+  Ok (Numbered n, end)
+
+named: Input -> Result Malformed (Address, Input)
+named input = do
+  (name, end) <-? reader/padded-string input
+  Ok (Named name, end)
+
+typed-arguments: List Char -> Input -> Result Malformed (List Argument)
+typed-arguments tags input = case tags of
+  Cons comma others | comma == ',' -> do
+    (arguments, _, _) <-? arguments-of (length-nat others) others input []
+    Ok arguments
+  _ -> Err (Unsupported "a message without type tags")
+
+-- | Read arguments up to the end of the tags or the end of an array. Returns the
+-- tags and data that are left. Each step uses up at least one tag.
+#[decreases(limit)]
+arguments-of: Nat -> List Char -> Input -> List Argument -> Result Malformed (List Argument, List Char, Input)
+arguments-of limit tags input found =
+  if limit == 0 then Ok (reverse found, tags, input)
+  else case tags of
+    Nil -> Ok (reverse found, [], input)
+    Cons tag others ->
+      if tag == ']' then Ok (reverse found, others, input)
+      else if tag == '[' then do
+        (items, left, end) <-? arguments-of (limit - 1) others input []
+        arguments-of (limit - 1) left end (Array items : found)
+      else do
+        (argument, end) <-? argument-of tag input
+        arguments-of (limit - 1) others end (argument : found)
+
+argument-of: Char -> Input -> Result Malformed (Argument, Input)
+argument-of tag input =
+  if tag == 'i' then do
+    (x, end) <-? reader/i32 input
+    Ok (Integer x, end)
+  else if tag == 'f' then do
+    (x, end) <-? reader/f32 input
+    Ok (Number x, end)
+  else if tag == 'd' then do
+    (x, end) <-? reader/f64 input
+    Ok (Precise x, end)
+  else if tag == 's' || tag == 'S' then do
+    (x, end) <-? reader/padded-string input
+    Ok (Text x, end)
+  else if tag == 'b' then do
+    (x, end) <-? reader/padded-blob input
+    Ok (Blob x, end)
+  else if tag == 'T' then Ok (Integer 1, input)
+  else if tag == 'F' || tag == 'N' then Ok (Integer 0, input)
+  else Err (Unsupported (string/concat "the type tag " (char-string tag)))
+
+-- Encoding, for the arguments that go on to a plugin
+
+-- | The type tags and data of some arguments.
+encode-arguments: List Argument -> Bytes
+encode-arguments arguments =
+  build/concat (padded (string/to-bytes (string/concat-all ("," : map tag-of arguments))) : map data-of arguments)
+
+tag-of: Argument -> String
+tag-of argument = case argument of
+  Integer _ -> "i"
+  Number _ -> "f"
+  Precise _ -> "d"
+  Text _ -> "s"
+  Blob _ -> "b"
+  Array items -> string/concat-all ["[", string/concat-all (map tag-of items), "]"]
+
+data-of: Argument -> Bytes
+data-of argument = case argument of
+  Integer x -> u32 BigEndian (wrapping-i32-to-u32 x)
+  Number x -> u32 BigEndian (f32-bits x)
+  Precise x -> u64 BigEndian (f64-bits x)
+  Text x -> padded (string/to-bytes x)
+  Blob x -> build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 x)), x, bytes/new (saturating-sub 4 (bytes/len x % 4) % 4)]
+  Array items -> build/concat (map data-of items)
+
+-- | A string's bytes, a zero, and zeros up to a multiple of four.
+padded: Bytes -> Bytes
+padded b = build/concat [b, bytes/new (saturating-sub 4 (bytes/len b % 4))]
+
+-- | A message's address, for reports about it.
+address-text: Message -> String
+address-text m = case m.address of
+  Named name -> name
+  Numbered n -> string/from-i64 (i32-to-i64 n)
+
+-- | Every message in a packet, in order, whatever its time.
+messages: Packet -> List Message
+messages p = case p of
+  Single m -> [m]
+  Bundle _ packets -> concat-map messages packets

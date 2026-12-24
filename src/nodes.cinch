@@ -1,0 +1,252 @@
+-- Making, freeing and running nodes.
+--
+-- Everything here runs on the audio thread, and every loop has a limit that the
+-- compiler checks. Walks through the tree are limited by the number of nodes.
+
+import abi/graph as graph
+import abi/node as node
+import abi/types
+import abi/world as world
+import data/machine
+import data/option
+import index as index
+import lifecycle (Phase, Awake, Asleep, Ending, pausing, waking, ending)
+import memory
+import notice as notice
+import pool (granted, adopt, reclaim)
+import pool as pool
+import state as state
+import synth as synth
+import tree as tree
+import word as word
+
+export find, make-group, register, end, release, empty, deep-free, pause, wake
+export next-within, step-limit, contains, run-tree
+
+-- | More steps than any walk through the tree can need. It enters and leaves each
+-- node at most once, and takes two steps for each.
+step-limit: Ptr State -> [Engine] I64
+step-limit s = do
+  count <- peek (state/node-count s)
+  word/add (word/mul count 4) 4
+
+-- | The node with an ID, or null. The ID -1 means the node made most recently.
+find: Ptr State -> I64 -> [Engine] Ptr Node
+find s id =
+  if word/eq id (-1) then do
+    last <- peek (state/last-node s)
+    index/find s last
+  else index/find s id
+
+-- | A new empty group that is in no group itself, or null if there is no memory.
+make-group: Ptr World -> Ptr State -> [Engine] Ptr Group
+make-group w s = do
+  memory <- peek (state/pool s)
+  let bytes = word/add tree/prefix-size tree/group-size
+  grant <- pool/take memory bytes
+  case granted grant of
+    None -> null ()
+    Some block -> do
+      let base = (adopt block: Ptr Anything)
+      clear base bytes
+      let n = (offset base tree/prefix-size: Ptr Node)
+      poke (node/world n) w
+      poke (node/is-group n) 1
+      groups <- peek (world/group-count w)
+      poke (world/group-count w) (wrapping-add-u32 groups 1)
+      cast n
+
+-- | Give a new node its ID and enter it in the index.
+register: Ptr State -> Ptr Node -> I64 -> [Engine] Unit
+register s n id = do
+  poke (node/id n) (word/to-i32 id)
+  index/insert s n
+
+-- | Free a node when its turn to run comes next. This is safe at any time, so it is
+-- how a synth that is running frees itself or others.
+end: Ptr Node -> [Engine] Unit
+end n = change n ending
+
+pause: Ptr Node -> [Engine] Unit
+pause n = change n pausing
+
+wake: Ptr Node -> [Engine] Unit
+wake n = change n waking
+
+#[inline(always)]
+change: Ptr Node -> (Phase -> Phase) -> [Engine] Unit
+change n next = do
+  phase <- peek (tree/phase n)
+  poke (tree/phase n) (next phase)
+
+-- | Free one node that has no children.
+free-one: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+free-one w s n = do
+  tree/detach n
+  index/remove s n
+  group <- tree/is-group n
+  if group then do
+      groups <- peek (world/group-count w)
+      poke (world/group-count w) (wrapping-sub-u32 groups 1)
+      memory <- peek (state/pool s)
+      pool/give memory (reclaim (offset n (word/sub 0 tree/prefix-size): Ptr Anything))
+    else do
+      unused <- synth/unmake w s (cast n)
+      if is-null unused then () else notice/template-free s unused
+
+-- | Free the node `n` within `top`, then the rest of `top`, children first.
+#[decreases(steps)]
+free-tree: Ptr World -> Ptr State -> Ptr Node -> Ptr Node -> I64 -> [Engine] Unit
+free-tree w s top n steps =
+  if word/gt steps 0 then do
+    group <- tree/as-group n
+    child <- if is-null group then null () else peek (tree/head group)
+    if not (is-null child) then free-tree w s top child (word/sub steps 1)
+      else do
+        parent <- peek (node/parent n)
+        let last = word/eq (distance n top) 0
+        free-one w s n
+        if last then () else free-tree w s top (tree/as-node parent) (word/sub steps 1)
+  else ()
+
+-- | Whether `n` is `top` or somewhere inside it.
+#[decreases(steps)]
+contains: Ptr Node -> Ptr Node -> I64 -> [Engine] Bool
+contains top n steps =
+  if word/gt steps 0 then
+    if is-null n then False
+    else if word/eq (distance n top) 0 then True
+    else do
+      parent <- peek (node/parent n)
+      contains top (tree/as-node parent) (word/sub steps 1)
+  else False
+
+-- | Free a node and everything in it. If the synth that is running now is in it,
+-- that has to wait until the node has finished its block.
+release: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+release w s n = do
+  steps <- step-limit s
+  running <- peek (state/current s)
+  busy <- contains n running steps
+  if busy then end n else free-tree w s n n steps
+
+-- | Free everything in a group, but not the group.
+empty: Ptr World -> Ptr State -> Ptr Group -> [Engine] Unit
+empty w s group = do
+  first <- peek (tree/head group)
+  steps <- step-limit s
+  release-from w s first steps
+
+-- | Free a node and those after it in its group.
+#[decreases(steps)]
+release-from: Ptr World -> Ptr State -> Ptr Node -> I64 -> [Engine] Unit
+release-from w s n steps =
+  if word/gt steps 0 then
+    if is-null n then ()
+    else do
+      next <- peek (node/next n)
+      release w s n
+      release-from w s next (word/sub steps 1)
+  else ()
+
+-- | The node after `n` in running order, not counting what is inside `n`, or null
+-- if there are no more in `top`.
+#[decreases(steps)]
+next-outside: Ptr Node -> Ptr Node -> I64 -> [Engine] Ptr Node
+next-outside top n steps =
+  if word/gt steps 0 then
+    if word/eq (distance n top) 0 then null ()
+    else do
+      next <- peek (node/next n)
+      parent <- peek (node/parent n)
+      if not (is-null next) then next
+        else if is-null parent then null ()
+        else next-outside top (tree/as-node parent) (word/sub steps 1)
+  else null ()
+
+-- | The node after `n` in running order, or null if there are no more in `top`.
+next-within: Ptr Node -> Ptr Node -> I64 -> [Engine] Ptr Node
+next-within top n steps = do
+  group <- tree/as-group n
+  child <- if is-null group then null () else peek (tree/head group)
+  if is-null child then next-outside top n steps else child
+
+-- | Free the synths in a group and in the groups inside it. The groups stay.
+deep-free: Ptr World -> Ptr State -> Ptr Group -> [Engine] Unit
+deep-free w s group = do
+  steps <- step-limit s
+  first <- next-within (tree/as-node group) (tree/as-node group) steps
+  free-synths w s (tree/as-node group) first steps
+
+#[decreases(steps)]
+free-synths: Ptr World -> Ptr State -> Ptr Node -> Ptr Node -> I64 -> [Engine] Unit
+free-synths w s top n steps =
+  if word/gt steps 0 then
+    if is-null n then ()
+    else do
+      next <- next-within top n steps
+      group <- tree/is-group n
+      if group then () else release w s n
+      free-synths w s top next (word/sub steps 1)
+  else ()
+
+-- | Free a node that is to end. The root group stays, but loses everything in it.
+finish: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+finish w s n = do
+  parent <- peek (node/parent n)
+  if is-null parent then do
+      poke (tree/phase n) Awake
+      empty w s (cast n)
+    else release w s n
+
+-- | Run every node for one block, in order. Nodes can free and move others as they
+-- run, so the next node is not looked up until this one has finished.
+run-tree: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+run-tree w s top = do
+  steps <- step-limit s
+  visit w s top True steps
+
+#[decreases(steps)]
+visit: Ptr World -> Ptr State -> Ptr Node -> Bool -> I64 -> [Engine] Unit
+visit w s n arriving steps =
+  if word/gt steps 0 then
+    if arriving then do
+      phase <- peek (tree/phase n)
+      case phase of
+        Asleep -> visit w s n False (word/sub steps 1)
+        Ending -> do
+          next <- peek (node/next n)
+          parent <- peek (node/parent n)
+          finish w s n
+          go-on w s next parent (word/sub steps 1)
+        Awake -> do
+          child <- enter s n
+          if is-null child then visit w s n False (word/sub steps 1)
+            else visit w s child True (word/sub steps 1)
+    else do
+      next <- peek (node/next n)
+      parent <- peek (node/parent n)
+      go-on w s next parent (word/sub steps 1)
+  else ()
+
+-- | Visit the next node of a group, or leave the group if there are no more.
+#[decreases(steps)]
+go-on: Ptr World -> Ptr State -> Ptr Node -> Ptr Group -> I64 -> [Engine] Unit
+go-on w s next parent steps =
+  if word/gt steps 0 then
+    if not (is-null next) then visit w s next True (word/sub steps 1)
+    else if is-null parent then ()
+    else visit w s (tree/as-node parent) False (word/sub steps 1)
+  else ()
+
+-- | Run a synth, or find the first node in a group. Returns null if there is
+-- nothing more to do inside the node.
+enter: Ptr State -> Ptr Node -> [Engine] Ptr Node
+enter s n = do
+  group <- tree/as-group n
+  if is-null group then do
+      poke (state/current s) n
+      synth/run (cast n)
+      poke (state/current s) (null ())
+      null ()
+    else peek (tree/head group)

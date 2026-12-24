@@ -1,0 +1,87 @@
+-- Finding nodes by ID.
+--
+-- An open-addressing hash table with linear probing. It has at least twice as
+-- many slots as there can be nodes, so there is always an empty slot to stop at.
+-- Removing a node moves later entries back over the gap, which keeps every search
+-- short however long the server has been running.
+
+import abi/node as node
+import abi/types
+import memory
+import state as state
+import word as word
+
+export find, insert, remove
+
+-- | Where a search for `id` starts.
+home: I64 -> I64 -> I64
+home id mask = word/and (word/shr (word/and (word/mul id 2654435761) 4294967295) 7) mask
+
+id-of: Ptr Node -> [Engine] I64
+id-of n = do
+  id <- peek (node/id n)
+  word/of-i32 id
+
+-- | The slot that holds `id`, or the empty slot where it would go.
+#[decreases(steps)]
+probe: Ptr (Ptr Node) -> I64 -> I64 -> I64 -> I64 -> [Engine] I64
+probe table mask id slot steps =
+  if word/gt steps 0 then do
+    n <- load table slot
+    if is-null n then slot
+      else do
+        found <- id-of n
+        if word/eq found id then slot
+          else probe table mask id (word/and (word/add slot 1) mask) (word/sub steps 1)
+  else slot
+
+-- | The node with this ID, or null.
+find: Ptr State -> I64 -> [Engine] Ptr Node
+find s id = do
+  table <- peek (state/index s)
+  mask <- peek (state/index-mask s)
+  slot <- probe table mask id (home id mask) mask
+  load table slot
+
+-- | Add a node whose ID is not in the table.
+insert: Ptr State -> Ptr Node -> [Engine] Unit
+insert s n = do
+  table <- peek (state/index s)
+  mask <- peek (state/index-mask s)
+  id <- id-of n
+  slot <- probe table mask id (home id mask) mask
+  store table slot n
+  poke (node/hash n) (word/to-i32 (home id mask))
+  count <- peek (state/node-count s)
+  poke (state/node-count s) (word/add count 1)
+
+remove: Ptr State -> Ptr Node -> [Engine] Unit
+remove s n = do
+  table <- peek (state/index s)
+  mask <- peek (state/index-mask s)
+  id <- id-of n
+  slot <- probe table mask id (home id mask) mask
+  store table slot (null ())
+  count <- peek (state/node-count s)
+  poke (state/node-count s) (word/sub count 1)
+  close table mask slot (word/and (word/add slot 1) mask) mask
+
+-- | Move entries after a gap back into it, unless they would end up before the
+-- slot where a search for them starts.
+#[decreases(steps)]
+close: Ptr (Ptr Node) -> I64 -> I64 -> I64 -> I64 -> [Engine] Unit
+close table mask gap slot steps =
+  if word/gt steps 0 then do
+    n <- load table slot
+    if is-null n then ()
+      else do
+        id <- id-of n
+        let from-home = word/and (word/sub slot (home id mask)) mask
+        let from-gap = word/and (word/sub slot gap) mask
+        let next = word/and (word/add slot 1) mask
+        if word/ge from-home from-gap then do
+            store table gap n
+            store table slot (null ())
+            close table mask slot next (word/sub steps 1)
+          else close table mask gap next (word/sub steps 1)
+  else ()

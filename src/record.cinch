@@ -1,0 +1,232 @@
+-- Commands in the form that the audio thread reads.
+--
+-- The control side checks a message and writes it into a batch of these records.
+-- Names have become numbers by then. The audio thread carries the records out in
+-- order and stops at the first that fails. It then gives the batch back, with
+-- anything it replaced, for the control side to free.
+
+import abi/types
+import memory
+import word as word
+
+export Batch, Record, Assign, Operation (..), Place (..), Source (..)
+export batch-size, header-size, assign-size
+export time, length, records, following
+export operation, verb, id, place, target, pointer, count, label, assigns
+export source, name, index, number, bus
+
+opaque type Batch: Type
+
+opaque type Record: Type
+
+-- | One control, bus, sample, node or template that a command is about.
+opaque type Assign: Type
+
+data Operation
+  | MakeSynth
+  | MakeGroup
+  | FreeNode
+  | PauseNode
+  | WakeNode
+  | SetControls
+  | MoveInto
+  | MoveBeside
+  | OrderNodes
+  | EmptyGroup
+  | DeepFreeGroup
+  | ForgetId
+  | SetBuses
+  | FillBuses
+  | SetSamples
+  | FillSamples
+  | SwapBuffer
+  | SwapTemplates
+
+-- | Where to put a node, relative to a target. These are the add actions of the
+-- server's commands, in order.
+data Place
+  | First
+  | Last
+  | Before
+  | After
+  | Replace
+
+-- | Where a control gets its value.
+data Source
+  | Value
+  | ControlBus
+  | AudioBus
+
+batch-size: I64
+batch-size = 64
+
+header-size: I64
+header-size = 64
+
+assign-size: I64
+assign-size = 32
+
+-- Batches
+
+-- | When to carry the batch out.
+time: Ptr Batch -> Ptr I64
+time b = offset b 0
+
+-- | How many records there are.
+length: Ptr Batch -> Ptr I64
+length b = offset b 8
+
+records: Ptr Batch -> Ptr Record
+records b = offset b batch-size
+
+-- | The record after this one in its batch.
+following: Ptr Record -> [Engine] Ptr Record
+following r = do
+  n <- peek (count r)
+  offset r (word/add header-size (word/mul n assign-size))
+
+-- Records
+
+operation: Ptr Record -> Ptr Operation
+operation r = offset r 0
+
+-- | The number of the server command, for messages about failures.
+verb: Ptr Record -> Ptr I64
+verb r = offset r 8
+
+id: Ptr Record -> Ptr I64
+id r = offset r 16
+
+place: Ptr Record -> Ptr Place
+place r = offset r 24
+
+target: Ptr Record -> Ptr I64
+target r = offset r 32
+
+-- | A buffer or a table to swap in.
+pointer: forall a. Ptr Record -> Ptr (Ptr a)
+pointer r = offset r 40
+
+count: Ptr Record -> Ptr I64
+count r = offset r 48
+
+-- | The name of the definition to use, as a number.
+label: Ptr Record -> Ptr I64
+label r = offset r 56
+
+assigns: Ptr Record -> Ptr Assign
+assigns r = offset r header-size
+
+-- What a record assigns
+
+source: Ptr Assign -> Ptr Source
+source a = offset a 0
+
+-- | The control's name as a number, or -1 if only `index` identifies it.
+name: Ptr Assign -> Ptr I64
+name a = offset a 8
+
+-- | The index of a control or bus, counted from the named control if there is one,
+-- or whatever else the command needs a list of.
+index: Ptr Assign -> Ptr I64
+index a = offset a 16
+
+number: Ptr Assign -> Ptr F32
+number a = offset a 24
+
+bus: Ptr Assign -> Ptr I32
+bus a = offset a 28
+
+#[noinline]
+operation-of: I64 -> Operation
+operation-of word = case word of
+  0 -> MakeSynth
+  1 -> MakeGroup
+  2 -> FreeNode
+  3 -> PauseNode
+  4 -> WakeNode
+  5 -> SetControls
+  6 -> MoveInto
+  7 -> MoveBeside
+  8 -> OrderNodes
+  9 -> EmptyGroup
+  10 -> DeepFreeGroup
+  11 -> ForgetId
+  12 -> SetBuses
+  13 -> FillBuses
+  14 -> SetSamples
+  15 -> FillSamples
+  16 -> SwapBuffer
+  _ -> SwapTemplates
+
+operation-word: Operation -> I64
+operation-word o = case o of
+  MakeSynth -> 0
+  MakeGroup -> 1
+  FreeNode -> 2
+  PauseNode -> 3
+  WakeNode -> 4
+  SetControls -> 5
+  MoveInto -> 6
+  MoveBeside -> 7
+  OrderNodes -> 8
+  EmptyGroup -> 9
+  DeepFreeGroup -> 10
+  ForgetId -> 11
+  SetBuses -> 12
+  FillBuses -> 13
+  SetSamples -> 14
+  FillSamples -> 15
+  SwapBuffer -> 16
+  SwapTemplates -> 17
+
+instance Stored Operation
+  peek p = do
+    word <- peek (cast p: Ptr I64)
+    operation-of word
+  poke p x = poke (cast p: Ptr I64) (operation-word x)
+  stride _ = 8
+
+#[noinline]
+place-of: I64 -> Place
+place-of word = case word of
+  0 -> First
+  1 -> Last
+  2 -> Before
+  3 -> After
+  _ -> Replace
+
+place-word: Place -> I64
+place-word p = case p of
+  First -> 0
+  Last -> 1
+  Before -> 2
+  After -> 3
+  Replace -> 4
+
+instance Stored Place
+  peek p = do
+    word <- peek (cast p: Ptr I64)
+    place-of word
+  poke p x = poke (cast p: Ptr I64) (place-word x)
+  stride _ = 8
+
+#[noinline]
+source-of: I64 -> Source
+source-of word = case word of
+  0 -> Value
+  1 -> ControlBus
+  _ -> AudioBus
+
+source-word: Source -> I64
+source-word s = case s of
+  Value -> 0
+  ControlBus -> 1
+  AudioBus -> 2
+
+instance Stored Source
+  peek p = do
+    word <- peek (cast p: Ptr I64)
+    source-of word
+  poke p x = poke (cast p: Ptr I64) (source-word x)
+  stride _ = 8

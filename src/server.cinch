@@ -1,0 +1,388 @@
+-- The control side of the engine: definitions, buffers, and giving orders to the
+-- audio side.
+
+import abi/buffer as buffer
+import abi/types
+import abi/world as world
+import allocation as allocation
+import batch (Parcel, Extra, Nothing, Carrying, Retiring)
+import batch as batch
+import command (
+  Orders, Jobs, Job, DefineSynths, LoadSynths, LoadFolder, ForgetSynths, ForgetAllSynths,
+  AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Complete, Refusal, NoSuchCommand,
+  WrongArguments, WrongPlace)
+import command as command
+import compile as compile
+import console as console
+import data/bytes as bytes
+import data/map as table
+import data/nat as nat
+import data/path as path
+import data/string as string
+import effect/fs as fs
+import execute as execute
+import memory
+import notice (
+  Report, Failed, Skipped, TemplateFree, Finished, Reason, NoSuchNode, NoSuchGroup, NoSuchTemplate,
+  DuplicateId, ReservedId, TooManyNodes, NoMemory, OutOfRange, BesideRoot, InsideItself)
+import notice as notice
+import order (Order, order)
+import osc (Message)
+import osc as osc
+import reader as reader
+import record (Record, MakeSynth, SwapBuffer, SwapTemplates)
+import record as record
+import state as state
+import synthdef (SynthDef)
+import synthdef as synthdef
+import word as word
+
+export Server, start, perform, world-of
+
+-- | The definitions are templates under the numbers of their names. A variant is a
+-- template too, with a name such as "bell.soft", and `families` has the names that
+-- each definition made.
+data Server = {
+  world: Ptr World,
+  state: Ptr State,
+  templates: Map I64 (Ptr Template),
+  families: Map String (List String)
+}
+
+start: Ptr World -> [Engine] Server
+start w = do
+  s <- state/of-world w
+  Server { world = w, state = s, templates = table/empty, families = table/empty }
+
+world-of: Server -> Ptr World
+world-of server = server.world
+
+-- What a message asks for
+
+-- | A message comes down to orders for the audio thread and jobs to do here, with
+-- the number of the command that each is from, and complaints about what could not
+-- be read.
+data Step
+  | Tell I64 (List Order)
+  | Do I64 Job
+  | Complain String
+
+-- | Completion messages can have completion messages. This is as deep as they can
+-- go.
+deepest: Nat
+deepest = 16
+
+#[decreases(depth, 1)]
+steps-of: Nat -> Message -> List Step
+steps-of depth m = case command/read m of
+  Err refusal -> [Complain (refusal-text (osc/address-text m) refusal)]
+  Ok (verb, Orders orders) -> [Tell verb orders]
+  Ok (verb, Jobs jobs) -> concat-map (\job -> expand depth verb job) jobs
+
+-- | A completion message is carried out straight after its command.
+#[decreases(depth, 0)]
+expand: Nat -> I64 -> Job -> List Step
+expand depth verb job = case job of
+  Complete raw ->
+    if depth == 0 then [Complain "completion messages are nested too deep"]
+    else case osc/packet raw of
+      Err cause -> [Complain (string/concat "a completion message is damaged: " (reader/describe cause))]
+      Ok packet -> concat-map (\m -> steps-of (depth - 1) m) (osc/messages packet)
+  _ -> [Do verb job]
+
+refusal-text: String -> Refusal -> String
+refusal-text name refusal = case refusal of
+  NoSuchCommand unknown -> string/concat-all ["FAILURE IN SERVER: ", unknown, " Command not found"]
+  WrongArguments -> failure name "wrong argument type"
+  WrongPlace n -> failure name (string/concat "unknown add action " (string/from-i64 n))
+
+failure: String -> String -> String
+failure name reason = string/concat-all ["FAILURE IN SERVER ", name, " ", reason]
+
+-- Carrying out a message
+
+-- | Carry out a message, and say what went wrong if anything did.
+perform: Server -> Message -> [IO, Engine] Server
+perform server m = run-all server (steps-of deepest m)
+
+run-all: Server -> List Step -> [IO, Engine] Server
+run-all server steps = case steps of
+  Nil -> server
+  Cons step others -> do
+    next <- run server step
+    run-all next others
+
+run: Server -> Step -> [IO, Engine] Server
+run server step = case step of
+  Complain reason -> do
+    console/print-line reason
+    server
+  Tell verb orders -> do
+    tell server verb orders Nothing
+    server
+  Do verb job -> do-job server verb job
+
+-- | Send orders to the audio side.
+tell: Server -> I64 -> List Order -> Extra -> [IO, Engine] Unit
+tell server verb orders extra = do
+  parcel <- batch/pack 0 verb orders extra
+  execute/execute server.world server.state (batch/open parcel)
+  reports <- notice/take-all server.state
+  answer orders reports
+
+answer: List Order -> List Report -> [IO, Engine] Unit
+answer orders reports = case reports of
+  Nil -> ()
+  Cons report others -> do
+    case report of
+      Failed reason r id -> do
+        verb <- peek (record/verb r)
+        explain orders verb reason id
+      Skipped r id -> do
+        verb <- peek (record/verb r)
+        console/print-line (string/concat-all ["Warning ", verb-text verb, " Node ", string/from-i64 id, " not found"])
+      TemplateFree t -> allocation/free t
+      Finished b -> batch/dispose b
+    answer orders others
+
+verb-text: I64 -> String
+verb-text verb = maybe "a command" (\name -> name) (command/verb-name verb)
+
+complain: I64 -> String -> [IO] Unit
+complain verb reason = console/print-line (failure (verb-text verb) reason)
+
+explain: List Order -> I64 -> Reason -> I64 -> [IO] Unit
+explain orders verb reason id = do
+  let node = string/concat-all ["Node ", string/from-i64 id]
+  case reason of
+    NoSuchNode -> complain verb (string/concat node " not found")
+    NoSuchGroup -> complain verb (string/concat-all ["Group ", string/from-i64 id, " not found"])
+    NoSuchTemplate -> do
+      let names = string/concat-all (intersperse ", " (map (\o -> o.definition) orders))
+      console/print-line (string/concat-all ["*** ERROR: SynthDef ", names, " not found"])
+      complain verb "SynthDef not found"
+    DuplicateId -> complain verb "duplicate node ID"
+    ReservedId -> complain verb "negative node IDs are reserved"
+    TooManyNodes -> complain verb "too many nodes"
+    NoMemory -> complain verb "out of real time memory"
+    OutOfRange -> complain verb "index out of range"
+    BesideRoot -> complain verb "nothing can go beside the root group or replace it"
+    InsideItself -> complain verb (string/concat node " cannot go inside or beside itself")
+
+do-job: Server -> I64 -> Job -> [IO, Engine] Server
+do-job server verb job = case job of
+  DefineSynths file -> define server verb [file]
+  LoadSynths name -> do
+    files <- read-all verb [path/from-string name]
+    define server verb files
+  LoadFolder name -> do
+    let folder = path/from-string name
+    listed <- fs/list folder
+    case listed of
+      Err _ -> do
+        complain verb (string/concat "cannot read " name)
+        server
+      Ok names -> do
+        let wanted = filter (string/has-suffix ".scsyndef") names
+        files <- read-all verb (map (\file -> path/join folder (path/from-string file)) wanted)
+        define server verb files
+  ForgetSynths name -> change-definitions server verb [name] []
+  ForgetAllSynths -> change-definitions server verb (table/keys server.families) []
+  AllocateBuffer buffer frames channels rate -> do
+    with-buffer server verb buffer (allocate-buffer server verb buffer frames channels rate)
+    server
+  FreeBuffer buffer -> do
+    with-buffer server verb buffer (clear-buffer server verb buffer)
+    server
+  ZeroBuffer buffer -> do
+    with-buffer server verb buffer (zero-buffer server buffer)
+    server
+  Generate buffer name arguments -> do
+    with-buffer server verb buffer (generate server verb buffer name arguments)
+    server
+  Complete _ -> server
+
+-- | The contents of the files that can be read.
+read-all: I64 -> List Path -> [IO] List Bytes
+read-all verb paths = case paths of
+  Nil -> []
+  Cons p others -> do
+    file <- fs/read p
+    later <- read-all verb others
+    case file of
+      Ok raw -> raw : later
+      Err _ -> do
+        complain verb (string/concat "cannot read " (path/to-string p))
+        later
+
+-- Definitions
+
+-- | The templates that a definition makes, under their names.
+data Family = {
+  name: String,
+  versions: List (String, Ptr Template)
+}
+
+define: Server -> I64 -> List Bytes -> [IO, Engine] Server
+define server verb files = do
+  made <- compile-files server files
+  let names = map (\family -> family.name) made
+  if is-empty names then server
+    else change-definitions server verb (filter (\name -> table/lookup name server.families /= None) names) made
+
+compile-files: Server -> List Bytes -> [IO, Engine] List Family
+compile-files server files = case files of
+  Nil -> []
+  Cons file others -> do
+    first <- case synthdef/decode file of
+      Ok defs -> compile-all server defs
+      Err problem -> do
+        console/print-line (string/concat "cannot read a synth definition: " (synthdef/problem-message problem))
+        []
+    later <- compile-files server others
+    append first later
+
+compile-all: Server -> List SynthDef -> [IO, Engine] List Family
+compile-all server defs = case defs of
+  Nil -> []
+  Cons def others -> do
+    let name = synthdef/def-name def
+    made <- compile-versions server def ((name, synthdef/def-controls def) : synthdef/def-variants def) []
+    later <- compile-all server others
+    case made of
+      Ok versions -> Family { name, versions } : later
+      Err problem -> do
+        console/print-line (string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem])
+        later
+
+-- | Make a template for a definition and for each of its variants.
+compile-versions: Server -> SynthDef -> List (String, List F32) -> List (String, Ptr Template) -> [IO, Engine] Result compile/Problem (List (String, Ptr Template))
+compile-versions server def wanted made = case wanted of
+  Nil -> Ok made
+  Cons (name, controls) others -> do
+    result <- compile/compile server.world server.state def controls
+    case result of
+      Err problem -> do
+        free-all (map (\(_, t) -> t) made)
+        Err problem
+      Ok t -> compile-versions server def others ((name, t) : made)
+
+free-all: List (Ptr Template) -> [IO] Unit
+free-all templates = case templates of
+  Nil -> ()
+  Cons t others -> do
+    allocation/free t
+    free-all others
+
+-- | Take some definitions away and add others. Synths that use the old templates
+-- carry on, and the last one to end lets their memory go.
+change-definitions: Server -> I64 -> List String -> List Family -> [IO, Engine] Server
+change-definitions server verb leaving arriving = do
+  let going = concat-map (\name -> maybe [] (\ns -> ns) (table/lookup name server.families)) leaving
+  let numbers = map compile/name-number going
+  let retired = filter-map (\n -> table/lookup n server.templates) numbers
+  let kept = foldl (\found n -> table/delete n found) server.templates numbers
+  let versions = concat-map (\family -> family.versions) arriving
+  let templates = foldl (\found (name, t) -> table/insert (compile/name-number name) t found) kept versions
+  let families = foldl
+        (\found family -> table/insert family.name (map (\(name, _) -> name) family.versions) found)
+        (foldl (\found name -> table/delete name found) server.families leaving)
+        arriving
+  let entries = table/to-list templates
+  let count = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat entries))
+  pairs <- allocation/allocate (word/mul count 16)
+  write-pairs pairs entries
+  tell server verb [order SwapTemplates count] (Retiring pairs retired)
+  Server { ..server, templates, families }
+
+write-pairs: Ptr Anything -> List (I64, Ptr Template) -> [Engine] Unit
+write-pairs p entries = case entries of
+  Nil -> ()
+  Cons (name, t) others -> do
+    poke (offset p 0) name
+    poke (offset p 8) t
+    write-pairs (offset p 16) others
+
+-- Buffers
+
+foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
+foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
+foreign import ccall "plugins_has_generator" plugins-has-generator: I64 -> I64 -> [IO] I64
+
+with-buffer: Server -> I64 -> I64 -> ([IO, Engine] Unit) -> [IO, Engine] Unit
+with-buffer server verb i action = do
+  count <- peek (world/buffer-count server.world)
+  if i >= 0 && i < word/of-u32 count then action else complain verb "buffer number out of range"
+
+-- | The control side's own record of a buffer, which generators work on.
+mirror-of: Server -> I64 -> [Engine] Ptr Buffer
+mirror-of server i = do
+  mirror <- peek (world/buffer-mirror server.world)
+  offset mirror (word/mul i buffer/size)
+
+allocate-buffer: Server -> I64 -> I64 -> I64 -> I64 -> F64 -> [IO, Engine] Unit
+allocate-buffer server verb i frames channels rate = do
+  new <- allocation/allocate buffer/size
+  own-rate <- peek (world/sample-rate server.world)
+  let (Ptr address) = new
+  made <- if channels >= 1 && frames >= 1 && frames <= word/div 2147483647 channels then
+      buffer-allocate address channels frames (if fgt-f64 rate 0.0 then rate else own-rate)
+    else 0
+  if word/eq made 0 then do
+      console/print-line (string/concat (verb-text verb) ": memory allocation failed")
+      allocation/free new
+    else replace-buffer server verb i new
+
+clear-buffer: Server -> I64 -> I64 -> [IO, Engine] Unit
+clear-buffer server verb i = do
+  empty <- allocation/allocate buffer/size
+  mirror <- mirror-of server i
+  samples <- peek (buffer/contents mirror)
+  rate <- peek (world/sample-rate server.world)
+  if is-null samples then ()
+    else do
+      -- A buffer that has been freed keeps the server's rate.
+      poke (buffer/sample-rate empty) rate
+      poke (buffer/sample-duration empty) (div-f64 1.0 rate)
+  replace-buffer server verb i empty
+
+-- | Give the audio side a new buffer. The old one is freed when the order comes
+-- back.
+replace-buffer: Server -> I64 -> I64 -> Ptr Buffer -> [IO, Engine] Unit
+replace-buffer server verb i new = do
+  mirror <- mirror-of server i
+  copy mirror new buffer/size
+  tell server verb [order SwapBuffer i] (Carrying (cast new))
+
+zero-buffer: Server -> I64 -> [Engine] Unit
+zero-buffer server i = do
+  mirror <- mirror-of server i
+  samples <- peek (buffer/contents mirror)
+  count <- peek (buffer/samples mirror)
+  if is-null samples then () else clear samples (word/mul (word/of-i32 count) 4)
+
+generate: Server -> I64 -> I64 -> String -> Bytes -> [IO, Engine] Unit
+generate server verb i name arguments = do
+  let raw = string/to-bytes name
+  known <- plugins-has-generator (bytes/bytes-data raw) (bytes/len-i64 raw)
+  mirror <- mirror-of server i
+  samples <- peek (buffer/samples mirror)
+  -- The generators work out sizes in bytes as 32-bit numbers.
+  if word/eq known 0 then complain verb "buf gen routine not found"
+    else if word/of-i32 samples >= 536870912 then complain verb "the buffer is too big"
+    else do
+      new <- allocation/allocate buffer/size
+      copy new mirror buffer/size
+      before <- peek (buffer/contents new)
+      let (Ptr world) = server.world
+      let (Ptr address) = new
+      buffer-generate
+        world address
+        (bytes/bytes-data raw) (bytes/len-i64 raw) (bytes/bytes-data arguments) (bytes/len-i64 arguments)
+      console/keep raw
+      console/keep arguments
+      after <- peek (buffer/contents new)
+      -- Most generators fill the buffer that they are given. Then there is nothing to
+      -- exchange.
+      if word/eq (distance before after) 0 then allocation/free new
+        else replace-buffer server verb i new

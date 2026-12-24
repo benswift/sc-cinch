@@ -1,0 +1,23 @@
+-- Memory for the engine from the C library, for the control side to use.
+
+import memory
+import word as word
+
+export allocate, free
+
+foreign import ccall "aligned_alloc" aligned-alloc: I64 -> I64 -> [IO] I64
+foreign import ccall "free" c-free: I64 -> [IO] Unit
+
+-- | Cleared memory on a 64-byte boundary, or null if there is not enough. Clearing
+-- it also makes the system supply every page now, before the audio thread needs it.
+allocate: forall a. I64 -> [IO, Engine] Ptr a
+allocate bytes = do
+  let size = word/align-up (word/max bytes 1) 64
+  address <- aligned-alloc 64 size
+  if word/eq address 0 then null ()
+    else do
+      clear (Ptr address) size
+      Ptr address
+
+free: forall a. Ptr a -> [IO] Unit
+free p = c-free (distance (null ()) p)

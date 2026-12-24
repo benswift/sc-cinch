@@ -1,0 +1,5 @@
+BasedOnStyle: WebKit
+ColumnLimit: 110
+NamespaceIndentation: None
+AlwaysBreakTemplateDeclarations: No
+SpaceBeforeCpp11BracedList: true

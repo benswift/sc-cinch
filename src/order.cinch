@@ -1,0 +1,38 @@
+-- What the control side wants the audio thread to do, before it is written into
+-- engine memory.
+
+import record (Operation, Place, First, Source, Value)
+
+export Order (..), Item (..), Key (..), order, numbered
+
+-- | How to find a control in a synth.
+data Key
+  | At I64
+  | Called String
+
+-- | One control, bus, sample or node.
+data Item = {
+  key: Key,
+  offset: I64,
+  source: Source,
+  number: F32,
+  bus: I32
+}
+
+data Order = {
+  operation: Operation,
+  id: I64,
+  place: Place,
+  target: I64,
+  definition: String,
+  items: List Item
+}
+
+-- | An order about one node, buffer or nothing at all, to add details to.
+order: Operation -> I64 -> Order
+order operation id =
+  Order { operation, id, place = First, target = 0, definition = "", items = [] }
+
+-- | A number for something that has an index.
+numbered: I64 -> F32 -> Item
+numbered index number = Item { key = At index, offset = 0, source = Value, number, bus = 0 }

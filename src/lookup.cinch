@@ -1,0 +1,27 @@
+-- Finding a value by its key in a sorted table.
+--
+-- The control side sorts the pairs once, and the audio thread then finds one in a
+-- number of steps that depends only on the size of the table.
+
+import memory
+import word as word
+
+export find
+
+-- | The value that goes with a key, or -1. The table is pairs of words, a key and
+-- then its value, in order of the keys.
+find: Ptr I64 -> I64 -> I64 -> [Engine] I64
+find pairs count key = search pairs key 0 count
+
+#[decreases(high - low)]
+search: Ptr I64 -> I64 -> I64 -> I64 -> [Engine] I64
+search pairs key low high =
+  let middle = word/add low (word/shr (word/sub high low) 1) in
+  -- The middle is always in range. Testing it is how the checker learns that, and
+  -- so that the range shrinks.
+  if word/le low middle && word/lt middle high then do
+    found <- load pairs (word/mul middle 2)
+    if word/eq found key then load pairs (word/add (word/mul middle 2) 1)
+      else if word/lt found key then search pairs key (word/add middle 1) high
+      else search pairs key low middle
+  else -1

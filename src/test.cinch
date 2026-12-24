@@ -1,0 +1,15 @@
+-- Tests of what cannot be compared with scsynth. Exits with 1 if any fail.
+
+import data/string as string
+import effect/test (render-report, report-ok, run-suite)
+import memory (Engine, engine-only)
+import test/pool as pool
+import test/wiring as wiring
+
+main: [IO] Int
+main = do
+  pool-cases <- handle pool/cases with Engine
+    engine-only resume k -> k ()
+  report <- run-suite (append wiring/cases pool-cases)
+  ioWrite (string/to-bytes (render-report report))
+  if report-ok report then 0 else 1

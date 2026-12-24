@@ -1,0 +1,123 @@
+-- Random traffic through the pool. Every block is filled with a pattern that is
+-- checked later, and the free space must always balance.
+
+import allocation as allocation
+import data/option
+import effect/test (assert)
+import effect/test as test
+import memory
+import pool
+import word as word
+
+export cases
+
+slots: I64
+slots = 200
+
+-- A 64-bit linear congruential generator, using the high bits.
+advance: I64 -> I64
+advance seed = word/add (word/mul seed 6364136223846793005) 1442695040888963407
+
+below: I64 -> I64 -> I64
+below seed n = word/and (word/shr (word/and seed 9223372036854775807) 33) (word/sub n 1)
+
+-- | Write a block's own address through it, so that an overlap shows up later.
+#[decreases(words - i)]
+mark: Ptr I64 -> I64 -> I64 -> [Engine] Unit
+mark p words i =
+  if word/lt i words then do
+    store p i (word/add (distance (null ()) p) i)
+    mark p words (word/add i 1)
+  else ()
+
+#[decreases(words - i)]
+intact: Ptr I64 -> I64 -> I64 -> [Engine] Bool
+intact p words i =
+  if word/lt i words then do
+    x <- load p i
+    if word/eq x (word/add (distance (null ()) p) i) then intact p words (word/add i 1) else False
+  else True
+
+-- | Bytes in the blocks that the table holds, or -1 if one has been overwritten.
+#[decreases(left)]
+held: Ptr I64 -> I64 -> I64 -> [Engine] I64
+held table left total =
+  if word/gt left 0 then do
+    address <- load table 0
+    bytes <- load table 1
+    if word/eq address 0 then held (at table 2) (word/sub left 1) total
+      else do
+        ok <- intact (Ptr address) (word/shr bytes 3) 0
+        if ok then held (at table 2) (word/sub left 1) (word/add total (block-size-for bytes))
+          else -1
+  else total
+
+-- | One request: free the slot if it is full, otherwise fill it.
+step: Ptr Pool -> Ptr I64 -> I64 -> [Engine] Bool
+step pool table seed = do
+  let slot = word/mul (word/shr (word/mul (below seed 1024) slots) 10) 2
+  let shape = below (advance seed) 16
+  let bytes = word/add 8 (word/mul 8 (below (advance (advance seed)) (word/shl 1 shape)))
+  address <- load table slot
+  if word/ne address 0 then do
+      give pool (reclaim (Ptr address: Ptr I64))
+      store table slot 0
+      True
+    else do
+      grant <- take pool bytes
+      case granted grant of
+        None -> do
+          largest <- largest-block pool
+          -- The search may pass over a chunk up to a sixteenth too small.
+          word/lt largest (word/add bytes (word/shr bytes 3))
+        Some block -> do
+          let p = adopt block
+          let (Ptr where-it-is) = p
+          mark p (word/shr bytes 3) 0
+          store table slot where-it-is
+          store table (word/add slot 1) bytes
+          word/eq (word/and where-it-is 63) 0
+
+#[decreases(n)]
+run: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> [Engine] Bool
+run pool table whole seed n =
+  if word/gt n 0 then do
+    ok <- step pool table seed
+    used <- if word/eq (word/and n 63) 0 then held table slots 0 else 0
+    free <- free-bytes pool
+    let balanced = word/ne (word/and n 63) 0 || word/eq whole (word/add free used)
+    if ok && balanced then run pool table whole (advance (advance (advance seed))) (word/sub n 1)
+      else False
+  else True
+
+#[decreases(left)]
+drain: Ptr Pool -> Ptr I64 -> I64 -> [Engine] Unit
+drain pool table left =
+  if word/gt left 0 then do
+    address <- load table 0
+    if word/eq address 0 then () else give pool (reclaim (Ptr address: Ptr I64))
+    drain pool (at table 2) (word/sub left 1)
+  else ()
+
+suite: Ptr Pool -> Ptr I64 -> I64 -> [Engine] Bool
+suite pool table bytes = do
+  clear pool bytes
+  clear table (word/mul slots 16)
+  start pool bytes
+  whole <- free-bytes pool
+  biggest <- largest-block pool
+  ok <- run pool table whole 20261224 200000
+  drain pool table slots
+  after <- free-bytes pool
+  still <- largest-block pool
+  ok && word/eq whole after && word/eq biggest still
+
+cases: [IO, Engine] List test/Case
+cases = do
+  let bytes = 4194304
+  pool <- allocation/allocate bytes
+  table <- allocation/allocate (word/mul slots 16)
+  ok <- suite pool table bytes
+  allocation/free pool
+  allocation/free table
+  [test/Case "pool: random traffic" (\_ -> [assert "every block stays intact" ok])]

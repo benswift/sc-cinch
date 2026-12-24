@@ -1,0 +1,85 @@
+-- The part of the engine's memory that plugins cannot see. `World.hw` points to
+-- it. The rest of the world is laid out by the plugin headers, in abi/world.
+
+import abi/types
+import abi/world as world
+import memory
+import pool (Pool)
+import word as word
+
+export size, of-world
+export pool, index, index-mask, node-count, node-limit
+export last-node, next-id, current, scratch, scratch-count
+export templates, template-count
+export notices, notice-limit, notices-written, notices-read, notices-lost
+export Notice
+
+-- | One message from the audio thread to the control side.
+opaque type Notice: Type
+
+size: I64
+size = 256
+
+of-world: Ptr World -> [Engine] Ptr State
+of-world w = peek (world/state w)
+
+pool: Ptr State -> Ptr (Ptr Pool)
+pool s = offset s 0
+
+-- | The hash table from node IDs to nodes.
+index: Ptr State -> Ptr (Ptr (Ptr Node))
+index s = offset s 8
+
+index-mask: Ptr State -> Ptr I64
+index-mask s = offset s 16
+
+node-count: Ptr State -> Ptr I64
+node-count s = offset s 24
+
+node-limit: Ptr State -> Ptr I64
+node-limit s = offset s 32
+
+-- | The ID of the node made most recently, which commands call -1.
+last-node: Ptr State -> Ptr I64
+last-node s = offset s 40
+
+-- | The next ID to give a node whose creator did not choose one.
+next-id: Ptr State -> Ptr I64
+next-id s = offset s 48
+
+-- | The node that is running now, or null between blocks.
+current: Ptr State -> Ptr (Ptr Node)
+current s = offset s 56
+
+-- | Buffers for audio-rate outputs. All synths share them, since only one runs at
+-- a time and nothing in them has to last beyond its block.
+scratch: Ptr State -> Ptr (Ptr F32)
+scratch s = offset s 88
+
+scratch-count: Ptr State -> Ptr I64
+scratch-count s = offset s 96
+
+-- | The synth definitions: pairs of a name, as a number, and the address of its
+-- template, in order of the numbers. The control side replaces the whole table
+-- when a definition changes.
+templates: Ptr State -> Ptr (Ptr I64)
+templates s = offset s 104
+
+template-count: Ptr State -> Ptr I64
+template-count s = offset s 112
+
+-- | The queue of notices, and how many have gone in and out of it.
+notices: Ptr State -> Ptr (Ptr Notice)
+notices s = offset s 64
+
+notice-limit: Ptr State -> Ptr I64
+notice-limit s = offset s 72
+
+notices-written: Ptr State -> Ptr I64
+notices-written s = offset s 128
+
+notices-read: Ptr State -> Ptr I64
+notices-read s = offset s 192
+
+notices-lost: Ptr State -> Ptr I64
+notices-lost s = offset s 80

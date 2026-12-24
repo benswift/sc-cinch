@@ -1,0 +1,126 @@
+-- The life of a node.
+--
+-- The audio thread uses these functions, and the model at the end uses them too.
+-- The compiler runs the model through every order in which things can happen to a
+-- synth, each time it builds the engine.
+
+import data/option
+import memory
+import word as word
+
+export Phase (..), pausing, waking, ending
+
+-- | What to do when a node's turn to run comes.
+data Phase
+  -- | Run it.
+  | Awake
+  -- | Pass over it.
+  | Asleep
+  -- | Free it.
+  | Ending
+
+-- | A node that is paused before its turn to be freed is not freed.
+pausing: Phase -> Phase
+pausing _ = Asleep
+
+waking: Phase -> Phase
+waking phase = case phase of
+  Awake -> Awake
+  Asleep -> Awake
+  Ending -> Ending
+
+ending: Phase -> Phase
+ending _ = Ending
+
+#[noinline]
+phase-of: I64 -> Phase
+phase-of word =
+  if word/eq word 0 then Awake
+  else if word/eq word 1 then Asleep
+  else Ending
+
+phase-word: Phase -> I64
+phase-word phase = case phase of
+  Awake -> 0
+  Asleep -> 1
+  Ending -> 2
+
+instance Stored Phase
+  peek p = do
+    word <- peek (cast p: Ptr I64)
+    phase-of word
+  poke p x = poke (cast p: Ptr I64) (phase-word x)
+  stride _ = 8
+
+-- The model
+
+data Life = {
+  phase: Phase,
+  constructed: Bool,
+  running: Bool,
+  freed: Bool
+}
+
+-- | Things that commands and other nodes do to a synth, even while it is running.
+change: (Phase -> Phase) -> Life -> Option Life
+change next s = if s.freed then None else Some (Life { ..s, phase = next s.phase })
+
+pauses: Life -> Option Life
+pauses s = change pausing s
+
+wakes: Life -> Option Life
+wakes s = change waking s
+
+ends: Life -> Option Life
+ends s = change ending s
+
+-- | A synth that is freed while it runs has to wait for its next turn.
+frees: Life -> Option Life
+frees s =
+  if s.freed then None
+  else if s.running then ends s
+  else Some (Life { ..s, freed = True })
+
+-- | The synth's turn comes, once in each block.
+starts: Life -> Option Life
+starts s =
+  if s.freed || s.running then None
+  else case s.phase of
+    Awake -> Some (Life { ..s, constructed = True, running = True })
+    Asleep -> None
+    Ending -> frees s
+
+stops: Life -> Option Life
+stops s = if s.running then Some (Life { ..s, running = False }) else None
+
+machine Synth
+  state = Life
+  init = Life { phase = Awake, constructed = False, running = False, freed = False }
+  actions = [pauses, wakes, ends, frees, starts, stops]
+  fair = [starts, stops]
+
+-- | A plugin never loses its memory while it is using it.
+#[invariant(Synth)]
+memory-outlasts-run: Life -> Bool
+memory-outlasts-run s = not (s.running && s.freed)
+
+#[invariant(Synth)]
+constructed-before-run: Life -> Bool
+constructed-before-run s = not s.running || s.constructed
+
+-- | A synth that is to end does so, as long as nothing pauses it.
+#[liveness(Synth, to = is-freed, assume = is-not-asleep)]
+is-ending: Life -> Bool
+is-ending s = case s.phase of
+  Ending -> True
+  Awake -> False
+  Asleep -> False
+
+is-freed: Life -> Bool
+is-freed s = s.freed
+
+is-not-asleep: Life -> Bool
+is-not-asleep s = case s.phase of
+  Asleep -> False
+  Awake -> True
+  Ending -> True

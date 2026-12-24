@@ -1,0 +1,106 @@
+-- The command line. It takes the options of scsynth that apply here, so that one
+-- can stand in for the other.
+
+import data/string as string
+import text/strconv as strconv
+import word as word
+
+export Options (..), Render (..), default-options, parse
+
+-- | A score to render, and how.
+data Render = {
+  commands: String,
+  output: String,
+  rate: I64,
+  header: String,
+  format: String
+}
+
+data Options = {
+  audio-buses: I64,
+  control-buses: I64,
+  inputs: I64,
+  outputs: I64,
+  block-size: I64,
+  buffers: I64,
+  nodes: I64,
+  memory: I64,
+  wire-buffers: I64,
+  generators: I64,
+  verbosity: I64,
+  plugins: Option String,
+  render: Option Render
+}
+
+default-options: Options
+default-options = Options {
+  audio-buses = 1024,
+  control-buses = 16384,
+  inputs = 8,
+  outputs = 8,
+  block-size = 64,
+  buffers = 1024,
+  nodes = 1024,
+  memory = 8192,
+  wire-buffers = 64,
+  generators = 64,
+  verbosity = 0,
+  plugins = None,
+  render = None
+}
+
+parse: List String -> Result String Options
+parse arguments = parse-onto default-options arguments
+
+parse-onto: Options -> List String -> Result String Options
+parse-onto o arguments = case arguments of
+  Nil -> check o
+  Cons "-N" (Cons commands (Cons _ (Cons output (Cons rate (Cons header (Cons format others)))))) -> do
+    hertz <-? number "the sample rate" rate 1 1000000
+    parse-onto (Options { ..o, render = Some (Render { commands, output, rate = hertz, header, format }) }) others
+  Cons "-N" _ -> Err "-N needs a score, an input, an output, a sample rate, a header format and a sample format"
+  Cons "-U" (Cons folders others) -> parse-onto (Options { ..o, plugins = Some folders }) others
+  Cons flag (Cons value others) -> do
+    next <-? set o flag value
+    parse-onto next others
+  Cons flag Nil -> Err (string/concat flag " needs a value")
+
+set: Options -> String -> String -> Result String Options
+set o flag value = case flag of
+  "-a" -> map (\n -> Options { ..o, audio-buses = n }) (number flag value 1 1048576)
+  "-c" -> map (\n -> Options { ..o, control-buses = n }) (number flag value 1 1048576)
+  "-i" -> map (\n -> Options { ..o, inputs = n }) (number flag value 0 1024)
+  "-o" -> map (\n -> Options { ..o, outputs = n }) (number flag value 0 1024)
+  -- Plugins count on these being powers of two.
+  "-z" -> map (\n -> Options { ..o, block-size = power-of-two n }) (number flag value 1 65536)
+  "-b" -> map (\n -> Options { ..o, buffers = power-of-two n }) (number flag value 1 1048576)
+  "-n" -> map (\n -> Options { ..o, nodes = n }) (number flag value 1 1048576)
+  "-m" -> map (\n -> Options { ..o, memory = n }) (number flag value 8 67108864)
+  "-w" -> map (\n -> Options { ..o, wire-buffers = n }) (number flag value 1 65536)
+  "-r" -> map (\n -> Options { ..o, generators = n }) (number flag value 1 65536)
+  "-V" -> map (\n -> Options { ..o, verbosity = n }) (number flag value (-10) 10)
+  -- These set up networking, or files that sc-cinch does not look for.
+  "-D" -> Ok o
+  "-R" -> Ok o
+  "-l" -> Ok o
+  "-d" -> Ok o
+  "-S" -> Ok o
+  "-Z" -> Ok o
+  _ -> Err (string/concat "unknown option " flag)
+
+-- | The smallest power of two that is not less than a number.
+power-of-two: I64 -> I64
+power-of-two n = if n <= 1 then 1 else word/shl 1 (word/add (word/highest-bit (word/sub n 1)) 1)
+
+number: String -> String -> I64 -> I64 -> Result String I64
+number what text low high = case strconv/parse-int text 10 64 of
+  Ok n ->
+    if n < low || n > high then
+      Err (string/concat-all [what, " has to be from ", string/from-i64 low, " to ", string/from-i64 high])
+    else Ok n
+  Err _ -> Err (string/concat-all [what, " has to be a whole number, not ", text])
+
+check: Options -> Result String Options
+check o =
+  if word/add o.inputs o.outputs > o.audio-buses then Err "there have to be enough audio buses for the inputs and outputs"
+  else Ok o

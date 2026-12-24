@@ -1,0 +1,148 @@
+-- What plugins can ask of the engine while they run.
+--
+-- C calls these on the audio thread. An export has to have a direct effect row,
+-- and `Engine` is the only effect here, so none of them can open a file, take a
+-- lock or wait.
+
+import abi/node as node
+import abi/types
+import abi/ugen as ugen
+import data/option
+import memory
+import nodes as nodes
+import pool (granted, adopt, reclaim)
+import pool as pool
+import state as state
+import tree as tree
+import word as word
+
+-- Memory
+
+allocate: I64 -> I64 -> [Engine] I64
+allocate world bytes = do
+  s <- state/of-world (Ptr world)
+  memory <- peek (state/pool s)
+  grant <- pool/take memory bytes
+  case granted grant of
+    None -> 0
+    Some block -> address (adopt block)
+
+address: Ptr Anything -> I64
+address p = distance (null ()) p
+
+reallocate: I64 -> I64 -> I64 -> [Engine] I64
+reallocate world old bytes = do
+  new <- allocate world bytes
+  if word/eq old 0 || word/eq new 0 then new
+    else do
+      available <- pool/capacity (Ptr old: Ptr Anything)
+      copy (Ptr new: Ptr Anything) (Ptr old) (word/min available bytes)
+      free world old
+      new
+
+free: I64 -> I64 -> [Engine] Unit
+free world block =
+  if word/eq block 0 then ()
+  else do
+    s <- state/of-world (Ptr world)
+    memory <- peek (state/pool s)
+    pool/give memory (reclaim (Ptr block: Ptr Anything))
+
+foreign export ccall "engine_allocate" allocate: I64 -> I64 -> [Engine] I64
+foreign export ccall "engine_reallocate" reallocate: I64 -> I64 -> I64 -> [Engine] I64
+foreign export ccall "engine_free" free: I64 -> I64 -> [Engine] Unit
+
+-- Nodes
+
+run-node: I64 -> I64 -> [Engine] Unit
+run-node n run =
+  if word/eq run 0 then nodes/pause (Ptr n) else nodes/wake (Ptr n)
+
+end-node: I64 -> [Engine] Unit
+end-node n = nodes/end (Ptr n)
+
+empty-group: I64 -> [Engine] Unit
+empty-group group = do
+  w <- peek (node/world (Ptr group))
+  s <- state/of-world w
+  nodes/empty w s (Ptr group)
+
+find-node: I64 -> I64 -> [Engine] I64
+find-node world id = do
+  s <- state/of-world (Ptr world)
+  n <- nodes/find s id
+  distance (null ()) n
+
+find-synth: I64 -> I64 -> [Engine] I64
+find-synth world id = do
+  s <- state/of-world (Ptr world)
+  n <- nodes/find s id
+  group <- if is-null n then True else tree/is-group n
+  if group then 0 else distance (null ()) n
+
+foreign export ccall "engine_run_node" run-node: I64 -> I64 -> [Engine] Unit
+foreign export ccall "engine_end_node" end-node: I64 -> [Engine] Unit
+foreign export ccall "engine_empty_group" empty-group: I64 -> [Engine] Unit
+foreign export ccall "engine_find_node" find-node: I64 -> I64 -> [Engine] I64
+foreign export ccall "engine_find_synth" find-synth: I64 -> I64 -> [Engine] I64
+
+-- Done actions
+
+done: I64 -> I64 -> [Engine] Unit
+done unit action = do
+  w <- peek (ugen/world (Ptr unit))
+  s <- state/of-world w
+  g <- peek (ugen/parent (Ptr unit))
+  let n = (cast g: Ptr Node)
+  previous <- peek (node/previous n)
+  next <- peek (node/next n)
+  parent <- peek (node/parent n)
+  steps <- nodes/step-limit s
+  if word/ge action 2 && word/le action 15 && word/ne action 14 then nodes/end n else ()
+  case action of
+    1 -> nodes/pause n
+    3 -> on previous nodes/end
+    4 -> on next nodes/end
+    5 -> on previous (\n -> empty-or-end w s n)
+    6 -> on next (\n -> empty-or-end w s n)
+    7 -> end-each previous node/previous steps
+    8 -> end-each next node/next steps
+    9 -> on previous nodes/pause
+    10 -> on next nodes/pause
+    11 -> on previous (\n -> deep-free-or-end w s n)
+    12 -> on next (\n -> deep-free-or-end w s n)
+    13 -> do
+      end-each previous node/previous steps
+      end-each next node/next steps
+    14 -> nodes/end (tree/as-node parent)
+    15 -> on next nodes/wake
+    _ -> ()
+
+foreign export ccall "engine_done" done: I64 -> I64 -> [Engine] Unit
+
+-- | Do something to a neighbour, if there is one.
+#[inline(always)]
+on: Ptr Node -> (Ptr Node -> [Engine] Unit) -> [Engine] Unit
+on n action = if is-null n then () else action n
+
+empty-or-end: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+empty-or-end w s n = do
+  group <- tree/as-group n
+  if is-null group then nodes/end n else nodes/empty w s group
+
+deep-free-or-end: Ptr World -> Ptr State -> Ptr Node -> [Engine] Unit
+deep-free-or-end w s n = do
+  group <- tree/as-group n
+  if is-null group then nodes/end n else nodes/deep-free w s group
+
+-- | End a node and all of those on one side of it.
+#[decreases(steps)]
+end-each: Ptr Node -> (Ptr Node -> Ptr (Ptr Node)) -> I64 -> [Engine] Unit
+end-each n neighbour steps =
+  if word/gt steps 0 then
+    if is-null n then ()
+    else do
+      nodes/end n
+      following <- peek (neighbour n)
+      end-each following neighbour (word/sub steps 1)
+  else ()

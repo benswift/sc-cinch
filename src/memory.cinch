@@ -1,0 +1,257 @@
+-- Typed addresses of memory shared with C.
+--
+-- The plugin API fixes the layout of everything a unit generator can read, so
+-- that memory lives outside the Cinch heap. A `Ptr a` is an address and the type
+-- of what is stored there, with no cost at run time.
+--
+-- Every access has the `Engine` effect, and so does every primitive that is safe
+-- on the audio thread. In a function whose only effect is `Engine`, opening a
+-- file, taking a lock or calling any other C function is a type error. It could
+-- still allocate, so tools/audit.py checks the linked program for that.
+
+import data/machine
+
+export Engine, engine-only
+export Ptr (..), Stored, peek, poke, stride
+export null, is-null, offset, at, load, store, cast, distance
+export copy, clear
+export publish, observe
+
+-- An effect needs an operation, though nothing calls this one. `direct` lets a
+-- function with this effect be exported to C, and hold a linear value across it.
+#[direct]
+effect Engine
+  engine-only: [Engine] Unit
+
+#[repr(unboxed)]
+data Ptr a
+  | Ptr I64
+
+null: forall a. Unit -> Ptr a
+null _ = Ptr 0
+
+#[inline(always)]
+is-null: forall a. Ptr a -> Bool
+is-null (Ptr p) = eq-i64 p 0
+
+-- | The address `bytes` further on.
+#[inline(always)]
+offset: forall a b. Ptr a -> I64 -> Ptr b
+offset (Ptr p) bytes = Ptr (wrapping-add-i64 p bytes)
+
+#[inline(always)]
+cast: forall a b. Ptr a -> Ptr b
+cast (Ptr p) = Ptr p
+
+-- | Bytes from the first address to the second.
+#[inline(always)]
+distance: forall a b. Ptr a -> Ptr b -> I64
+distance (Ptr p) (Ptr q) = wrapping-sub-i64 q p
+
+prim load-i64: I64 -> [Engine] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i64, ptr %p, align 8
+    ret i64 %v
+  }
+
+prim store-i64: I64 -> I64 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i64 %1, ptr %p, align 8
+    ret void
+  }
+
+prim load-i32: I64 -> [Engine] I32
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i32, ptr %p, align 4
+    ret i32 %v
+  }
+
+prim store-i32: I64 -> I32 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i32 %1, ptr %p, align 4
+    ret void
+  }
+
+prim load-u32: I64 -> [Engine] U32
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i32, ptr %p, align 4
+    ret i32 %v
+  }
+
+prim store-u32: I64 -> U32 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i32 %1, ptr %p, align 4
+    ret void
+  }
+
+prim load-i16: I64 -> [Engine] I16
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i16, ptr %p, align 2
+    ret i16 %v
+  }
+
+prim store-i16: I64 -> I16 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i16 %1, ptr %p, align 2
+    ret void
+  }
+
+prim load-u8: I64 -> [Engine] U8
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i8, ptr %p, align 1
+    ret i8 %v
+  }
+
+prim store-u8: I64 -> U8 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i8 %1, ptr %p, align 1
+    ret void
+  }
+
+prim load-f32: I64 -> [Engine] F32
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load float, ptr %p, align 4
+    ret float %v
+  }
+
+prim store-f32: I64 -> F32 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store float %1, ptr %p, align 4
+    ret void
+  }
+
+prim load-f64: I64 -> [Engine] F64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load double, ptr %p, align 8
+    ret double %v
+  }
+
+prim store-f64: I64 -> F64 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store double %1, ptr %p, align 8
+    ret void
+  }
+
+prim copy-bytes: I64 -> I64 -> I64 -> [Engine] Unit
+  unsafe llvm {
+    %to = inttoptr i64 %0 to ptr
+    %from = inttoptr i64 %1 to ptr
+    call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %2, i1 false)
+    ret void
+  }
+
+prim clear-bytes: I64 -> I64 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %1, i1 false)
+    ret void
+  }
+
+-- A queue between threads needs these. Whatever a thread wrote before it published
+-- a number, another thread sees once it has observed that number.
+
+prim load-acquire: I64 -> [Engine] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load atomic i64, ptr %p acquire, align 8
+    ret i64 %v
+  }
+
+prim store-release: I64 -> I64 -> [Engine] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store atomic i64 %1, ptr %p release, align 8
+    ret void
+  }
+
+#[inline(always)]
+observe: Ptr I64 -> [Engine] I64
+observe (Ptr p) = load-acquire p
+
+#[inline(always)]
+publish: Ptr I64 -> I64 -> [Engine] Unit
+publish (Ptr p) x = store-release p x
+
+-- | Types that can be read from and written to engine memory.
+signature Stored a
+  peek: Ptr a -> [Engine] a
+  poke: Ptr a -> a -> [Engine] Unit
+  stride: Ptr a -> I64
+
+instance Stored I64
+  peek (Ptr p) = load-i64 p
+  poke (Ptr p) x = store-i64 p x
+  stride _ = 8
+
+instance Stored I32
+  peek (Ptr p) = load-i32 p
+  poke (Ptr p) x = store-i32 p x
+  stride _ = 4
+
+instance Stored U32
+  peek (Ptr p) = load-u32 p
+  poke (Ptr p) x = store-u32 p x
+  stride _ = 4
+
+instance Stored I16
+  peek (Ptr p) = load-i16 p
+  poke (Ptr p) x = store-i16 p x
+  stride _ = 2
+
+instance Stored U8
+  peek (Ptr p) = load-u8 p
+  poke (Ptr p) x = store-u8 p x
+  stride _ = 1
+
+instance Stored F32
+  peek (Ptr p) = load-f32 p
+  poke (Ptr p) x = store-f32 p x
+  stride _ = 4
+
+instance Stored F64
+  peek (Ptr p) = load-f64 p
+  poke (Ptr p) x = store-f64 p x
+  stride _ = 8
+
+instance Stored (Ptr b)
+  peek (Ptr p) = do
+    q <- load-i64 p
+    Ptr q
+  poke (Ptr p) (Ptr q) = store-i64 p q
+  stride _ = 8
+
+-- | The address of element `i` of an array.
+#[inline(always)]
+at: forall a. (Stored a) => Ptr a -> I64 -> Ptr a
+at p i = offset p (wrapping-mul-i64 i (stride p))
+
+#[inline(always)]
+load: forall a. (Stored a) => Ptr a -> I64 -> [Engine] a
+load p i = peek (at p i)
+
+#[inline(always)]
+store: forall a. (Stored a) => Ptr a -> I64 -> a -> [Engine] Unit
+store p i x = poke (at p i) x
+
+-- | Copy `bytes` between regions that do not overlap.
+#[inline(always)]
+copy: forall a. Ptr a -> Ptr a -> I64 -> [Engine] Unit
+copy (Ptr to) (Ptr from) bytes = copy-bytes to from bytes
+
+#[inline(always)]
+clear: forall a. Ptr a -> I64 -> [Engine] Unit
+clear (Ptr p) bytes = clear-bytes p bytes

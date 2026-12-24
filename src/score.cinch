@@ -1,0 +1,38 @@
+-- Score files: OSC bundles in order of time, each after its size.
+
+import data/bytes as bytes
+import osc (Message, Packet, Single, Bundle)
+import osc as osc
+import reader (Input, Malformed)
+import reader as reader
+
+export Event (..), decode, events-of
+
+-- | Messages to carry out at one time, in units of 2^-32 seconds from the start.
+data Event = {
+  time: I64,
+  messages: List Message
+}
+
+decode: Bytes -> Result Malformed (List Event)
+decode file = do
+  packets <-? packets-from (bytes/len file) (reader/start file)
+  Ok (concat-map (events-of 0) packets)
+
+#[decreases(limit)]
+packets-from: Nat -> Input -> Result Malformed (List Packet)
+packets-from limit input =
+  if limit == 0 || reader/finished input then Ok []
+  else do
+    (size, start) <-? reader/count32 input
+    (raw, end) <-? reader/take size start
+    first <-? osc/packet raw
+    others <-? packets-from (limit - 1) end
+    Ok (first : others)
+
+-- | The events of a packet. A bundle inside another has a time of its own, and a
+-- message outside any bundle belongs to the time given.
+events-of: I64 -> Packet -> List Event
+events-of now packet = case packet of
+  Single m -> [Event { time = now, messages = [m] }]
+  Bundle time packets -> concat-map (events-of (wrapping-u64-to-i64 time)) packets

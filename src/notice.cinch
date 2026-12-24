@@ -1,0 +1,140 @@
+-- What the audio thread has to say to the control side.
+--
+-- Notices are fixed-size records in a queue with one writer and one reader. The
+-- writer never waits. If the queue is full the notice is counted as lost.
+
+import abi/types
+import memory
+import record (Batch, Record)
+import state (Notice)
+import state as state
+import word as word
+
+export Reason (..), Report (..), entry-size
+export failed, skipped, template-free, finished, take-all
+
+-- | Why a command could not be carried out.
+data Reason
+  | NoSuchNode
+  | NoSuchGroup
+  | NoSuchTemplate
+  | DuplicateId
+  | ReservedId
+  | TooManyNodes
+  | NoMemory
+  | OutOfRange
+  | BesideRoot
+  | InsideItself
+
+-- | A notice as the control side reads it.
+data Report
+  -- | A record failed, and so did what came after it in its batch. The number is
+  -- the ID of the node or the group that it was about.
+  | Failed Reason (Ptr Record) I64
+  -- | A record had no effect on one node, which does not exist.
+  | Skipped (Ptr Record) I64
+  -- | Nothing uses this template any more, and nothing can start to.
+  | TemplateFree (Ptr Template)
+  -- | The audio thread has no more use for this batch.
+  | Finished (Ptr Batch)
+
+entry-size: I64
+entry-size = 64
+
+kind: Ptr Notice -> Ptr I64
+kind n = offset n 0
+
+detail: Ptr Notice -> I64 -> Ptr I64
+detail n i = at (offset n 8) i
+
+-- | Add a notice to the queue.
+send: Ptr State -> I64 -> I64 -> I64 -> I64 -> [Engine] Unit
+send s what a b c = do
+  written <- peek (state/notices-written s)
+  read <- observe (state/notices-read s)
+  limit <- peek (state/notice-limit s)
+  if word/ge (word/sub written read) limit then do
+      lost <- peek (state/notices-lost s)
+      poke (state/notices-lost s) (word/add lost 1)
+    else do
+      queue <- peek (state/notices s)
+      let n = (offset queue (word/mul (word/and written (word/sub limit 1)) entry-size): Ptr Notice)
+      poke (kind n) what
+      poke (detail n 0) a
+      poke (detail n 1) b
+      poke (detail n 2) c
+      publish (state/notices-written s) (word/add written 1)
+
+address: forall a. Ptr a -> I64
+address p = distance (null ()) p
+
+failed: Ptr State -> Reason -> Ptr Record -> I64 -> [Engine] Unit
+failed s reason r id = send s 0 (reason-word reason) (address r) id
+
+skipped: Ptr State -> Ptr Record -> I64 -> [Engine] Unit
+skipped s r id = send s 1 0 (address r) id
+
+template-free: Ptr State -> Ptr Template -> [Engine] Unit
+template-free s t = send s 2 (address t) 0 0
+
+finished: Ptr State -> Ptr Batch -> [Engine] Unit
+finished s b = send s 3 (address b) 0 0
+
+reason-word: Reason -> I64
+reason-word r = case r of
+  NoSuchNode -> 0
+  NoSuchGroup -> 1
+  NoSuchTemplate -> 2
+  DuplicateId -> 3
+  ReservedId -> 4
+  TooManyNodes -> 5
+  NoMemory -> 6
+  OutOfRange -> 7
+  BesideRoot -> 8
+  InsideItself -> 9
+
+#[noinline]
+reason-of: I64 -> Reason
+reason-of word = case word of
+  0 -> NoSuchNode
+  1 -> NoSuchGroup
+  2 -> NoSuchTemplate
+  3 -> DuplicateId
+  4 -> ReservedId
+  5 -> TooManyNodes
+  6 -> NoMemory
+  7 -> OutOfRange
+  8 -> BesideRoot
+  _ -> InsideItself
+
+report: Ptr Notice -> [Engine] Report
+report n = do
+  what <- peek (kind n)
+  a <- peek (detail n 0)
+  b <- peek (detail n 1)
+  c <- peek (detail n 2)
+  case what of
+    0 -> Failed (reason-of a) (Ptr b) c
+    1 -> Skipped (Ptr b) c
+    2 -> TemplateFree (Ptr a)
+    _ -> Finished (Ptr a)
+
+-- | Everything in the queue, oldest first. For the control side: it allocates.
+take-all: Ptr State -> [Engine] List Report
+take-all s = do
+  written <- observe (state/notices-written s)
+  read <- peek (state/notices-read s)
+  reports <- gather s (word/sub written read) written Nil
+  publish (state/notices-read s) written
+  reports
+
+#[decreases(count)]
+gather: Ptr State -> I64 -> I64 -> List Report -> [Engine] List Report
+gather s count end later =
+  if word/gt count 0 then do
+    queue <- peek (state/notices s)
+    limit <- peek (state/notice-limit s)
+    let place = word/and (word/sub end 1) (word/sub limit 1)
+    r <- report (offset queue (word/mul place entry-size))
+    gather s (word/sub count 1) (word/sub end 1) (Cons r later)
+  else later
