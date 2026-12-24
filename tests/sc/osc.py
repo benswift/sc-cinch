@@ -1,4 +1,4 @@
-"""Encode OSC messages, bundles and the score files that `scsynth -N` reads."""
+"""OSC messages, bundles, and the score files that `scsynth -N` reads."""
 
 import struct
 from collections.abc import Sequence
@@ -46,6 +46,27 @@ def bundle(seconds: float, messages: Sequence[bytes]) -> bytes:
     fraction = round((seconds - whole) * 2**32)
     body = b"".join(struct.pack(">i", len(m)) + m for m in messages)
     return string("#bundle") + struct.pack(">Q", (whole << 32) + fraction) + body
+
+
+def decode(packet: bytes) -> Message:
+    """Read a message. There are no bundles or arrays in what a server sends."""
+
+    def text(start: int) -> tuple[str, int]:
+        end = packet.index(b"\0", start)
+        return packet[start:end].decode(errors="replace"), (end // 4 + 1) * 4
+
+    address, at = text(0)
+    tags, at = text(at)
+    args: list[Arg] = []
+    for tag in tags[1:]:
+        if tag == "s":
+            word, at = text(at)
+            args.append(word)
+        else:
+            code = {"i": ">i", "f": ">f", "d": ">d"}[tag]
+            args += struct.unpack_from(code, packet, at)
+            at += struct.calcsize(code)
+    return address, *args
 
 
 @dataclass

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Fetch and build everything the project needs under .work, without root: the
-# pinned Cinch compiler, Clang 21, and SuperCollider 3.13 as the reference.
+# pinned Cinch compiler, Clang 21, SuperCollider 3.13 as the reference, and a JACK
+# server for the tests of live audio.
 set -eu
 
 # Unpack Ubuntu packages into a directory, once for each list of names.
@@ -29,6 +30,10 @@ fi
 if [ "$SC_ROOT" = "$PWD/.work/sc/usr" ]; then
     unpack .work/sc supercollider-server supercollider-dev libscsynth1t64 \
         libboost-filesystem1.83.0 libboost-system1.83.0
+fi
+
+if [ ! -x /usr/bin/jackd ]; then
+    unpack .work/jack jackd2 jack-example-tools
 fi
 
 revision=$(cat tools/cinch-revision)

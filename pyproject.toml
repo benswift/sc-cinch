@@ -14,7 +14,7 @@ python-preference = "system"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-addopts = "-n auto --dist worksteal -q"
+addopts = "-n auto --dist loadgroup -q"
 
 [tool.ruff]
 line-length = 100
