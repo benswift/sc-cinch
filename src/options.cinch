@@ -100,7 +100,7 @@ set o flag value = case flag of
   "-H" -> Ok (Options { ..o, device = value })
   "-t" -> Err "it only talks over UDP, so use -u"
   -- JACK decides the block size and the sample rate of the hardware. There is no limit
-  -- on definitions, and sc-cinch doesn't announce itself to the network.
+  -- on definitions, and sccinch doesn't announce itself to the network.
   "-Z" -> Ok o
   "-S" -> Ok o
   "-d" -> Ok o

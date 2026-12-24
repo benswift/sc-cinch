@@ -109,7 +109,7 @@ def sort_out(replies: list[Message]) -> dict[str, list[Message]]:
 def lines(text: str) -> list[str]:
     """What a server printed. scsynth prints from more than one thread, so the order
     varies."""
-    # sc-cinch says which node was missing.
+    # sccinch says which node was missing.
     plain = re.sub(r"^Warning Node -?\d+ not found$", "Warning Node not found", text, flags=re.M)
     # The tests send these to find out when a server has finished.
     return sorted(line for line in plain.splitlines() if not line.startswith('[ "/sync"'))
@@ -464,7 +464,7 @@ def test_quitting(jack: str, tmp_path: Path) -> None:
         assert [engine.process.returncode for engine in engines] == [0, 0]
 
 
-# Where sc-cinch differs from scsynth on purpose, as listed in the README.
+# Where sccinch differs from scsynth on purpose, as listed in the README.
 
 
 @pytest.fixture

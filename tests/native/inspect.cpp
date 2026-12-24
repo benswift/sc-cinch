@@ -1,6 +1,6 @@
 // A plugin that prints everything its host shows to plugins.
 //
-// Rendering one score with scsynth and with sc-cinch and comparing what this
+// Rendering one score with scsynth and with sccinch and comparing what this
 // prints checks the engine's side of the plugin interface field by field.
 //
 //   Inspect.kr(buffer)     prints when it is constructed and when it first runs

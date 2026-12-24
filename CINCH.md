@@ -1,6 +1,6 @@
 # Cinch for real-time audio
 
-These notes come from writing sc-cinch's audio engine in
+These notes come from writing sccinch's audio engine in
 [Cinch](https://cinch.systems/). They cover the compiler revision in
 `tools/cinch-revision`, built from its Rust seed. Try a small program before
 relying on them with another revision.
@@ -12,23 +12,23 @@ this, and `tests/test_audio_path.py` checks the rest in the machine code.
 
 ## Speed
 
-This is the processor time that scsynth 3.13.0 and sc-cinch take to render the
+This is the processor time that scsynth 3.13.0 and sccinch take to render the
 same scores with the same plugins, on one core of an AMD Threadripper 7960X. The
 figures are nanoseconds per unit generator per block: the median of five runs, with
 the range in brackets.
 
-| Synths | Block size | scsynth | sc-cinch |
+| Synths | Block size | scsynth | sccinch |
 | --- | --- | --- | --- |
 | 40 of 103 units | 64 | 5.70 (5.49 to 5.75) | 4.71 (4.49 to 4.99) |
 | 1,000 of 4 units | 64 | 17.3 (16.9 to 17.7) | 19.9 (19.5 to 20.2) |
 | 200 of 4 units | 1 | 3.52 (3.39 to 3.61) | 2.99 (2.74 to 3.13) |
 
 With blocks of 64 the plugins do most of the work, and both engines call the same
-ones. Each of the 1,000 synths costs sc-cinch about 10 ns more per block. That may
+ones. Each of the 1,000 synths costs sccinch about 10 ns more per block. That may
 be down to how a synth is laid out in the cache, which hasn't been checked.
 
 `cinch build` doesn't optimise by default. Without `--opt-level 3` the figures for
-sc-cinch are 6.88, 30.2 and 13.4 ns. The option takes a build from 10 seconds to 20.
+sccinch are 6.88, 30.2 and 13.4 ns. The option takes a build from 10 seconds to 20.
 
 ## An effect for the audio thread
 

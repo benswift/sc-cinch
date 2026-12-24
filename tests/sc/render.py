@@ -1,4 +1,4 @@
-"""Render a score with scsynth or with sc-cinch, and read the result."""
+"""Render a score with scsynth or with sccinch, and read the result."""
 
 import os
 import struct
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SC_ROOT = Path(os.environ.get("SC_ROOT", ROOT / ".work/sc/usr"))
 SCSYNTH = SC_ROOT / "bin/scsynth"
 PLUGINS = SC_ROOT / "lib/SuperCollider/plugins"
-SC_CINCH = ROOT / ".work/sc-cinch"
+SCCINCH = ROOT / ".work/sccinch"
 INSPECT = f"{PLUGINS}:{ROOT}/.work/inspect"
 """The plugins, and the one in tests/native that looks at the engine."""
 SAMPLE_RATE = 48000

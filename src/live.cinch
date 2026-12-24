@@ -65,7 +65,7 @@ play chosen socket w = do
   started <- driver-start address
   if word/eq started 0 then Some "JACK would not start"
     else do
-      console/print-line "sc-cinch is ready"
+      console/print-line "sccinch is ready"
       last <- listen socket loaded
       driver-stop
       -- Nothing else uses the world now.

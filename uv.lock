@@ -252,7 +252,7 @@ wheels = [
 ]
 
 [[package]]
-name = "sc-cinch-tests"
+name = "sccinch-tests"
 version = "0.0.0"
 source = { virtual = "." }
 

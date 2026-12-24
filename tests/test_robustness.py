@@ -1,4 +1,4 @@
-"""What sc-cinch does that scsynth cannot be asked about."""
+"""What sccinch does that scsynth cannot be asked about."""
 
 import re
 import tempfile
@@ -9,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from sc.osc import Score
-from sc.render import SC_CINCH, Failure, render
+from sc.render import SCCINCH, Failure, render
 from sc.synthdef import AR, KR, SynthDef
 
 
@@ -34,7 +34,7 @@ def song(seconds: float) -> Score:
 
 
 def heap_blocks(seconds: float, folder: Path) -> int:
-    result = render(SC_CINCH, song(seconds), folder, 2, environment={"CINCH_ALLOC_STATS": "1"})
+    result = render(SCCINCH, song(seconds), folder, 2, environment={"CINCH_ALLOC_STATS": "1"})
     counted = re.search(r"cinch-alloc: blocks=(\d+)", result.log)
     assert counted, result.log
     return int(counted[1])
@@ -46,7 +46,7 @@ def test_blocks_need_no_heap(tmp_path: Path) -> None:
 
 
 def test_no_leaks(tmp_path: Path) -> None:
-    result = render(SC_CINCH, song(0.1), tmp_path, 2, environment={"CINCH_ALLOC_STATS": "1"})
+    result = render(SCCINCH, song(0.1), tmp_path, 2, environment={"CINCH_ALLOC_STATS": "1"})
     assert " live=0" in result.log
 
 
@@ -65,9 +65,9 @@ def survive(score: Score | bytes) -> None:
     """The engine either plays the score or gives a reason why it cannot."""
     with tempfile.TemporaryDirectory() as folder:
         try:
-            render(SC_CINCH, score, Path(folder), 2)
+            render(SCCINCH, score, Path(folder), 2)
         except Failure as failure:
-            assert "sc-cinch: " in str(failure)
+            assert "sccinch: " in str(failure)
 
 
 @given(changes=CHANGES, end=st.none() | st.integers(0, 2000))
@@ -90,13 +90,13 @@ def test_slow_wire_into_fast_unit(tmp_path: Path) -> None:
     d = SynthDef("slow", freq=440.0)
     d.out(0.0, *d.many("Pan2", AR, 2, d["freq"], 0.0, 0.1), d["freq"])
     start = ("/d_recv", d.encode()), ("/s_new", "slow", 1000, 0, 0)
-    render(SC_CINCH, Score(0.01).at(0.0, *start), tmp_path, 3)
+    render(SCCINCH, Score(0.01).at(0.0, *start), tmp_path, 3)
 
 
 def test_missing_controls(tmp_path: Path) -> None:
     d = SynthDef("missing", freq=440.0)
     d.out(0.0, d.control_unit("Control", KR, 1, 1)[0])
-    result = render(SC_CINCH, Score(0.01).at(0.0, ("/d_recv", d.encode())), tmp_path, 1)
+    result = render(SCCINCH, Score(0.01).at(0.0, ("/d_recv", d.encode())), tmp_path, 1)
     assert "reads controls that do not exist" in result.log
 
 
@@ -112,5 +112,5 @@ def test_missing_controls(tmp_path: Path) -> None:
     ],
 )
 def test_bad_options(tmp_path: Path, options: list[str]) -> None:
-    with pytest.raises(Failure, match="sc-cinch: "):
-        render(SC_CINCH, song(0.01), tmp_path, 2, *options)
+    with pytest.raises(Failure, match="sccinch: "):
+        render(SCCINCH, song(0.01), tmp_path, 2, *options)

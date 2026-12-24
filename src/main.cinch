@@ -1,4 +1,4 @@
--- sc-cinch: an audio engine for SuperCollider's plugins and synth definitions.
+-- sccinch: an audio engine for SuperCollider's plugins and synth definitions.
 
 import build as build
 -- Nothing in Cinch calls these.
@@ -34,7 +34,7 @@ main = do
   case problem of
     None -> 0
     Some reason -> do
-      console/print-line (string/concat "sc-cinch: " reason)
+      console/print-line (string/concat "sccinch: " reason)
       1
 
 -- | Returns what went wrong, if anything did.
@@ -48,7 +48,7 @@ run chosen = case chosen.render of
       live/serve chosen port
 
 usage: String
-usage = "usage: sc-cinch -u <port> [options]\n       sc-cinch -N <score> _ <output> <sample rate> WAV float [options]"
+usage = "usage: sccinch -u <port> [options]\n       sccinch -N <score> _ <output> <sample rate> WAV float [options]"
 
 render: Options -> Render -> [IO, ..Engine] Option String
 render chosen job = do
@@ -75,7 +75,7 @@ load-plugins chosen = do
   let folders = string/to-bytes (maybe "/usr/lib/SuperCollider/plugins" (\given -> given) chosen.plugins)
   count <- plugins-open (bytes/bytes-data folders) (bytes/len-i64 folders)
   console/keep folders
-  if count > 0 then () else console/print-line "sc-cinch: found no plugins"
+  if count > 0 then () else console/print-line "sccinch: found no plugins"
 
 render-events: Options -> Render -> List score/Event -> [IO, ..Engine] Result String Bytes
 render-events chosen job events = do

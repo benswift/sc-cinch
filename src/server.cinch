@@ -188,7 +188,7 @@ send server time plans = do
       case left of
         None -> foldl expect server (map (\(errand, _) -> errand) plans)
         Some refused -> do
-          console/print-line "sc-cinch: the audio thread has stopped taking commands"
+          console/print-line "sccinch: the audio thread has stopped taking commands"
           let first = parcel/open refused
           count <- peek (record/remaining first)
           discard first count
@@ -247,7 +247,7 @@ attend server = do
   lost <- event/take-lost queue
   told <- tell-all server events
   if lost > 0 then
-      console/print-line (string/concat-all ["sc-cinch: ", string/from-i64 lost, " notifications were dropped"])
+      console/print-line (string/concat-all ["sccinch: ", string/from-i64 lost, " notifications were dropped"])
     else ()
   next <- case back of
     None -> told

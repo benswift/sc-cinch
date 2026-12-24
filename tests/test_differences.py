@@ -1,4 +1,4 @@
-"""Where sc-cinch differs from scsynth on purpose, as listed in the README.
+"""Where sccinch differs from scsynth on purpose, as listed in the README.
 
 `marks` plays synths that each scale the bus and add their own number, so the output
 shows which nodes ran and in what order.
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from sc.osc import Message, Score
-from sc.render import SC_CINCH, render
+from sc.render import SCCINCH, render
 from sc.synthdef import SynthDef, synthdef_file
 
 BLOCK = 64 / 48000
@@ -39,7 +39,7 @@ def play(folder: Path, *steps: tuple[Message, ...], channels: int = 1) -> tuple[
     score = Score((len(steps) - 0.5) * BLOCK).at(0.0, ("/d_recv", DEFINITIONS))
     for i, step in enumerate(steps):
         score.at((i + 0.5) * BLOCK if i else 0.0, *step)
-    result = render(SC_CINCH, score, folder, channels)
+    result = render(SCCINCH, score, folder, channels)
     return [float(x) for x in result.samples[::64].ravel()], result.log
 
 

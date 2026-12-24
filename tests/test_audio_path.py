@@ -10,9 +10,9 @@ import re
 import pytest
 
 from sc.audit import deepest, disassemble, reachable
-from sc.render import SC_CINCH
+from sc.render import SCCINCH
 
-FUNCTIONS = disassemble(SC_CINCH)
+FUNCTIONS = disassemble(SCCINCH)
 
 MODULES = [
     "audio", "block", "callbacks", "event", "execute", "index", "lifecycle", "lookup",

@@ -201,29 +201,29 @@ extern "C" {
 int64_t driver_open(const char* device, int64_t length, int64_t input_count, int64_t output_count)
 {
     if (!load_library()) {
-        std::printf("sc-cinch: cannot load JACK: %s\n", dlerror());
+        std::printf("sccinch: cannot load JACK: %s\n", dlerror());
         return 0;
     }
     const std::string given(device, static_cast<size_t>(length));
     const size_t colon = given.find(':');
     const std::string name = colon == std::string::npos ? given : given.substr(colon + 1);
-    const char* own_name = name.empty() ? "sc-cinch" : name.c_str();
+    const char* own_name = name.empty() ? "sccinch" : name.c_str();
     client = colon == std::string::npos
         ? jack.client_open(own_name, kNoStartServer, nullptr)
         : jack.client_open(own_name, kNoStartServer | kServerName, nullptr, given.substr(0, colon).c_str());
     if (!client) {
-        std::printf("sc-cinch: cannot reach a JACK server\n");
+        std::printf("sccinch: cannot reach a JACK server\n");
         return 0;
     }
     if (!make_ports(input_ports, "in_", kIsInput, input_count)
         || !make_ports(output_ports, "out_", kIsOutput, output_count)) {
-        std::printf("sc-cinch: JACK has no room for the ports\n");
+        std::printf("sccinch: JACK has no room for the ports\n");
         jack.client_close(client);
         return 0;
     }
     inputs.resize(input_ports.size());
     outputs.resize(output_ports.size());
-    std::printf("sc-cinch: %s at %u Hz with periods of %u frames\n", jack.get_client_name(client),
+    std::printf("sccinch: %s at %u Hz with periods of %u frames\n", jack.get_client_name(client),
         jack.get_sample_rate(client), jack.get_buffer_size(client));
     return jack.get_sample_rate(client);
 }

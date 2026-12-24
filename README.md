@@ -1,6 +1,6 @@
-# sc-cinch
+# sccinch
 
-sc-cinch is an audio engine for [SuperCollider](https://supercollider.github.io/)
+sccinch is an audio engine for [SuperCollider](https://supercollider.github.io/)
 written in [Cinch](https://cinch.systems/). It does the job of `scsynth`: it takes
 OSC commands, runs a tree of synths and writes sound. The unit generators are
 SuperCollider's own, loaded from its plugin libraries.
@@ -14,7 +14,7 @@ the way the `scsynth` program behaves.
 
 ## Current status
 
-sc-cinch plays live through [JACK](https://jackaudio.org/) and takes commands over
+sccinch plays live through [JACK](https://jackaudio.org/) and takes commands over
 UDP. It also renders scores to WAV files, as `scsynth -N` does.
 
 - Synths, groups, control and audio buses, buffers and buffer generators work,
@@ -49,13 +49,13 @@ The command line is the same as `scsynth`'s. This starts a server on UDP port 57
 which needs a JACK server to be running:
 
 ```sh
-.work/sc-cinch -u 57110 -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
+.work/sccinch -u 57110 -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
 ```
 
 And this renders a score:
 
 ```sh
-.work/sc-cinch -N score.osc _ out.wav 48000 WAV float -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
+.work/sccinch -N score.osc _ out.wav 48000 WAV float -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
 ```
 
 The outputs are connected to the sound card unless `SC_JACK_DEFAULT_OUTPUTS` says
@@ -66,7 +66,7 @@ otherwise, and the inputs unless `SC_JACK_DEFAULT_INPUTS` does.
 These are deliberate. Each is somewhere that `scsynth` 3.13.0 crashes or loses
 track of something.
 
-| Command or event | scsynth | sc-cinch |
+| Command or event | scsynth | sccinch |
 | --- | --- | --- |
 | placing a node beside the root group, or replacing the root | the node is never reached again | error |
 | `/n_before` or `/n_after` with a node as its own target | the node is never reached again | nothing happens |

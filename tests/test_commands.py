@@ -3,7 +3,7 @@
 Every synth changes the bus in a way that depends on what ran before it, so the
 output shows which nodes ran and in what order.
 
-The strategies stay away from what scsynth gets wrong, since sc-cinch does something
+The strategies stay away from what scsynth gets wrong, since sccinch does something
 else there on purpose:
 
 - placing a node beside the root group, or beside itself, takes it out of the tree

@@ -40,7 +40,7 @@ jobs:
         with:
           path: |
             .work/cinch/seed/target/release/cinch
-            .work/cinch/seed/target/release/sc-cinch-stamp
+            .work/cinch/seed/target/release/sccinch-stamp
             .work/cinch/seed/runtime/target/release/libcinchruntime.a
             ~/.cache/cinch-bootstrap/base-artifact
           key: cinch-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/cinch-revision', 'tools/setup.sh', 'mise.lock') }}

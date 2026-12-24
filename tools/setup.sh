@@ -46,7 +46,7 @@ if [ "$(git -C .work/cinch rev-parse -q --verify HEAD || true)" != "$revision" ]
 fi
 
 seed=.work/cinch/seed
-stamp=$seed/target/release/sc-cinch-stamp
+stamp=$seed/target/release/sccinch-stamp
 runtime=$seed/runtime/target/release/libcinchruntime.a
 wanted="$revision $(rustc --version)"
 if [ "$(cat "$stamp" 2>/dev/null || true)" = "$wanted" ]; then

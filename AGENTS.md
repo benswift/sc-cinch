@@ -1,4 +1,4 @@
-# sc-cinch
+# sccinch
 
 Read [README.md](README.md) for what this is, and [CINCH.md](CINCH.md) before
 writing Cinch.
@@ -16,7 +16,7 @@ writing Cinch.
   `[IO]`: the type checker lets audio code call anything that has a `Foreign`
   effect. `tests/test_audio_path.py` checks the machine code.
 - Follow upstream's `.work/cinch/design/coding-style.md`.
-- When sc-cinch differs from scsynth on purpose, add it to the README's list and
+- When sccinch differs from scsynth on purpose, add it to the README's list and
   to a test.
 - Put findings about Cinch in CINCH.md. Ben decides what goes upstream.
 - Commit small increments locally with scoped subjects. Leave pushing to Ben.

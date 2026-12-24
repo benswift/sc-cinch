@@ -132,7 +132,7 @@ requests-of name arguments = case name of
 
 -- | The version of scsynth that this stands in for.
 version: List Argument
-version = [Text "sc-cinch", Integer 3, Integer 13, Text ".0", Text "", Text ""]
+version = [Text "sccinch", Integer 3, Integer 13, Text ".0", Text "", Text ""]
 
 ordered: List Order -> List Request
 ordered orders = [Request { orders, next = Nothing }]

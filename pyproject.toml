@@ -1,7 +1,7 @@
 [project]
-name = "sc-cinch-tests"
+name = "sccinch-tests"
 version = "0.0.0"
-description = "Compares sc-cinch with scsynth"
+description = "Compares sccinch with scsynth"
 requires-python = ">=3.14"
 
 [dependency-groups]

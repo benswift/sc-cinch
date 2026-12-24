@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the engine as .work/sc-cinch, its own tests as .work/test-cinch, and the
+# Build the engine as .work/sccinch, its own tests as .work/test-cinch, and the
 # plugin that the comparison tests use to look at an engine from the inside. Set
 # OPT_LEVEL=0 for a quicker build.
 set -eu
@@ -36,5 +36,5 @@ cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/t
     --native-object "$libstdcxx" -o "$out/test-cinch" &
 tests=$!
 cinch build src/main.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/plugins.o" \
-    --native-object "$out/jack.o" --native-object "$libstdcxx" -o "$out/sc-cinch"
+    --native-object "$out/jack.o" --native-object "$libstdcxx" -o "$out/sccinch"
 wait "$tests"

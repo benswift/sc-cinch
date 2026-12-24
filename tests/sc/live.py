@@ -1,4 +1,4 @@
-"""Run scsynth and sc-cinch as servers, with a sound card that does not exist."""
+"""Run scsynth and sccinch as servers, with a sound card that does not exist."""
 
 import copy
 import os
@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sc.osc import Message, decode, message, string
-from sc.render import LIBRARIES, PLUGINS, ROOT, SC_CINCH, SCSYNTH
+from sc.render import LIBRARIES, PLUGINS, ROOT, SCCINCH, SCSYNTH
 
 JACK_ROOT = ROOT / ".work/jack/usr" if (ROOT / ".work/jack").exists() else Path("/usr")
 RATE = 48000
@@ -38,7 +38,7 @@ def jack_environment(name: str) -> dict[str, str]:
 @contextmanager
 def jack_server(period: int = PERIOD) -> Generator[str]:
     """A JACK server that keeps time without any hardware. Gives its name."""
-    name = f"sc-cinch-test-{os.getpid()}-{period}"
+    name = f"sccinch-test-{os.getpid()}-{period}"
     environment = jack_environment(name)
     # A client gets five seconds to answer, in case the machine is busy.
     command = [JACK_ROOT / "bin/jackd", "-n", name, "-r", "-t", "5000", "-d", "dummy"]
@@ -180,9 +180,9 @@ def running(program: Path, jack: str, folder: Path, *options: str) -> Generator[
 
 @contextmanager
 def both(jack: str, folder: Path, *options: str) -> Generator[tuple[Engine, Engine]]:
-    """scsynth and sc-cinch, connected to the same sound card."""
+    """scsynth and sccinch, connected to the same sound card."""
     with (
         running(SCSYNTH, jack, folder, *options) as theirs,
-        running(SC_CINCH, jack, folder, *options) as ours,
+        running(SCCINCH, jack, folder, *options) as ours,
     ):
         yield theirs, ours
