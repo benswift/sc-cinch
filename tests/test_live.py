@@ -168,6 +168,22 @@ def test_jobs_in_jobs(pair: Pair, script: list[Message]) -> None:
     together(pair, *script)
 
 
+def test_sync_waits_for_a_job_in_a_job(pair: Pair) -> None:
+    """After one /sync, a client can use what a completion message put in a buffer."""
+    reset(pair)
+    frames = 4_000_000
+    fill = message_bytes("/b_gen", 0, "sine1", 0, 1.0)
+    for engine in pair:
+        engine.send(("/b_alloc", 0, frames, 1, fill))
+        engine.sync()
+        engine.until_synced()
+        heard = engine.ask(("/b_get", 0, frames // 4))
+        assert [reply for reply in heard if reply[0] == "/b_set"] == [
+            ("/b_set", 0, frames // 4, 1.0)
+        ]
+    same(pair, [("/b_free", 0)])
+
+
 def build_tree(pair: Pair) -> None:
     """Groups inside groups, and synths with arrays, buses and hidden IDs."""
     same(
