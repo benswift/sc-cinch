@@ -7,20 +7,17 @@
 import abi/types
 import memory
 
-export size, users, retired
+export size, users
 export image, image-size, pointers, pointer-count
 export names, name-count, control-count, unit-count
 
 size: I64
 size = 128
 
--- | How many synths use this template. Only the audio thread touches it.
+-- | How many synths use this template. The audio thread keeps count. Once no new
+-- synths can use it, and this is zero, the control side can free it.
 users: Ptr Template -> Ptr I64
 users t = offset t 0
-
--- | Set when the definition has been freed or replaced.
-retired: Ptr Template -> Ptr I64
-retired t = offset t 8
 
 image: Ptr Template -> Ptr (Ptr Anything)
 image t = offset t 16

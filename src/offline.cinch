@@ -1,16 +1,21 @@
 -- Rendering a score to a sound file, as fast as it will go.
+--
+-- This is the live server without the threads. The audio side and the control side
+-- take turns until each message has been dealt with, so nothing is left to chance.
 
 import abi/types
 import abi/world as world
+import audio as audio
 import block as block
 import data/bytes as bytes
 import memory
-import options (Render)
 import osc (Message)
+import returns as returns
 import score (Event)
 import score as score
 import server (Server)
 import server as server
+import state as state
 import wav as wav
 import word as word
 
@@ -40,7 +45,8 @@ render engine rate events block-size channels = do
     Some limit -> do
       let file = with-room header (u32-to-nat limit)
       let samples = (Ptr (word/add (bytes/bytes-data file) (bytes/len-i64 header)): Ptr F32)
-      run-blocks engine (Clock { step, rate, block-size }) events samples block-bytes channels 0 blocks
+      let clock = Clock { step, pace = div-f64 (i64-to-f64 rate) audio/second }
+      run-blocks engine clock events samples block-bytes channels 0 blocks
       keep file
       Ok file
 
@@ -57,10 +63,10 @@ with-room header space =
 keep: Bytes -> [IO] Unit
 keep b = if bytes/len b == 0 then () else ()
 
+-- | The length of a block, and how many samples there are in each unit of time.
 data Clock = {
   step: I64,
-  rate: I64,
-  block-size: I64
+  pace: F64
 }
 
 #[decreases(blocks - n)]
@@ -80,8 +86,17 @@ run-blocks engine clock events out block-bytes channels n blocks =
 run-block: Ptr World -> Ptr F32 -> I64 -> Engine Unit
 run-block w out channels = do
   block/run w
-  block/interleave w out channels
+  write-outputs w out channels channels
   block/finish w
+
+#[decreases(count)]
+write-outputs: Ptr World -> Ptr F32 -> I64 -> I64 -> Engine Unit
+write-outputs w out channels count =
+  if word/gt count 0 then do
+    let channel = word/sub count 1
+    block/write-output w channel (at out channel) channels
+    write-outputs w out channels channel
+  else ()
 
 -- | Whether the next event falls in the block starting at a time.
 is-due: Clock -> I64 -> List Event -> Bool
@@ -97,25 +112,31 @@ perform-due engine clock start events = case events of
   Cons event others ->
     if not (is-due clock start events) then (engine, events)
     else do
-      set-offset (server/world-of engine) clock (word/sub event.time start)
-      next <- perform-all engine event.messages
+      next <- perform-each (server/at-time engine event.time) clock start event.time event.messages
       perform-due next clock start others
 
--- | Tell plugins where in the block an event falls, to the nearest sample. The
--- fraction that is left over is for those that can place it more finely. The
--- rounding to single precision is the same as in scsynth.
-set-offset: Ptr World -> Clock -> I64 -> Engine Unit
-set-offset w clock elapsed = do
-  let samples-per-unit = div-f64 (i64-to-f64 clock.rate) 4294967296.0
-  let exact = mul-f64 (f32-to-f64 (i64-to-f32 elapsed)) samples-per-unit
-  let samples = f64-to-f32 (add-f64 exact 0.5)
-  let nearest = saturating-f32-to-i64 samples
-  poke (world/sample-offset w) (word/to-i32 (word/max 0 (word/min nearest (word/sub clock.block-size 1))))
-  poke (world/subsample-offset w) (sub-f32 samples (i64-to-f32 nearest))
-
-perform-all: Server -> List Message -> [IO, ..Engine] Server
-perform-all engine messages = case messages of
+-- | A score's commands all happen in order, even those that the live server does in
+-- its own time.
+perform-each: Server -> Clock -> I64 -> I64 -> List Message -> [IO, ..Engine] Server
+perform-each engine clock start time messages = case messages of
   Nil -> engine
   Cons m others -> do
-    next <- server/perform engine m
-    perform-all next others
+    sent <- server/submit engine "" time [m]
+    next <- settle sent clock start most-turns
+    perform-each next clock start time others
+
+-- | More turns than a command takes, whatever completion messages it has.
+most-turns: I64
+most-turns = 1000000
+
+#[decreases(turns)]
+settle: Server -> Clock -> I64 -> I64 -> [IO, ..Engine] Server
+settle engine clock start turns =
+  if word/gt turns 0 && not (server/is-idle engine) then do
+    let w = server/world-of engine
+    s <- state/of-world w
+    audio/attend w s start (word/add start clock.step) clock.pace
+    returns/hand-over s
+    next <- server/attend engine
+    settle next clock start (word/sub turns 1)
+  else engine

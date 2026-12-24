@@ -11,6 +11,8 @@ import memory
 import plugin as plugin
 import pool (adopt, reclaim)
 import pool as pool
+import record (Assign, Value, ControlBus, AudioBus)
+import record as record
 import state as state
 import template as template
 import tree as tree
@@ -18,6 +20,7 @@ import word as word
 
 export make, run, unmake
 export find-control, set-control, map-to-control-bus, map-to-audio-bus
+export control-value, describe-control
 
 -- | Correct the pointers in a copy of an image that is `moved` bytes from the
 -- original.
@@ -54,7 +57,7 @@ make w s t = do
       fraction <- peek (world/subsample-offset w)
       poke (graph/subsample-offset g) fraction
       users <- peek (template/users t)
-      poke (template/users t) (word/add users 1)
+      publish (template/users t) (word/add users 1)
       units <- peek (graph/unit-count g)
       all-units <- peek (world/unit-count w)
       poke (world/unit-count w) (wrapping-add-u32 all-units units)
@@ -104,9 +107,8 @@ run g = do
   calculate-units active (word/of-u32 active-count)
 
 -- | Destroy a synth's unit generators and return its memory. A synth that never
--- ran has nothing constructed. Returns the template if it can now be freed, or
--- null.
-unmake: Ptr World -> Ptr State -> Ptr Graph -> Engine (Ptr Template)
+-- ran has nothing constructed.
+unmake: Ptr World -> Ptr State -> Ptr Graph -> Engine Unit
 unmake w s g = do
   units <- peek (graph/units g)
   count <- peek (graph/unit-count g)
@@ -117,12 +119,11 @@ unmake w s g = do
   graphs <- peek (world/graph-count w)
   poke (world/graph-count w) (wrapping-sub-u32 graphs 1)
   t <- peek (node/template (cast g))
-  users <- peek (template/users t)
-  poke (template/users t) (word/sub users 1)
-  retired <- peek (template/retired t)
   memory <- peek (state/pool s)
   pool/give memory (reclaim (cast g))
-  if word/eq users 1 && word/ne retired 0 then t else null ()
+  -- The control side can free the template as soon as it sees this.
+  users <- peek (template/users t)
+  publish (template/users t) (word/sub users 1)
 
 -- Controls
 
@@ -143,6 +144,35 @@ has-control: Ptr Graph -> I64 -> Engine Bool
 has-control g i = do
   count <- peek (graph/control-count g)
   word/ge i 0 && word/lt i (word/of-u32 count)
+
+-- | A control's own value, whether or not it follows a bus. It is zero if there is
+-- no such control.
+control-value: Ptr Graph -> I64 -> Engine F32
+control-value g i = do
+  ok <- has-control g i
+  controls <- peek (graph/controls g)
+  if ok then load controls i else 0.0
+
+-- | Write down where a control gets its value, and what it is.
+describe-control: Ptr World -> Ptr Graph -> I64 -> Ptr Assign -> Engine Unit
+describe-control w g i a = do
+  rates <- peek (graph/control-rates g)
+  rate <- load rates i
+  sources <- peek (graph/mapped-controls g)
+  source <- load sources i
+  buses <- peek (world/control-bus w)
+  offsets <- peek (graph/audio-bus-offsets g)
+  audio-bus <- load offsets i
+  value <- control-value g i
+  poke (record/index a) i
+  poke (record/number a) value
+  poke (record/source a) (case word/of-i32 rate of
+    0 -> Value
+    1 -> ControlBus
+    _ -> AudioBus)
+  poke (record/bus a) (case word/of-i32 rate of
+    1 -> word/to-i32 (word/shr (distance buses source) 2)
+    _ -> audio-bus)
 
 -- | Give a control a value of its own. Indices with no control are ignored.
 set-control: Ptr Graph -> I64 -> F32 -> Engine Unit

@@ -7,7 +7,9 @@
 import abi/node as node
 import abi/types
 import abi/ugen as ugen
+import abi/world as world
 import data/option
+import event as event
 import memory
 import nodes as nodes
 import pool (adopt, reclaim)
@@ -146,3 +148,37 @@ end-each n neighbour steps =
       following <- peek (neighbour n)
       end-each following neighbour (word/sub steps 1)
   else ()
+
+-- Messages for clients, and printing. A score has nobody to tell.
+
+trigger: I64 -> I64 -> F32 -> Engine Unit
+trigger n id value = do
+  w <- peek (node/world (Ptr n))
+  live <- peek (world/real-time w)
+  if word/eq (word/of-u8 live) 0 then ()
+    else do
+      s <- state/of-world w
+      queue <- peek (state/events s)
+      self <- peek (node/id (Ptr n))
+      event/triggered queue self (word/to-i32 id) value
+
+send-reply: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
+send-reply n id text size values count = do
+  w <- peek (node/world (Ptr n))
+  live <- peek (world/real-time w)
+  if word/eq (word/of-u8 live) 0 then ()
+    else do
+      s <- state/of-world w
+      queue <- peek (state/events s)
+      self <- peek (node/id (Ptr n))
+      event/replied queue self (word/to-i32 id) (Ptr text) size (Ptr values) count
+
+print: I64 -> I64 -> I64 -> Engine Unit
+print w text size = do
+  s <- state/of-world (Ptr w)
+  queue <- peek (state/events s)
+  event/printed queue (Ptr text) size
+
+foreign export ccall "engine_trigger" trigger: I64 -> I64 -> F32 -> Engine Unit
+foreign export ccall "engine_reply" send-reply: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
+foreign export ccall "engine_print" print: I64 -> I64 -> I64 -> Engine Unit

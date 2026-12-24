@@ -15,10 +15,11 @@ from sc.render import SC_CINCH
 FUNCTIONS = disassemble(SC_CINCH)
 
 MODULES = [
-    "block", "callbacks", "execute", "index", "lifecycle", "lookup", "memory", "nodes", "notice",
-    "plugin", "pool", "record", "state", "synth", "template", "tree", "word",
+    "audio", "block", "callbacks", "event", "execute", "index", "lifecycle", "lookup",
+    "memory", "nodes", "parcel", "plugin", "pool", "record", "returns", "ring", "schedule", "state",
+    "synth", "template", "tree", "word",
 ]  # fmt: skip
-OURS = re.compile(rf"({'|'.join(MODULES)}|data/bool)\..*|engine_\w+")
+OURS = re.compile(rf"({'|'.join(MODULES)}|data/bool|data/machine)\..*|engine_\w+")
 
 ELSEWHERE = re.compile(r"unit_(construct|calculate|destroy)|mem(cpy|set|move)(@plt)?")
 """Calls into plugins, and into the C library for copying and clearing."""
@@ -28,7 +29,7 @@ ROOTS = sorted(name for name in FUNCTIONS if re.fullmatch(r"engine_\w+", name))
 
 def test_there_are_roots() -> None:
     """The linker drops functions that nothing uses, and those would not be checked."""
-    assert {"engine_run", "engine_execute", "engine_done"} <= set(ROOTS)
+    assert {"engine_period", "engine_done", "engine_print"} <= set(ROOTS)
 
 
 @pytest.mark.parametrize("root", ROOTS)

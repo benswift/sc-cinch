@@ -1,8 +1,7 @@
 -- sc-cinch: an audio engine for SuperCollider's plugins and synth definitions.
 
-import abi/world as world
-import block as block
 import build as build
+-- Nothing in Cinch calls these.
 import callbacks as callbacks
 import console as console
 import data/bytes as bytes
@@ -10,6 +9,7 @@ import data/path as path
 import data/string as string
 import effect/fs as fs
 import effect/process as process
+import live as live
 import memory
 import offline as offline
 import options (Options, Render)
@@ -25,41 +25,50 @@ foreign import ccall "flush_tiny_numbers" flush-tiny-numbers: [IO] Unit
 main: [IO, ..Engine] Int
 main = do
   arguments <- process/args
-  case arguments of
-    Err _ -> complain "cannot read the command line"
+  problem <- case arguments of
+    Err _ -> Some "cannot read the command line"
     Ok given -> case options/parse given of
-      Err reason -> complain reason
-      Ok chosen -> case chosen.render of
-        None -> complain "usage: sc-cinch -N <score> _ <output> <sample rate> WAV float [options]"
-        Some job -> render chosen job
-
-complain: String -> [IO] Int
-complain reason = do
-  console/print-line (string/concat "sc-cinch: " reason)
+      Err reason -> Some reason
+      Ok chosen -> run chosen
   plugins-close
-  1
+  case problem of
+    None -> 0
+    Some reason -> do
+      console/print-line (string/concat "sc-cinch: " reason)
+      1
 
-render: Options -> Render -> [IO, ..Engine] Int
+-- | Returns what went wrong, if anything did.
+run: Options -> [IO, ..Engine] Option String
+run chosen = case chosen.render of
+  Some job -> render chosen job
+  None -> case chosen.port of
+    None -> Some usage
+    Some port -> do
+      load-plugins chosen
+      live/serve chosen port
+
+usage: String
+usage = "usage: sc-cinch -u <port> [options]\n       sc-cinch -N <score> _ <output> <sample rate> WAV float [options]"
+
+render: Options -> Render -> [IO, ..Engine] Option String
 render chosen job = do
   file <- fs/read (path/from-string job.commands)
   case file of
-    Err _ -> complain (string/concat "cannot read " job.commands)
+    Err _ -> Some (string/concat "cannot read " job.commands)
     Ok raw -> case score/decode raw of
-      Err cause -> complain (string/concat-all [job.commands, ": ", reader/describe cause])
+      Err cause -> Some (string/concat-all [job.commands, ": ", reader/describe cause])
       Ok events ->
         if job.header == "WAV" && job.format == "float" then do
           load-plugins chosen
           result <- render-events chosen job events
           case result of
-            Err reason -> complain reason
+            Err reason -> Some reason
             Ok sound -> do
               written <- fs/write (path/from-string job.output) sound
               case written of
-                Err _ -> complain (string/concat "cannot write " job.output)
-                Ok _ -> do
-                  plugins-close
-                  0
-        else complain "it can only write WAV files of float samples so far"
+                Err _ -> Some (string/concat "cannot write " job.output)
+                Ok _ -> None
+        else Some "it can only write WAV files of float samples so far"
 
 load-plugins: Options -> [IO] Unit
 load-plugins chosen = do
@@ -73,6 +82,6 @@ render-events chosen job events = do
   w <- build/build chosen False (i64-to-f64 job.rate)
   if is-null w then Err "there is not enough memory"
     else do
-      engine <- server/start w
+      engine <- server/start w chosen
       flush-tiny-numbers
       offline/render engine job.rate events chosen.block-size chosen.outputs

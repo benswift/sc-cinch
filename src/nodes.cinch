@@ -9,10 +9,11 @@ import abi/types
 import abi/world as world
 import data/machine
 import data/option
+import event (Change, Started, Ended, Paused, Woken, Moved, Described)
+import event as event
 import index as index
 import lifecycle (Phase, Awake, Asleep, Ending, pausing, waking, ending)
 import memory
-import notice as notice
 import pool (adopt, reclaim)
 import pool as pool
 import state as state
@@ -21,7 +22,7 @@ import tree as tree
 import word as word
 
 export find, make-group, register, end, release, empty, deep-free, pause, wake
-export next-within, step-limit, contains, run-tree
+export next-within, step-limit, contains, run-tree, tell
 
 -- | More steps than any walk through the tree can need. A walk comes to each node
 -- once and leaves each group once.
@@ -37,6 +38,40 @@ find s id =
     last <- peek (state/last-node s)
     index/find s last
   else index/find s id
+
+-- Telling clients about nodes
+
+id-of: Ptr Node -> Engine I32
+id-of n = if is-null n then i32-of (-1) else peek (node/id n)
+
+i32-of: I64 -> I32
+i32-of n = word/to-i32 n
+
+-- | Tell clients what has happened to a node, and what is around it. They don't
+-- hear about nodes with IDs that the engine made up.
+tell: Ptr World -> Ptr State -> Change -> Ptr Node -> Engine Unit
+tell w s change n = do
+  parent <- peek (node/parent n)
+  previous <- peek (node/previous n)
+  next <- peek (node/next n)
+  report w s change n (tree/as-node parent) previous next
+
+report: Ptr World -> Ptr State -> Change -> Ptr Node -> Ptr Node -> Ptr Node -> Ptr Node -> Engine Unit
+report w s change n parent previous next = do
+  id <- peek (node/id n)
+  live <- peek (world/real-time w)
+  if word/lt (word/of-i32 id) 0 || word/eq (word/of-u8 live) 0 then ()
+    else do
+      group <- tree/as-group n
+      head <- if is-null group then null () else peek (tree/head group)
+      tail <- if is-null group then null () else peek (tree/tail group)
+      queue <- peek (state/events s)
+      above <- id-of parent
+      before <- id-of previous
+      after <- id-of next
+      first <- id-of head
+      last <- id-of tail
+      event/node-changed queue change id above before after (i32-of (if is-null group then 0 else 1)) first last
 
 -- | A new empty group that is in no group itself, or null if there is no memory.
 make-group: Ptr World -> Ptr State -> Engine (Ptr Group)
@@ -67,10 +102,30 @@ end: Ptr Node -> Engine Unit
 end n = change n ending
 
 pause: Ptr Node -> Engine Unit
-pause n = change n pausing
+pause n = do
+  asleep <- is-asleep n
+  change n pausing
+  if asleep then () else tell-of n Paused
 
 wake: Ptr Node -> Engine Unit
-wake n = change n waking
+wake n = do
+  asleep <- is-asleep n
+  change n waking
+  if asleep then tell-of n Woken else ()
+
+is-asleep: Ptr Node -> Engine Bool
+is-asleep n = do
+  phase <- peek (tree/phase n)
+  case phase of
+    Asleep -> True
+    Awake -> False
+    Ending -> False
+
+tell-of: Ptr Node -> Change -> Engine Unit
+tell-of n change = do
+  w <- peek (node/world n)
+  s <- state/of-world w
+  tell w s change n
 
 #[inline(always)]
 change: Ptr Node -> (Phase -> Phase) -> Engine Unit
@@ -78,9 +133,11 @@ change n next = do
   phase <- peek (tree/phase n)
   poke (tree/phase n) (next phase)
 
--- | Free one node that has no children.
-free-one: Ptr World -> Ptr State -> Ptr Node -> Engine Unit
-free-one w s n = do
+-- | Free one node that has no children. If everything around it is going too, then
+-- clients hear that there is nothing around it.
+free-one: Ptr World -> Ptr State -> Ptr Node -> Bool -> Engine Unit
+free-one w s n clearing = do
+  if clearing then report w s Ended n (null ()) (null ()) (null ()) else tell w s Ended n
   tree/detach n
   index/remove s n
   group <- tree/is-group n
@@ -89,23 +146,21 @@ free-one w s n = do
       poke (world/group-count w) (wrapping-sub-u32 groups 1)
       memory <- peek (state/pool s)
       pool/give memory (reclaim (cast n))
-    else do
-      unused <- synth/unmake w s (cast n)
-      if is-null unused then () else notice/template-free s unused
+    else synth/unmake w s (cast n)
 
 -- | Free the node `n` within `top`, then the rest of `top`, children first.
 #[decreases(steps)]
-free-tree: Ptr World -> Ptr State -> Ptr Node -> Ptr Node -> I64 -> Engine Unit
-free-tree w s top n steps =
+free-tree: Ptr World -> Ptr State -> Ptr Node -> Ptr Node -> Bool -> I64 -> Engine Unit
+free-tree w s top n clearing steps =
   if word/gt steps 0 then do
     group <- tree/as-group n
     child <- if is-null group then null () else peek (tree/head group)
-    if not (is-null child) then free-tree w s top child (word/sub steps 1)
+    if not (is-null child) then free-tree w s top child clearing (word/sub steps 1)
       else do
         parent <- peek (node/parent n)
         let last = word/eq (distance n top) 0
-        free-one w s n
-        if last then () else free-tree w s top (tree/as-node parent) (word/sub steps 1)
+        free-one w s n (clearing || not last)
+        if last then () else free-tree w s top (tree/as-node parent) clearing (word/sub steps 1)
   else ()
 
 -- | Whether `n` is `top` or somewhere inside it.
@@ -121,13 +176,14 @@ contains top n steps =
   else False
 
 -- | Free a node and everything in it. If the synth that is running now is in it,
--- that has to wait until the node has finished its block.
-release: Ptr World -> Ptr State -> Ptr Node -> Engine Unit
-release w s n = do
+-- that has to wait until the node has finished its block. `clearing` says whether
+-- the nodes around it are going too.
+release: Ptr World -> Ptr State -> Ptr Node -> Bool -> Engine Unit
+release w s n clearing = do
   steps <- step-limit s
   running <- peek (state/current s)
   busy <- contains n running steps
-  if busy then end n else free-tree w s n n steps
+  if busy then end n else free-tree w s n n clearing steps
 
 -- | Free everything in a group, but not the group.
 empty: Ptr World -> Ptr State -> Ptr Group -> Engine Unit
@@ -144,7 +200,7 @@ release-from w s n steps =
     if is-null n then ()
     else do
       next <- peek (node/next n)
-      release w s n
+      release w s n True
       release-from w s next (word/sub steps 1)
   else ()
 
@@ -185,7 +241,7 @@ free-synths w s top n steps =
     else do
       next <- next-within top n steps
       group <- tree/is-group n
-      if group then () else release w s n
+      if group then () else release w s n True
       free-synths w s top next (word/sub steps 1)
   else ()
 
@@ -196,7 +252,7 @@ finish w s n = do
   if is-null parent then do
       poke (tree/phase n) Awake
       empty w s (cast n)
-    else release w s n
+    else release w s n False
 
 -- Running
 

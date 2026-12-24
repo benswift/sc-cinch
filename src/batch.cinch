@@ -7,72 +7,80 @@ import compile (name-number)
 import data/nat as nat
 import memory
 import order (Order, Item, At, Called)
-import record (Batch, Record, Assign, SwapBuffer, SwapTemplates)
+import parcel (Parcel)
+import parcel as parcel
+import record (Batch, Record, Assign, SwapBuffer, SwapTemplates, ListTree)
 import record as record
+import reply (Answer)
 import word as word
 
-export Parcel, Extra (..), pack, open, dispose
+export Draft (..), draft, pack, answers, first-id, dispose
 
--- | A batch that is ready for the audio thread. It is linear, so it has to be handed
--- over exactly once, and the control side cannot touch it after that.
-#[repr(unboxed)]
-data %1 Parcel
-  | Parcel I64
+-- | A batch before it is written down.
+data Draft = {
+  orders: List Order,
+  -- | Memory that goes to the audio thread with the orders that need it.
+  brings: Option (Ptr Anything)
+}
 
--- | Memory that a batch brings to the audio thread.
-data Extra
-  | Nothing
-  -- | The memory that a record's `pointer` is for.
-  | Carrying (Ptr Anything)
-  -- | The same, and the addresses of templates that it retires.
-  | Retiring (Ptr Anything) (List (Ptr Template))
+draft: List Order -> Draft
+draft orders = Draft { orders, brings = None }
 
 size-of: forall a. List a -> I64
 size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
 
--- | Write a batch for some time. The verb is the number of the server command that
--- it comes from.
-pack: I64 -> I64 -> List Order -> Extra -> [IO, ..Engine] Parcel
-pack time verb orders extra = do
-  let bytes = foldl (\total o -> word/add total (record-size o extra)) record/batch-size orders
+-- | Write some batches to be carried out together at one time, with a number for each
+-- that counts up from the first. There is no parcel without any batches.
+pack: I64 -> I64 -> List Draft -> [IO, ..Engine] Option Parcel
+pack time first-ticket drafts = do
+  first <- write-batches first-ticket drafts
+  if is-null first then None
+    else do
+      poke (record/time first) time
+      poke (record/remaining first) (size-of drafts)
+      Some (parcel/seal first)
+
+-- | Returns the first batch, which leads to the others.
+write-batches: I64 -> List Draft -> [IO, ..Engine] Ptr Batch
+write-batches ticket drafts = case drafts of
+  Nil -> null ()
+  Cons one others -> do
+    b <- write ticket one
+    next <- write-batches (word/add ticket 1) others
+    poke (record/next b) next
+    b
+
+write: I64 -> Draft -> [IO, ..Engine] Ptr Batch
+write ticket one = do
+  let bytes = foldl (\total o -> word/add total (record-size o)) record/batch-size one.orders
   b <- allocation/allocate bytes
-  poke (record/time b) time
-  poke (record/length b) (size-of orders)
-  write-records (record/records b) verb orders extra
-  let (Ptr address) = b
-  Parcel address
+  poke (record/ticket b) ticket
+  poke (record/length b) (size-of one.orders)
+  write-records (record/records b) one.orders one.brings
+  b
 
-retired-by: Extra -> List (Ptr Template)
-retired-by extra = case extra of
-  Nothing -> []
-  Carrying _ -> []
-  Retiring _ templates -> templates
+entries: Order -> I64
+entries o = word/add (size-of o.items) o.room
 
-record-size: Order -> Extra -> I64
-record-size o extra =
-  let count = word/add (size-of o.items) (size-of (retired-by extra)) in
-  word/add record/header-size (word/mul count record/assign-size)
+record-size: Order -> I64
+record-size o = word/add record/header-size (word/mul (entries o) record/assign-size)
 
-write-records: Ptr Record -> I64 -> List Order -> Extra -> Engine Unit
-write-records r verb orders extra = case orders of
+write-records: Ptr Record -> List Order -> Option (Ptr Anything) -> Engine Unit
+write-records r orders brings = case orders of
   Nil -> ()
   Cons o others -> do
-    let templates = retired-by extra
     poke (record/operation r) o.operation
-    poke (record/verb r) verb
     poke (record/id r) o.id
     poke (record/place r) o.place
     poke (record/target r) o.target
-    poke (record/count r) (word/add (size-of o.items) (size-of templates))
+    poke (record/count r) (entries o)
     poke (record/label r) (name-number o.definition)
-    case extra of
-      Nothing -> ()
-      Carrying p -> poke (record/pointer r) p
-      Retiring p _ -> poke (record/pointer r) p
+    case brings of
+      None -> ()
+      Some p -> poke (record/pointer r) p
     write-items (record/assigns r) o.items
-    write-templates (record/assigns r) templates
     next <- record/following r
-    write-records next verb others extra
+    write-records next others brings
 
 write-items: Ptr Assign -> List Item -> Engine Unit
 write-items a items = case items of
@@ -88,16 +96,49 @@ write-items a items = case items of
     poke (record/bus a) item.bus
     write-items (offset a record/assign-size) others
 
-write-templates: Ptr Assign -> List (Ptr Template) -> Engine Unit
-write-templates a templates = case templates of
-  Nil -> ()
-  Cons t others -> do
-    poke (record/index a) (distance (null ()) t)
-    write-templates (offset a record/assign-size) others
+-- | The ID in the first record of a batch. For a question about a node, the audio
+-- thread has filled in the one that it found.
+first-id: Ptr Batch -> Engine I64
+first-id b = peek (record/id (record/records b))
 
--- | The batch in a parcel, for whoever carries it out.
-open: Parcel %1 -> Ptr Batch
-open (Parcel address) = Ptr address
+-- | What the audio thread wrote in a batch, in order.
+answers: Ptr Batch -> Engine (List Answer)
+answers b = do
+  count <- peek (record/length b)
+  answers-in (record/records b) count
+
+#[decreases(count)]
+answers-in: Ptr Record -> I64 -> Engine (List Answer)
+answers-in r count =
+  if word/gt count 0 then do
+    operation <- peek (record/operation r)
+    size <- case operation of
+      ListTree -> peek (record/used r)
+      _ -> peek (record/count r)
+    next <- record/following r
+    later <- answers-in next (word/sub count 1)
+    entries-onto (record/assigns r) size later
+  else []
+
+#[decreases(count)]
+entries-onto: Ptr Assign -> I64 -> List Answer -> Engine (List Answer)
+entries-onto a count later =
+  if word/gt count 0 then do
+    let last = offset a (word/mul (word/sub count 1) record/assign-size)
+    answer <- read-answer last
+    entries-onto a (word/sub count 1) (answer : later)
+  else later
+
+read-answer: Ptr Assign -> Engine Answer
+read-answer a = do
+  index <- peek (record/index a)
+  whole <- peek (record/bus a)
+  number <- peek (record/number a)
+  precise <- peek (record/precise a)
+  name <- peek (record/name a)
+  extra <- peek (record/extra a)
+  source <- peek (record/source a)
+  Answer { index, whole, number, precise, name, extra, source }
 
 -- | Free a batch that the audio thread has given back, with what it replaced.
 dispose: Ptr Batch -> [IO, ..Engine] Unit

@@ -16,8 +16,7 @@ PROGRESS = re.compile(r"^(start time |nextOSCPacket |\s*$)")
 # Differences in wording: a pattern, and what to put in its place.
 WORDING = [
     # sc-cinch says which node was missing.
-    (re.compile(r"^Warning /n_order Node -?\d+ not found$"), "Warning Node not found"),
-    (re.compile(r"^(FAILURE IN SERVER /\w+) target Node"), r"\1 Node"),
+    (re.compile(r"^Warning Node -?\d+ not found$"), "Warning Node not found"),
 ]
 
 

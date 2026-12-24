@@ -1,0 +1,48 @@
+-- How batches get back to the control side.
+--
+-- The audio thread keeps a list of those that it has finished with. Whenever the
+-- mailbox is empty it puts the whole list in, and starts a new one. There is no
+-- limit on how many batches can be waiting, and neither thread waits for the other.
+
+import abi/types
+import memory
+import parcel (Parcel, open, seal)
+import record (Batch)
+import record as record
+import state as state
+import word as word
+
+export add, hand-over, collect
+
+-- | Add a parcel that is finished with. The audio thread knows which batch in it is
+-- the last, since it has just been through them all.
+add: Ptr State -> Parcel %1 -> Ptr Batch -> Engine Unit
+add s parcel last = do
+  let first = open parcel
+  arriving <- peek (record/remaining first)
+  count <- peek (state/finished-count s)
+  before <- peek (state/finished-last s)
+  if word/eq count 0 then poke (state/finished-first s) first else poke (record/next before) first
+  poke (state/finished-last s) last
+  poke (state/finished-count s) (word/add count arriving)
+
+-- | Give the control side what is finished, if it has taken what it had before.
+hand-over: Ptr State -> Engine Unit
+hand-over s = do
+  count <- peek (state/finished-count s)
+  taken <- observe (state/mailbox s)
+  if word/eq count 0 || word/ne taken 0 then ()
+    else do
+      first <- peek (state/finished-first s)
+      poke (record/remaining first) count
+      poke (state/finished-count s) 0
+      publish (state/mailbox s) (distance (null ()) first)
+
+-- | Everything that has come back, as one parcel. For the control side.
+collect: Ptr State -> Engine (Option Parcel)
+collect s = do
+  address <- observe (state/mailbox s)
+  if word/eq address 0 then None
+    else do
+      publish (state/mailbox s) 0
+      Some (seal (Ptr address))

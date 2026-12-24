@@ -1,24 +1,28 @@
 -- The part of the engine's memory that plugins cannot see. `World.hw` points to
 -- it. The rest of the world is laid out by the plugin headers, in abi/world.
+--
+-- All of it belongs to the audio thread, except where it says otherwise.
 
 import abi/types
 import abi/world as world
+import event (Events)
 import memory
 import pool (Pool)
+import record (Batch, Outcome)
+import ring (Ring)
+import schedule (Schedule)
 import word as word
 
 export size, of-world
 export pool, index, index-mask, node-count, node-limit
 export last-node, next-id, current, scratch, scratch-count
 export templates, template-count
-export notices, notice-limit, notices-written, notices-read, notices-lost
-export Notice
-
--- | One message from the audio thread to the control side.
-opaque type Notice: Type
+export outcome, culprit
+export commands, waiting, finished-first, finished-last, finished-count, mailbox
+export events, period, period-length, average-load, peak-load
 
 size: I64
-size = 256
+size = 512
 
 of-world: Ptr World -> Engine (Ptr State)
 of-world w = peek (world/state w)
@@ -54,32 +58,66 @@ current s = offset s 56
 -- | Buffers for audio-rate outputs. All synths share them, since only one runs at
 -- a time and nothing in them has to last beyond its block.
 scratch: Ptr State -> Ptr (Ptr F32)
-scratch s = offset s 88
+scratch s = offset s 64
 
 scratch-count: Ptr State -> Ptr I64
-scratch-count s = offset s 96
+scratch-count s = offset s 72
 
 -- | The synth definitions: pairs of a name, as a number, and the address of its
 -- template, in order of the numbers. The control side replaces the whole table
 -- when a definition changes.
 templates: Ptr State -> Ptr (Ptr I64)
-templates s = offset s 104
+templates s = offset s 80
 
 template-count: Ptr State -> Ptr I64
-template-count s = offset s 112
+template-count s = offset s 88
 
--- | The queue of notices, and how many have gone in and out of it.
-notices: Ptr State -> Ptr (Ptr Notice)
-notices s = offset s 64
+-- | How the batch that is being carried out has gone so far.
+outcome: Ptr State -> Ptr Outcome
+outcome s = offset s 96
 
-notice-limit: Ptr State -> Ptr I64
-notice-limit s = offset s 72
+culprit: Ptr State -> Ptr I64
+culprit s = offset s 104
 
-notices-written: Ptr State -> Ptr I64
-notices-written s = offset s 128
+-- | Parcels on their way from the control side.
+commands: Ptr State -> Ptr (Ptr Ring)
+commands s = offset s 112
 
-notices-read: Ptr State -> Ptr I64
-notices-read s = offset s 192
+-- | Parcels whose time has not come.
+waiting: Ptr State -> Ptr (Ptr Schedule)
+waiting s = offset s 120
 
-notices-lost: Ptr State -> Ptr I64
-notices-lost s = offset s 80
+-- | The batches that the audio thread has finished with and still has, joined by
+-- their `next`.
+finished-first: Ptr State -> Ptr (Ptr Batch)
+finished-first s = offset s 128
+
+finished-last: Ptr State -> Ptr (Ptr Batch)
+finished-last s = offset s 136
+
+finished-count: Ptr State -> Ptr I64
+finished-count s = offset s 144
+
+-- | What there is to tell clients.
+events: Ptr State -> Ptr (Ptr Events)
+events s = offset s 152
+
+-- | How many frames the sound card asks for at a time.
+period: Ptr State -> Ptr I64
+period s = offset s 192
+
+-- | How many seconds they last, by the computer's clock.
+period-length: Ptr State -> Ptr F64
+period-length s = offset s 200
+
+-- | How much of the time that it has the audio thread uses, as a percentage.
+average-load: Ptr State -> Ptr F32
+average-load s = offset s 208
+
+peak-load: Ptr State -> Ptr F32
+peak-load s = offset s 212
+
+-- | Finished batches on their way back. The audio thread fills this when it is
+-- empty, and the control side empties it when it is full.
+mailbox: Ptr State -> Ptr I64
+mailbox s = offset s 448

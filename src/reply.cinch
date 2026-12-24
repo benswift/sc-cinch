@@ -1,0 +1,210 @@
+-- What the engine tells its clients, and what it prints.
+
+import data/list (concat)
+import data/map as table
+import data/string as string
+import event (Event, NodeChanged, Triggered, Replied, Printed, Change, Started, Ended, Paused, Woken, Moved, Described)
+import osc (Argument, Integer, Number, Precise, Text)
+import record (
+  Source, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode, NoSuchGroup, NoSuchTarget,
+  NoSuchTemplate, DuplicateId, ReservedId, TooManyNodes, NoMemory, OutOfRange, BesideRoot,
+  InsideItself, TooLong, NotScheduled, Cancelled)
+import request (
+  Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Refusal, NoSuchCommand,
+  WrongArguments, WrongPlace, WrongCount, TooManyNumbers)
+import text/strconv as strconv
+import word as word
+
+export Answer (..), Label (..), fill, tree, tree-text, event-message, outcome-text, refusal-text, decimal
+
+-- | An entry in a batch that the audio thread has answered. What each field means
+-- depends on the question.
+data Answer = {
+  index: I64,
+  whole: I32,
+  number: F32,
+  precise: F64,
+  name: I64,
+  extra: I64,
+  source: Source
+}
+
+-- | Put what was found in the places for it.
+fill: List Part -> List Answer -> I32 -> I32 -> List Argument
+fill parts found id definitions = case parts of
+  Nil -> []
+  Cons (Given argument) others -> argument : fill others found id definitions
+  Cons FoundId others -> Integer id : fill others found id definitions
+  Cons DefinitionCount others -> Integer definitions : fill others found id definitions
+  Cons FoundInteger others -> next-found (\answer -> Integer answer.whole) others found id definitions
+  Cons FoundNumber others -> next-found (\answer -> Number answer.number) others found id definitions
+  Cons FoundPrecise others -> next-found (\answer -> Precise answer.precise) others found id definitions
+
+next-found: (Answer -> Argument) -> List Part -> List Answer -> I32 -> I32 -> List Argument
+next-found shown parts found id definitions = case found of
+  Nil -> []
+  Cons answer later -> shown answer : fill parts later id definitions
+
+-- Trees
+
+-- | What to call a synth and its controls.
+data Label = {
+  name: String,
+  controls: Map I64 String
+}
+
+-- | A node and its controls, from the answer to a question about a tree.
+data Listed = {
+  entry: Answer,
+  controls: List Answer
+}
+
+listed: List Answer -> List Listed
+listed entries = listed-from (length-nat entries) entries
+
+#[decreases(limit)]
+listed-from: Nat -> List Answer -> List Listed
+listed-from limit entries =
+  if limit == 0 then []
+  else case entries of
+    Nil -> []
+    Cons entry others ->
+      let (controls, later) = split-at (maybe 0 u32-to-nat (checked-i64-to-u32 entry.extra)) others
+      in Listed { entry, controls } : listed-from (limit - 1) later
+
+-- | The arguments that describe a tree, from a list of its nodes in running order.
+-- `labels` finds the label for the address of a template.
+tree: (I64 -> Label) -> Bool -> List Answer -> List Argument
+tree labels detailed entries = concat-map (node-arguments labels detailed) (listed entries)
+
+-- | A group's ID and how many nodes it has. For a synth, -1 takes the place of the
+-- number of nodes.
+node-arguments: (I64 -> Label) -> Bool -> Listed -> List Argument
+node-arguments labels detailed node =
+  let
+    label = labels node.entry.name
+    start = [Integer (saturating-i64-to-i32 node.entry.index), Integer node.entry.whole]
+    count = if detailed then [Integer (saturating-i64-to-i32 node.entry.extra)] else []
+    controls = concat-map (\c -> [control-name label c.index, control-level c]) node.controls
+  in if node.entry.whole >= 0 then start else concat [start, [Text label.name], count, controls]
+
+-- | A control without a name of its own goes by its index.
+control-name: Label -> I64 -> Argument
+control-name label i = case table/lookup i label.controls of
+  Some name -> Text name
+  None -> Integer (saturating-i64-to-i32 i)
+
+control-level: Answer -> Argument
+control-level c = case c.source of
+  Value -> Number c.number
+  ControlBus -> Text (string/concat "c" (string/from-i64 (i32-to-i64 c.whole)))
+  AudioBus -> Text (string/concat "a" (string/from-i64 (i32-to-i64 c.whole)))
+
+-- | The same tree as text, with each node indented inside its group.
+tree-text: (I64 -> Label) -> List Answer -> String
+tree-text labels entries = case listed entries of
+  Nil -> ""
+  Cons top others ->
+    string/concat-all (
+      "NODE TREE Group " : string/from-i64 top.entry.index : "\n"
+        : lines-of labels others [i32-to-i64 top.entry.whole])
+
+-- | `counts` has how many nodes are still to come in each group, innermost first.
+lines-of: (I64 -> Label) -> List Listed -> List I64 -> List String
+lines-of labels nodes counts = case nodes of
+  Nil -> []
+  Cons node others ->
+    let
+      open = unfinished counts
+      left = case open of
+        Cons n outer -> word/sub n 1 : outer
+        Nil -> []
+      inside = if node.entry.whole >= 0 then i32-to-i64 node.entry.whole : left else left
+      indent = string/concat-all (map (\_ -> "   ") open)
+    in append (node-lines labels indent node) (lines-of labels others inside)
+
+-- | Leave out the innermost groups that have had all their nodes.
+unfinished: List I64 -> List I64
+unfinished counts = case counts of
+  Cons n outer -> if n == 0 then unfinished outer else counts
+  Nil -> []
+
+node-lines: (I64 -> Label) -> String -> Listed -> List String
+node-lines labels indent node =
+  let
+    label = labels node.entry.name
+    kind = if node.entry.whole >= 0 then "group" else label.name
+    first = [indent, string/from-i64 node.entry.index, " ", kind, "\n"]
+    controls = map (control-text label) node.controls
+  in if is-empty controls then first else concat [first, [indent, " "], controls, ["\n"]]
+
+control-text: Label -> Answer -> String
+control-text label c =
+  let
+    name = case table/lookup c.index label.controls of
+      Some found -> string/concat-all [" ", found, ":"]
+      None -> ""
+    level = case control-level c of
+      Text bus -> bus
+      _ -> decimal 'g' 14 (f32-to-f64 c.number)
+  in string/concat-all [name, " ", level]
+
+-- | A number in one of the formats of C's printf, with a number of digits.
+decimal: Char -> I64 -> F64 -> String
+decimal format digits x = case strconv/format-float64 x format digits of
+  Ok text -> text
+  Err _ -> "?"
+
+-- Events
+
+-- | The message about an event, if it is one that clients hear about.
+event-message: Event -> Option (String, List Argument)
+event-message event = case event of
+  NodeChanged change p ->
+    let
+      around = map Integer [p.id, p.parent, p.previous, p.next, p.is-group]
+      inside = if p.is-group == 0 then [] else map Integer [p.head, p.tail]
+    in Some (change-address change, append around inside)
+  Triggered node id value -> Some ("/tr", [Integer node, Integer id, Number value])
+  Replied address node id values -> Some (address, Integer node : Integer id : map Number values)
+  Printed _ -> None
+
+change-address: Change -> String
+change-address change = case change of
+  Started -> "/n_go"
+  Ended -> "/n_end"
+  Paused -> "/n_off"
+  Woken -> "/n_on"
+  Moved -> "/n_move"
+  Described -> "/n_info"
+
+-- Failures
+
+-- | Why a batch failed. The number is the ID that it failed on.
+outcome-text: Outcome -> I64 -> String
+outcome-text outcome id =
+  let named = \kind -> string/concat-all [kind, " ", string/from-i64 id, " not found"] in
+  case outcome of
+    Fine -> ""
+    NoSuchNode -> named "Node"
+    NoSuchGroup -> named "Group"
+    NoSuchTarget -> named "target Node"
+    NoSuchTemplate -> "SynthDef not found"
+    DuplicateId -> "duplicate node ID"
+    ReservedId -> "negative node IDs are reserved"
+    TooManyNodes -> "too many nodes"
+    NoMemory -> "out of real time memory"
+    OutOfRange -> "index out of range"
+    BesideRoot -> "nothing can go beside the root group or replace it"
+    InsideItself -> string/concat-all ["Node ", string/from-i64 id, " cannot go inside or beside itself"]
+    TooLong -> "buffer overflow"
+    NotScheduled -> "too many bundles are waiting for their time"
+    Cancelled -> "cancelled"
+
+refusal-text: Refusal -> String
+refusal-text refusal = case refusal of
+  NoSuchCommand _ -> "Command not found"
+  WrongArguments -> "wrong argument type"
+  WrongPlace n -> string/concat "unknown add action " (string/from-i64 n)
+  WrongCount -> "index out of range"
+  TooManyNumbers -> "buffer overflow"

@@ -1,0 +1,331 @@
+-- Synth definitions and buffers, which the control side makes and the audio thread
+-- uses.
+--
+-- A job here changes nothing that the audio thread can see, apart from the samples of
+-- buffers. What it makes is handed over in a batch, and whatever that replaces comes
+-- back the same way.
+
+import abi/buffer as buffer
+import abi/types
+import abi/world as world
+import allocation as allocation
+import compile as compile
+import console as console
+import data/bytes as bytes
+import data/map as table
+import data/nat as nat
+import data/path as path
+import data/string as string
+import effect/fs as fs
+import memory
+import order (Order, order)
+import record (SwapBuffer, SwapTemplates)
+import reply (Label)
+import request (
+  Job, DefineSynths, LoadSynths, LoadFolder, ForgetSynths, ForgetAllSynths, AllocateBuffer, FreeBuffer,
+  ZeroBuffer, Generate, Sync, Notify)
+import state as state
+import synthdef (SynthDef)
+import synthdef as synthdef
+import template as template
+import word as word
+
+export Library, Version (..), Product (..), Failure (..)
+export start, run, definition-count, in-use, free
+
+data Library = {
+  world: Ptr World,
+  state: Ptr State,
+  definitions: Map String Definition
+}
+
+data Definition = {
+  name: String,
+  versions: List Version
+}
+
+-- | A definition as it is, or one of its variants. The name of a variant is like
+-- "bell.soft".
+data Version = {
+  label: Label,
+  -- | The number that stands for the name.
+  number: I64,
+  template: Ptr Template,
+  -- | Whether clients hear that it has gone.
+  is-announced: Bool
+}
+
+-- | What came of a job.
+data Product = {
+  -- | An order for the audio thread, and the memory that it swaps in.
+  swap: Option (Order, Ptr Anything),
+  arrived: List Version,
+  -- | What no new synth can use, once the order has been carried out.
+  retired: List Version,
+  -- | What to print.
+  notes: List String,
+  failure: Option Failure
+}
+
+-- | What to tell the client, and what to print if that is not the same.
+data Failure = {
+  reason: String,
+  note: Option String
+}
+
+nothing: Product
+nothing = Product { swap = None, arrived = [], retired = [], notes = [], failure = None }
+
+failed: String -> Product
+failed reason = Product { ..nothing, failure = Some (Failure { reason, note = None }) }
+
+start: Ptr World -> Engine Library
+start w = do
+  s <- state/of-world w
+  Library { world = w, state = s, definitions = table/empty }
+
+-- | How many definitions there are. Each variant counts as one.
+definition-count: Library -> I64
+definition-count library = size-of (concat-map (\d -> d.versions) (table/values library.definitions))
+
+size-of: forall a. List a -> I64
+size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
+
+run: Library -> Job -> [IO, ..Engine] (Library, Product)
+run library job = case job of
+  DefineSynths file -> define library [file] []
+  LoadSynths name -> do
+    file <- fs/read (path/from-string name)
+    case file of
+      Ok raw -> define library [raw] []
+      Err _ -> (library, Product { ..nothing, failure = Some (Failure {
+        reason = name,
+        note = Some (string/concat-all ["File '", name, "' could not be opened"])
+      }) })
+  LoadFolder name -> load-folder library name
+  ForgetSynths names -> remove library names True
+  ForgetAllSynths -> remove library (table/keys library.definitions) False
+  AllocateBuffer i frames channels rate -> on-buffer library i (allocate library i frames channels rate)
+  FreeBuffer i -> on-buffer library i (clear-buffer library i)
+  ZeroBuffer i -> on-buffer library i (zero-buffer library i)
+  Generate i name arguments -> on-buffer library i (generate library i name arguments)
+  -- These are for the server itself.
+  Sync _ -> (library, nothing)
+  Notify _ _ -> (library, nothing)
+
+-- Definitions
+
+load-folder: Library -> String -> [IO, ..Engine] (Library, Product)
+load-folder library name = do
+  let folder = path/from-string name
+  found <- fs/list folder
+  case found of
+    Err _ -> (library, Product { ..nothing, failure = Some (Failure {
+      reason = name,
+      note = Some (string/concat-all ["Could not load synthdefs. Directory '", name, "' does not exist"])
+    }) })
+    Ok files -> do
+      let wanted = filter (string/has-suffix ".scsyndef") files
+      (contents, notes) <- read-each (map (\file -> path/join folder (path/from-string file)) wanted)
+      define library contents notes
+
+-- | The contents of the files that can be read, and notes about the others.
+read-each: List Path -> [IO] (List Bytes, List String)
+read-each paths = case paths of
+  Nil -> ([], [])
+  Cons p others -> do
+    file <- fs/read p
+    (contents, notes) <- read-each others
+    case file of
+      Ok raw -> (raw : contents, notes)
+      Err _ -> (contents, string/concat-all ["File '", path/to-string p, "' could not be opened"] : notes)
+
+define: Library -> List Bytes -> List String -> [IO, ..Engine] (Library, Product)
+define library files notes = do
+  (made, problems) <- compile-files library files
+  if is-empty made then (library, Product { ..nothing, notes = append notes problems })
+    else change library library.definitions [] made (append notes problems)
+
+compile-files: Library -> List Bytes -> [IO, ..Engine] (List Definition, List String)
+compile-files library files = case files of
+  Nil -> ([], [])
+  Cons file others -> do
+    (made, problems) <- case synthdef/decode file of
+      Ok defs -> compile-each library defs
+      Err problem -> ([], [string/concat "cannot read a synth definition: " (synthdef/problem-message problem)])
+    (later, others-problems) <- compile-files library others
+    (append made later, append problems others-problems)
+
+compile-each: Library -> List SynthDef -> [IO, ..Engine] (List Definition, List String)
+compile-each library defs = case defs of
+  Nil -> ([], [])
+  Cons def others -> do
+    let name = synthdef/def-name def
+    made <- compile-versions library def ((name, synthdef/def-controls def) : synthdef/def-variants def) []
+    (later, problems) <- compile-each library others
+    case made of
+      Ok versions -> (Definition { name, versions } : later, problems)
+      Err problem -> (later, string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem] : problems)
+
+-- | Make a template for a definition and for each of its variants.
+compile-versions: Library -> SynthDef -> List (String, List F32) -> List Version -> [IO, ..Engine] Result compile/Problem (List Version)
+compile-versions library def wanted made = case wanted of
+  Nil -> Ok (reverse made)
+  Cons (name, controls) others -> do
+    result <- compile/compile library.world library.state def controls
+    case result of
+      Err problem -> do
+        free made
+        Err problem
+      Ok template -> compile-versions library def others (Version {
+        label = label-for def name,
+        number = compile/name-number name,
+        template,
+        is-announced = name == synthdef/def-name def
+      } : made)
+
+label-for: SynthDef -> String -> Label
+label-for def name =
+  let places = filter-map (\(control, i) -> map (\n -> (n, control)) (nat/checked-to-i64 i)) (synthdef/def-names def)
+  in Label { name, controls = table/from-pairs places }
+
+remove: Library -> List String -> Bool -> [IO, ..Engine] (Library, Product)
+remove library names announced = do
+  let found = filter-map (\name -> table/lookup name library.definitions) names
+  let leaving = if announced then found else map silence found
+  let kept = foldl (\others name -> table/delete name others) library.definitions names
+  if is-empty leaving then (library, nothing) else change library kept leaving [] []
+
+silence: Definition -> Definition
+silence d = Definition { ..d, versions = map (\v -> Version { ..v, is-announced = False }) d.versions }
+
+-- | Add some definitions to those that are kept. They can replace some of those, or
+-- one another.
+change: Library -> Map String Definition -> List Definition -> List Definition -> List String -> [IO, ..Engine] (Library, Product)
+change library kept leaving arriving notes = do
+  let (definitions, replaced) = foldl arrive (kept, []) arriving
+  let versions = sort-by (comparing (\v -> v.number)) (concat-map (\d -> d.versions) (table/values definitions))
+  let count = size-of versions
+  pairs <- allocation/allocate (word/mul count 16)
+  write-pairs pairs versions
+  (Library { ..library, definitions }, Product {
+    swap = Some (order SwapTemplates count, pairs),
+    arrived = concat-map (\d -> d.versions) arriving,
+    retired = concat-map (\d -> d.versions) (append leaving replaced),
+    notes,
+    failure = None
+  })
+
+arrive: (Map String Definition, List Definition) -> Definition -> (Map String Definition, List Definition)
+arrive (definitions, replaced) d = case table/lookup d.name definitions of
+  Some old -> (table/insert d.name d definitions, old : replaced)
+  None -> (table/insert d.name d definitions, replaced)
+
+write-pairs: Ptr Anything -> List Version -> Engine Unit
+write-pairs p versions = case versions of
+  Nil -> ()
+  Cons v others -> do
+    poke (offset p 0) v.number
+    poke (offset p 8) v.template
+    write-pairs (offset p 16) others
+
+-- | Whether there are still synths that use a template.
+in-use: Version -> Engine Bool
+in-use v = do
+  count <- observe (template/users v.template)
+  word/gt count 0
+
+free: List Version -> [IO] Unit
+free versions = case versions of
+  Nil -> ()
+  Cons v others -> do
+    allocation/free v.template
+    free others
+
+-- Buffers
+
+foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
+foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
+foreign import ccall "plugins_has_generator" plugins-has-generator: I64 -> I64 -> [IO] I64
+
+on-buffer: Library -> I64 -> ([IO, ..Engine] Product) -> [IO, ..Engine] (Library, Product)
+on-buffer library i work = do
+  count <- peek (world/buffer-count library.world)
+  product <- if i >= 0 && i < word/of-u32 count then work else failed "buffer number out of range"
+  (library, product)
+
+-- | The control side's own record of a buffer, which generators work on.
+mirror-of: Library -> I64 -> Engine (Ptr Buffer)
+mirror-of library i = do
+  mirror <- peek (world/buffer-mirror library.world)
+  offset mirror (word/mul i buffer/size)
+
+allocate: Library -> I64 -> I64 -> I64 -> F64 -> [IO, ..Engine] Product
+allocate library i frames channels rate = do
+  new <- allocation/allocate buffer/size
+  own-rate <- peek (world/sample-rate library.world)
+  let (Ptr address) = new
+  made <- if channels >= 1 && frames >= 1 && frames <= word/div 2147483647 channels then
+      buffer-allocate address channels frames (if fgt-f64 rate 0.0 then rate else own-rate)
+    else 0
+  if word/eq made 0 then do
+      allocation/free new
+      failed "memory allocation failed"
+    else replace-buffer library i new
+
+-- | A buffer that has been freed has the server's rate, even if it is freed again. One
+-- that was never allocated has none.
+clear-buffer: Library -> I64 -> [IO, ..Engine] Product
+clear-buffer library i = do
+  empty <- allocation/allocate buffer/size
+  mirror <- mirror-of library i
+  samples <- peek (buffer/contents mirror)
+  before <- peek (buffer/sample-rate mirror)
+  own-rate <- peek (world/sample-rate library.world)
+  let rate = if is-null samples then before else own-rate
+  poke (buffer/sample-rate empty) rate
+  poke (buffer/sample-duration empty) (if fgt-f64 rate 0.0 then div-f64 1.0 rate else 0.0)
+  replace-buffer library i empty
+
+-- | Give the audio side a new buffer.
+replace-buffer: Library -> I64 -> Ptr Buffer -> [IO, ..Engine] Product
+replace-buffer library i new = do
+  mirror <- mirror-of library i
+  copy mirror new buffer/size
+  Product { ..nothing, swap = Some (order SwapBuffer i, cast new) }
+
+zero-buffer: Library -> I64 -> [IO, ..Engine] Product
+zero-buffer library i = do
+  mirror <- mirror-of library i
+  samples <- peek (buffer/contents mirror)
+  count <- peek (buffer/samples mirror)
+  if is-null samples then () else clear samples (word/mul (word/of-i32 count) 4)
+  nothing
+
+generate: Library -> I64 -> String -> Bytes -> [IO, ..Engine] Product
+generate library i name arguments = do
+  let raw = string/to-bytes name
+  known <- plugins-has-generator (bytes/bytes-data raw) (bytes/len-i64 raw)
+  mirror <- mirror-of library i
+  samples <- peek (buffer/samples mirror)
+  -- The generators work out sizes in bytes as 32-bit numbers.
+  if word/eq known 0 then failed "buf gen routine not found"
+    else if word/of-i32 samples >= 536870912 then failed "the buffer is too big"
+    else do
+      new <- allocation/allocate buffer/size
+      copy new mirror buffer/size
+      before <- peek (buffer/contents new)
+      let (Ptr world) = library.world
+      let (Ptr address) = new
+      buffer-generate
+        world address
+        (bytes/bytes-data raw) (bytes/len-i64 raw) (bytes/bytes-data arguments) (bytes/len-i64 arguments)
+      console/keep raw
+      console/keep arguments
+      after <- peek (buffer/contents new)
+      -- Most generators fill the buffer that they are given. Then there is nothing to
+      -- exchange.
+      if word/eq (distance before after) 0 then do
+          allocation/free new
+          nothing
+        else replace-buffer library i new

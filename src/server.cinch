@@ -1,388 +1,541 @@
--- The control side of the engine: definitions, buffers, and giving orders to the
--- audio side.
+-- The control side of the engine.
+--
+-- Everything that a client asks for becomes a parcel of batches for the audio thread.
+-- The server remembers what each batch was for, and carries on when it comes back:
+-- it replies, reports a failure, or does a job whose results go out in another
+-- parcel. Nothing here waits. `live` and `offline` call `submit` and `attend`, and
+-- send what collects in the outbox.
 
-import abi/buffer as buffer
 import abi/types
 import abi/world as world
-import allocation as allocation
-import batch (Parcel, Extra, Nothing, Carrying, Retiring)
+import batch (Draft, draft)
 import batch as batch
-import command (
-  Orders, Jobs, Job, DefineSynths, LoadSynths, LoadFolder, ForgetSynths, ForgetAllSynths,
-  AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Complete, Refusal, NoSuchCommand,
-  WrongArguments, WrongPlace)
+import command (below)
 import command as command
-import compile as compile
 import console as console
 import data/bytes as bytes
 import data/map as table
-import data/nat as nat
-import data/path as path
 import data/string as string
-import effect/fs as fs
-import execute as execute
+import event (Event, Printed)
+import event as event
+import library (Library, Version)
+import library as library
 import memory
-import notice (
-  Report, Failed, Skipped, TemplateFree, Finished, Reason, NoSuchNode, NoSuchGroup, NoSuchTemplate,
-  DuplicateId, ReservedId, TooManyNodes, NoMemory, OutOfRange, BesideRoot, InsideItself)
-import notice as notice
-import order (Order, order)
-import osc (Message)
+import nodes as nodes
+import options (Options)
+import osc (Argument, Integer, Text, Message)
 import osc as osc
+import parcel (Parcel)
+import parcel as parcel
 import reader as reader
-import record (Record, MakeSynth, SwapBuffer, SwapTemplates)
+import record (Batch, Fine, Cancelled, NoSuchTemplate, Outcome)
 import record as record
+import reply (Label)
+import reply as reply
+import request (
+  Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, Begin, Adjust, Refuse, Job, DefineSynths,
+  LoadSynths, LoadFolder, ForgetSynths, ForgetAllSynths, AllocateBuffer, FreeBuffer, ZeroBuffer,
+  Generate, Sync, Notify, Errors, Dumping, Quit, NoSuchCommand)
+import returns as returns
+import ring as ring
 import state as state
-import synthdef (SynthDef)
-import synthdef as synthdef
 import word as word
 
-export Server, start, perform, world-of
+export Server, start, submit, attend, shut-down, is-idle, world-of, dumping, is-finished, take-outbox, at-time
 
--- | The definitions are templates under the numbers of their names. A variant is a
--- template too, with a name such as "bell.soft", and `families` has the names that
--- each definition made.
 data Server = {
   world: Ptr World,
   state: Ptr State,
-  templates: Map I64 (Ptr Template),
-  families: Map String (List String)
+  library: Library,
+  -- | What each batch that has not come back is for, by its number.
+  errands: Map I64 Errand,
+  next-ticket: I64,
+  -- | How many of those are parts of jobs. A reply that says that everything so far is
+  -- done has to wait for them.
+  unfinished: I64,
+  -- | What to call the synths of each template, by its address.
+  labels: Map I64 Label,
+  -- | Templates that have been replaced or freed, and may still have synths.
+  retired: List Version,
+  members: List Member,
+  -- | The IDs that members can have, in the order that they will be given out.
+  free-ids: List I64,
+  most-members: I64,
+  verbosity: I64,
+  -- | Whether to report failures.
+  loud: Bool,
+  -- | How to print the messages that arrive, if at all.
+  dumping: I64,
+  -- | The time for what follows from a job, or zero for as soon as possible.
+  now: I64,
+  -- | Clients and the messages for them, newest first.
+  outbox: List (String, Bytes),
+  finished: Bool
 }
 
-start: Ptr World -> Engine Server
-start w = do
+-- | A client that hears about nodes.
+data Member = {
+  client: String,
+  id: I32
+}
+
+-- | Why a batch was sent.
+data Errand = {
+  client: String,
+  -- | The command that it is for.
+  name: String,
+  -- | The synth definition that it needs, if any.
+  definition: String,
+  quiet: Bool,
+  duty: Duty
+}
+
+-- | What to do when a batch comes back.
+data Duty
+  | Follow Next
+  -- | No new synth can use these now.
+  | Retire (List Version)
+  -- | Send a reply. This is for a job that is finished, and for whatever follows it.
+  | Report String (List Argument)
+  -- | Nothing refers to these any more.
+  | Bury (List Version)
+
+start: Ptr World -> Options -> Engine Server
+start w o = do
   s <- state/of-world w
-  Server { world = w, state = s, templates = table/empty, families = table/empty }
+  first <- library/start w
+  Server {
+    world = w,
+    state = s,
+    library = first,
+    errands = table/empty,
+    next-ticket = 1,
+    unfinished = 0,
+    labels = table/empty,
+    retired = [],
+    members = [],
+    free-ids = below o.logins,
+    most-members = o.logins,
+    verbosity = o.verbosity,
+    loud = True,
+    dumping = 0,
+    now = 0,
+    outbox = [],
+    finished = False
+  }
 
 world-of: Server -> Ptr World
 world-of server = server.world
 
--- What a message asks for
+dumping: Server -> I64
+dumping server = server.dumping
 
--- | A message comes down to orders for the audio thread and jobs to do here, with
--- the number of the command that each is from, and complaints about what could not
--- be read.
-data Step
-  | Tell I64 (List Order)
-  | Do I64 Job
-  | Complain String
+-- | Whether a client has told the server to quit.
+is-finished: Server -> Bool
+is-finished server = server.finished
 
--- | Completion messages can have completion messages. This is as deep as they can
--- go.
-deepest: Nat
-deepest = 16
+-- | Whether everything that was sent to the audio thread has come back.
+is-idle: Server -> Bool
+is-idle server = is-empty (table/keys server.errands)
 
-#[decreases(depth, 1)]
-steps-of: Nat -> Message -> List Step
-steps-of depth m = case command/read m of
-  Err refusal -> [Complain (refusal-text (osc/address-text m) refusal)]
-  Ok (verb, Orders orders) -> [Tell verb orders]
-  Ok (verb, Jobs jobs) -> concat-map (\job -> expand depth verb job) jobs
+-- | Set the time for what follows from a job.
+at-time: Server -> I64 -> Server
+at-time server now = Server { ..server, now }
 
--- | A completion message is carried out straight after its command.
-#[decreases(depth, 0)]
-expand: Nat -> I64 -> Job -> List Step
-expand depth verb job = case job of
-  Complete raw ->
-    if depth == 0 then [Complain "completion messages are nested too deep"]
-    else case osc/packet raw of
-      Err cause -> [Complain (string/concat "a completion message is damaged: " (reader/describe cause))]
-      Ok packet -> concat-map (\m -> steps-of (depth - 1) m) (osc/messages packet)
-  _ -> [Do verb job]
+-- | The messages to send, oldest first, and the server without them.
+take-outbox: Server -> (List (String, Bytes), Server)
+take-outbox server = (reverse server.outbox, Server { ..server, outbox = [] })
 
-refusal-text: String -> Refusal -> String
-refusal-text name refusal = case refusal of
-  NoSuchCommand unknown -> string/concat-all ["FAILURE IN SERVER: ", unknown, " Command not found"]
-  WrongArguments -> failure name "wrong argument type"
-  WrongPlace n -> failure name (string/concat "unknown add action " (string/from-i64 n))
+-- Sending
 
-failure: String -> String -> String
-failure name reason = string/concat-all ["FAILURE IN SERVER ", name, " ", reason]
+-- | Send a client's messages to the audio thread, to be carried out together at one
+-- time.
+submit: Server -> String -> I64 -> List Message -> [IO, ..Engine] Server
+submit server client time messages = send server time (plan client False messages)
 
--- Carrying out a message
-
--- | Carry out a message, and say what went wrong if anything did.
-perform: Server -> Message -> [IO, ..Engine] Server
-perform server m = run-all server (steps-of deepest m)
-
-run-all: Server -> List Step -> [IO, ..Engine] Server
-run-all server steps = case steps of
-  Nil -> server
-  Cons step others -> do
-    next <- run server step
-    run-all next others
-
-run: Server -> Step -> [IO, ..Engine] Server
-run server step = case step of
-  Complain reason -> do
-    console/print-line reason
-    server
-  Tell verb orders -> do
-    tell server verb orders Nothing
-    server
-  Do verb job -> do-job server verb job
-
--- | Send orders to the audio side.
-tell: Server -> I64 -> List Order -> Extra -> [IO, ..Engine] Unit
-tell server verb orders extra = do
-  parcel <- batch/pack 0 verb orders extra
-  execute/execute server.world server.state (batch/open parcel)
-  reports <- notice/take-all server.state
-  answer orders reports
-
-answer: List Order -> List Report -> [IO, ..Engine] Unit
-answer orders reports = case reports of
-  Nil -> ()
-  Cons report others -> do
-    case report of
-      Failed reason r id -> do
-        verb <- peek (record/verb r)
-        explain orders verb reason id
-      Skipped r id -> do
-        verb <- peek (record/verb r)
-        console/print-line (string/concat-all ["Warning ", verb-text verb, " Node ", string/from-i64 id, " not found"])
-      TemplateFree t -> allocation/free t
-      Finished b -> batch/dispose b
-    answer orders others
-
-verb-text: I64 -> String
-verb-text verb = maybe "a command" (\name -> name) (command/verb-name verb)
-
-complain: I64 -> String -> [IO] Unit
-complain verb reason = console/print-line (failure (verb-text verb) reason)
-
-explain: List Order -> I64 -> Reason -> I64 -> [IO] Unit
-explain orders verb reason id = do
-  let node = string/concat-all ["Node ", string/from-i64 id]
-  case reason of
-    NoSuchNode -> complain verb (string/concat node " not found")
-    NoSuchGroup -> complain verb (string/concat-all ["Group ", string/from-i64 id, " not found"])
-    NoSuchTemplate -> do
-      let names = string/concat-all (intersperse ", " (map (\o -> o.definition) orders))
-      console/print-line (string/concat-all ["*** ERROR: SynthDef ", names, " not found"])
-      complain verb "SynthDef not found"
-    DuplicateId -> complain verb "duplicate node ID"
-    ReservedId -> complain verb "negative node IDs are reserved"
-    TooManyNodes -> complain verb "too many nodes"
-    NoMemory -> complain verb "out of real time memory"
-    OutOfRange -> complain verb "index out of range"
-    BesideRoot -> complain verb "nothing can go beside the root group or replace it"
-    InsideItself -> complain verb (string/concat node " cannot go inside or beside itself")
-
-do-job: Server -> I64 -> Job -> [IO, ..Engine] Server
-do-job server verb job = case job of
-  DefineSynths file -> define server verb [file]
-  LoadSynths name -> do
-    files <- read-all verb [path/from-string name]
-    define server verb files
-  LoadFolder name -> do
-    let folder = path/from-string name
-    listed <- fs/list folder
-    case listed of
-      Err _ -> do
-        complain verb (string/concat "cannot read " name)
-        server
-      Ok names -> do
-        let wanted = filter (string/has-suffix ".scsyndef") names
-        files <- read-all verb (map (\file -> path/join folder (path/from-string file)) wanted)
-        define server verb files
-  ForgetSynths name -> change-definitions server verb [name] []
-  ForgetAllSynths -> change-definitions server verb (table/keys server.families) []
-  AllocateBuffer buffer frames channels rate -> do
-    with-buffer server verb buffer (allocate-buffer server verb buffer frames channels rate)
-    server
-  FreeBuffer buffer -> do
-    with-buffer server verb buffer (clear-buffer server verb buffer)
-    server
-  ZeroBuffer buffer -> do
-    with-buffer server verb buffer (zero-buffer server buffer)
-    server
-  Generate buffer name arguments -> do
-    with-buffer server verb buffer (generate server verb buffer name arguments)
-    server
-  Complete _ -> server
-
--- | The contents of the files that can be read.
-read-all: I64 -> List Path -> [IO] List Bytes
-read-all verb paths = case paths of
+-- | The batches for some messages, and what each is for.
+plan: String -> Bool -> List Message -> List (Errand, Draft)
+plan client quiet messages = case messages of
   Nil -> []
-  Cons p others -> do
-    file <- fs/read p
-    later <- read-all verb others
-    case file of
-      Ok raw -> raw : later
-      Err _ -> do
-        complain verb (string/concat "cannot read " (path/to-string p))
-        later
+  Cons m others ->
+    let
+      asked = command/read m
+      drafts = map (\r -> (errand-for client asked.name quiet r, draft r.orders)) asked.requests
+    in append drafts (plan client (foldl quieter quiet asked.requests) others)
 
--- Definitions
-
--- | The templates that a definition makes, under their names.
-data Family = {
-  name: String,
-  versions: List (String, Ptr Template)
+errand-for: String -> String -> Bool -> Request -> Errand
+errand-for client name quiet r = Errand {
+  client,
+  name,
+  definition = string/concat-all (map (\o -> o.definition) r.orders),
+  quiet,
+  duty = Follow r.next
 }
 
-define: Server -> I64 -> List Bytes -> [IO, ..Engine] Server
-define server verb files = do
-  made <- compile-files server files
-  let names = map (\family -> family.name) made
-  if is-empty names then server
-    else change-definitions server verb (filter (\name -> table/lookup name server.families /= None) names) made
+-- | A client can turn off reports of failures for the rest of a bundle.
+quieter: Bool -> Request -> Bool
+quieter quiet r = case r.next of
+  Adjust (Errors n) -> if n == -1 then True else if n == -2 then False else quiet
+  _ -> quiet
 
-compile-files: Server -> List Bytes -> [IO, ..Engine] List Family
-compile-files server files = case files of
-  Nil -> []
-  Cons file others -> do
-    first <- case synthdef/decode file of
-      Ok defs -> compile-all server defs
-      Err problem -> do
-        console/print-line (string/concat "cannot read a synth definition: " (synthdef/problem-message problem))
-        []
-    later <- compile-files server others
-    append first later
+send: Server -> I64 -> List (Errand, Draft) -> [IO, ..Engine] Server
+send server time plans = do
+  made <- batch/pack time server.next-ticket (map (\(_, one) -> one) plans)
+  case made of
+    None -> server
+    Some packed -> do
+      left <- push server packed 1000
+      case left of
+        None -> foldl expect server (map (\(errand, _) -> errand) plans)
+        Some refused -> do
+          console/print-line "sc-cinch: the audio thread has stopped taking commands"
+          let first = parcel/open refused
+          count <- peek (record/remaining first)
+          discard first count
+          server
 
-compile-all: Server -> List SynthDef -> [IO, ..Engine] List Family
-compile-all server defs = case defs of
-  Nil -> []
-  Cons def others -> do
-    let name = synthdef/def-name def
-    made <- compile-versions server def ((name, synthdef/def-controls def) : synthdef/def-variants def) []
-    later <- compile-all server others
-    case made of
-      Ok versions -> Family { name, versions } : later
-      Err problem -> do
-        console/print-line (string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem])
-        later
+expect: Server -> Errand -> Server
+expect server errand = Server {
+  ..server,
+  errands = table/insert server.next-ticket errand server.errands,
+  next-ticket = word/add server.next-ticket 1,
+  unfinished = word/add server.unfinished (parts-of-jobs errand)
+}
 
--- | Make a template for a definition and for each of its variants.
-compile-versions: Server -> SynthDef -> List (String, List F32) -> List (String, Ptr Template) -> [IO, ..Engine] Result compile/Problem (List (String, Ptr Template))
-compile-versions server def wanted made = case wanted of
-  Nil -> Ok made
-  Cons (name, controls) others -> do
-    result <- compile/compile server.world server.state def controls
-    case result of
-      Err problem -> do
-        free-all (map (\(_, t) -> t) made)
-        Err problem
-      Ok t -> compile-versions server def others ((name, t) : made)
+parts-of-jobs: Errand -> I64
+parts-of-jobs errand = case errand.duty of
+  Retire _ -> 1
+  Report _ _ -> 1
+  Follow _ -> 0
+  Bury _ -> 0
 
-free-all: List (Ptr Template) -> [IO] Unit
-free-all templates = case templates of
+foreign import ccall "usleep" usleep: I64 -> [IO] I32
+
+-- | Put a parcel in the queue. If that is full, try again each millisecond.
+#[decreases(tries)]
+push: Server -> Parcel %1 -> I64 -> [IO, ..Engine] Option Parcel
+push server packed tries =
+  if word/gt tries 0 then do
+    queue <- peek (state/commands server.state)
+    left <- ring/send queue packed
+    case left of
+      None -> None
+      Some refused -> do
+        _ <- usleep 1000
+        push server refused (word/sub tries 1)
+  else Some packed
+
+#[decreases(count)]
+discard: Ptr Batch -> I64 -> [IO, ..Engine] Unit
+discard b count =
+  if word/gt count 0 then do
+    next <- peek (record/next b)
+    batch/dispose b
+    discard next (word/sub count 1)
+  else ()
+
+-- Taking batches back
+
+-- | Deal with everything that has come from the audio thread since the last time.
+attend: Server -> [IO, ..Engine] Server
+attend server = do
+  -- What happened to nodes was noted before the batches were given back, so with this
+  -- order clients hear about it before they get the replies.
+  back <- returns/collect server.state
+  queue <- peek (state/events server.state)
+  events <- event/take-all queue
+  lost <- event/take-lost queue
+  told <- tell-all server events
+  if lost > 0 then
+      console/print-line (string/concat-all ["sc-cinch: ", string/from-i64 lost, " notifications were dropped"])
+    else ()
+  next <- case back of
+    None -> told
+    Some returned -> do
+      let first = parcel/open returned
+      count <- peek (record/remaining first)
+      finish-each told first count
+  sweep next
+
+-- | Free every node, and tell the clients. The audio thread has to have stopped.
+shut-down: Server -> [IO, ..Engine] Server
+shut-down server = do
+  root <- peek (world/root server.world)
+  nodes/empty server.world server.state root
+  queue <- peek (state/events server.state)
+  events <- event/take-all queue
+  tell-all server events
+
+#[decreases(count)]
+finish-each: Server -> Ptr Batch -> I64 -> [IO, ..Engine] Server
+finish-each server b count =
+  if word/gt count 0 then do
+    following <- peek (record/next b)
+    ticket <- peek (record/ticket b)
+    let others = Server { ..server, errands = table/delete ticket server.errands }
+    next <- case table/lookup ticket server.errands of
+      Some errand -> finish (Server { ..others, unfinished = word/sub server.unfinished (parts-of-jobs errand) }) errand b
+      None -> others
+    batch/dispose b
+    finish-each next following (word/sub count 1)
+  else server
+
+finish: Server -> Errand -> Ptr Batch -> [IO, ..Engine] Server
+finish server errand b = do
+  lateness <- peek (record/lateness b)
+  outcome <- peek (record/outcome b)
+  culprit <- peek (record/culprit b)
+  if lateness > 0 && server.verbosity >= 0 then
+      console/print-line (string/concat "late " (reply/decimal 'f' 9 (div-f64 (i64-to-f64 lateness) 4294967296.0)))
+    else ()
+  case errand.duty of
+    Follow next -> do
+      warn-missing errand next b
+      case outcome of
+        Fine -> follow server errand next b
+        Cancelled -> server
+        _ -> explain server errand outcome culprit
+    Retire versions -> Server { ..server, retired = append server.retired versions }
+    Report address arguments -> do
+      swept <- sweep server
+      answer swept errand address arguments
+    Bury versions -> do
+      library/free versions
+      Server { ..server, labels = foldl (\labels v -> table/delete (address-of v) labels) server.labels versions }
+
+address-of: Version -> I64
+address-of v = distance (null ()) v.template
+
+follow: Server -> Errand -> Next -> Ptr Batch -> [IO, ..Engine] Server
+follow server errand next b = case next of
+  Nothing -> server
+  WarnMissing -> server
+  Reply address parts -> do
+    found <- batch/answers b
+    let definitions = saturating-i64-to-i32 (library/definition-count server.library)
+    id <- batch/first-id b
+    answer server errand address (reply/fill parts found (saturating-i64-to-i32 id) definitions)
+  ReplyTree detailed -> do
+    found <- batch/answers b
+    let flag = Integer (if detailed then 1 else 0)
+    answer server errand "/g_queryTree.reply" (flag : reply/tree (label-of server) detailed found)
+  PrintTree _ -> do
+    found <- batch/answers b
+    console/print (reply/tree-text (label-of server) found)
+    server
+  Begin job completion -> begin server errand job completion
+  Adjust setting -> case setting of
+    Errors n -> Server { ..server, loud = if n == 0 then False else if n == 1 then True else server.loud }
+    Dumping n -> Server { ..server, dumping = n }
+    Quit -> do
+      told <- answer server errand "/done" [Text errand.name]
+      Server { ..told, finished = True }
+  Refuse refusal -> do
+    let reason = reply/refusal-text refusal
+    let note = case refusal of
+          NoSuchCommand _ -> Some (string/concat-all ["FAILURE IN SERVER: ", errand.name, " ", reason])
+          _ -> None
+    complain server errand reason [] note
+
+label-of: Server -> I64 -> Label
+label-of server address =
+  maybe (Label { name = "?", controls = table/empty }) (\label -> label) (table/lookup address server.labels)
+
+-- | A list of nodes can have some that do not exist.
+warn-missing: Errand -> Next -> Ptr Batch -> [IO, ..Engine] Unit
+warn-missing errand next b = case next of
+  WarnMissing -> do
+    found <- batch/answers b
+    if errand.quiet then () else warn-each (filter (\entry -> entry.whole /= 0) found)
+  _ -> ()
+
+warn-each: List reply/Answer -> [IO] Unit
+warn-each entries = case entries of
   Nil -> ()
-  Cons t others -> do
-    allocation/free t
-    free-all others
+  Cons entry others -> do
+    console/print-line (string/concat-all ["Warning Node ", string/from-i64 entry.index, " not found"])
+    warn-each others
 
--- | Take some definitions away and add others. Synths that use the old templates
--- carry on, and the last one to end lets their memory go.
-change-definitions: Server -> I64 -> List String -> List Family -> [IO, ..Engine] Server
-change-definitions server verb leaving arriving = do
-  let going = concat-map (\name -> maybe [] (\ns -> ns) (table/lookup name server.families)) leaving
-  let numbers = map compile/name-number going
-  let retired = filter-map (\n -> table/lookup n server.templates) numbers
-  let kept = foldl (\found n -> table/delete n found) server.templates numbers
-  let versions = concat-map (\family -> family.versions) arriving
-  let templates = foldl (\found (name, t) -> table/insert (compile/name-number name) t found) kept versions
-  let families = foldl
-        (\found family -> table/insert family.name (map (\(name, _) -> name) family.versions) found)
-        (foldl (\found name -> table/delete name found) server.families leaving)
-        arriving
-  let entries = table/to-list templates
-  let count = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat entries))
-  pairs <- allocation/allocate (word/mul count 16)
-  write-pairs pairs entries
-  tell server verb [order SwapTemplates count] (Retiring pairs retired)
-  Server { ..server, templates, families }
+-- Replies
 
-write-pairs: Ptr Anything -> List (I64, Ptr Template) -> Engine Unit
-write-pairs p entries = case entries of
+-- | More than fits in a packet.
+largest-reply: Nat
+largest-reply = 65507
+
+answer: Server -> Errand -> String -> List Argument -> [IO] Server
+answer server errand address arguments =
+  if errand.client == "" then server
+  else do
+    let raw = osc/encode address arguments
+    if bytes/len raw > largest-reply then complain server errand "buffer overflow" [] None
+      else Server { ..server, outbox = (errand.client, raw) : server.outbox }
+
+explain: Server -> Errand -> Outcome -> I64 -> [IO] Server
+explain server errand outcome culprit = do
+  case outcome of
+    NoSuchTemplate ->
+      if errand.quiet || not server.loud then ()
+        else console/print-line (string/concat-all ["*** ERROR: SynthDef ", errand.definition, " not found"])
+    _ -> ()
+  complain server errand (reply/outcome-text outcome culprit) [] None
+
+-- | Tell the client about a failure, and print it. `note` is what to print if that
+-- is something else.
+complain: Server -> Errand -> String -> List Argument -> Option String -> [IO] Server
+complain server errand reason details note =
+  if errand.quiet || not server.loud then server
+  else do
+    console/print-line (maybe (string/concat-all ["FAILURE IN SERVER ", errand.name, " ", reason]) (\line -> line) note)
+    if errand.client == "" then server
+      else do
+        let raw = osc/encode "/fail" (Text errand.name : Text reason : details)
+        Server { ..server, outbox = (errand.client, raw) : server.outbox }
+
+-- | Tell every member about what happened.
+tell-all: Server -> List Event -> [IO] Server
+tell-all server events = case events of
+  Nil -> server
+  Cons (Printed text) others -> do
+    console/print text
+    tell-all server others
+  Cons happened others -> tell-all (tell server (reply/event-message happened)) others
+
+tell: Server -> Option (String, List Argument) -> Server
+tell server message = case message of
+  None -> server
+  Some (address, arguments) ->
+    if is-empty server.members then server
+    else
+      let raw = osc/encode address arguments
+      in Server { ..server, outbox = foldl (\outbox m -> (m.client, raw) : outbox) server.outbox server.members }
+
+-- Jobs
+
+begin: Server -> Errand -> Job -> Option Bytes -> [IO, ..Engine] Server
+begin server errand job completion = case job of
+  Sync n -> conclude server errand [] (Some ("/synced", [Integer (saturating-i64-to-i32 n)]))
+  Notify on wanted -> if on then join server errand wanted else leave server errand
+  _ -> do
+    (changed, product) <- library/run server.library job
+    print-each product.notes
+    let labels = foldl (\found v -> table/insert (address-of v) v.label found) server.labels product.arrived
+    let next = Server { ..server, library = changed, labels }
+    case product.failure of
+      Some failure -> complain next errand failure.reason [] failure.note
+      None -> do
+        let swap = case product.swap of
+              None -> []
+              Some (what, memory) -> [(Errand { ..errand, duty = Retire product.retired }, Draft { orders = [what], brings = Some memory })]
+        after <- completing errand completion
+        conclude next errand (append swap after) (done errand job)
+
+-- | The batches for a completion message.
+completing: Errand -> Option Bytes -> [IO] List (Errand, Draft)
+completing errand completion = case completion of
+  None -> []
+  Some raw -> case osc/packet raw of
+    Ok packet -> plan errand.client errand.quiet (osc/messages packet)
+    Err cause -> do
+      console/print-line (string/concat "a completion message is damaged: " (reader/describe cause))
+      []
+
+-- | Send what follows from a job, and then the reply that says that it is finished.
+-- The reply can go at once if nothing has to come before it.
+conclude: Server -> Errand -> List (Errand, Draft) -> Option (String, List Argument) -> [IO, ..Engine] Server
+conclude server errand before last = case last of
+  None -> send server server.now before
+  Some (address, arguments) ->
+    if is-empty before && server.unfinished == 0 then answer server errand address arguments
+    else send server server.now (append before [(Errand { ..errand, duty = Report address arguments }, draft [])])
+
+-- | What tells the client that a job is finished, for the commands that do that.
+done: Errand -> Job -> Option (String, List Argument)
+done errand job =
+  let
+    finished = \details -> Some ("/done", Text errand.name : details)
+    with-buffer = \i -> finished [Integer (saturating-i64-to-i32 i)]
+  in case job of
+    DefineSynths _ -> finished []
+    LoadSynths _ -> finished []
+    LoadFolder _ -> finished []
+    AllocateBuffer i _ _ _ -> with-buffer i
+    FreeBuffer i -> with-buffer i
+    ZeroBuffer i -> with-buffer i
+    Generate i _ _ -> with-buffer i
+    ForgetSynths _ -> None
+    ForgetAllSynths -> None
+    Sync _ -> None
+    Notify _ _ -> None
+
+print-each: List String -> [IO] Unit
+print-each lines = case lines of
   Nil -> ()
-  Cons (name, t) others -> do
-    poke (offset p 0) name
-    poke (offset p 8) t
-    write-pairs (offset p 16) others
+  Cons line others -> do
+    console/print-line line
+    print-each others
 
--- Buffers
+-- Members
 
-foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
-foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
-foreign import ccall "plugins_has_generator" plugins-has-generator: I64 -> I64 -> [IO] I64
+-- | A client can ask for an ID, and gets that one if it is free.
+join: Server -> Errand -> Option I64 -> [IO, ..Engine] Server
+join server errand wanted = case find-member errand.client server.members of
+  Some m -> complain server errand "notify: already registered\n" [Integer m.id] (Some "/notify : already registered")
+  None -> case choose-id wanted server.free-ids of
+    None -> complain server errand "too many users\n" [] (Some "too many users")
+    Some id -> do
+      let member = Member { client = errand.client, id = saturating-i64-to-i32 id }
+      let next = Server {
+            ..server,
+            members = append server.members [member],
+            free-ids = filter (\other -> other /= id) server.free-ids
+          }
+      conclude next errand [] (Some ("/done", [Text errand.name, Integer member.id, Integer (saturating-i64-to-i32 server.most-members)]))
 
-with-buffer: Server -> I64 -> I64 -> ([IO, ..Engine] Unit) -> [IO, ..Engine] Unit
-with-buffer server verb i action = do
-  count <- peek (world/buffer-count server.world)
-  if i >= 0 && i < word/of-u32 count then action else complain verb "buffer number out of range"
+choose-id: Option I64 -> List I64 -> Option I64
+choose-id wanted free = case free of
+  Nil -> None
+  Cons first _ -> case wanted of
+    Some id -> if any (\other -> other == id) free then Some id else Some first
+    None -> Some first
 
--- | The control side's own record of a buffer, which generators work on.
-mirror-of: Server -> I64 -> Engine (Ptr Buffer)
-mirror-of server i = do
-  mirror <- peek (world/buffer-mirror server.world)
-  offset mirror (word/mul i buffer/size)
+leave: Server -> Errand -> [IO, ..Engine] Server
+leave server errand = case find-member errand.client server.members of
+  None -> complain server errand "not registered\n" [] (Some "not registered")
+  Some member -> do
+    let next = Server {
+          ..server,
+          members = filter (\m -> m.client /= errand.client) server.members,
+          free-ids = append server.free-ids [i32-to-i64 member.id]
+        }
+    conclude next errand [] (Some ("/done", [Text errand.name]))
 
-allocate-buffer: Server -> I64 -> I64 -> I64 -> I64 -> F64 -> [IO, ..Engine] Unit
-allocate-buffer server verb i frames channels rate = do
-  new <- allocation/allocate buffer/size
-  own-rate <- peek (world/sample-rate server.world)
-  let (Ptr address) = new
-  made <- if channels >= 1 && frames >= 1 && frames <= word/div 2147483647 channels then
-      buffer-allocate address channels frames (if fgt-f64 rate 0.0 then rate else own-rate)
-    else 0
-  if word/eq made 0 then do
-      console/print-line (string/concat (verb-text verb) ": memory allocation failed")
-      allocation/free new
-    else replace-buffer server verb i new
+find-member: String -> List Member -> Option Member
+find-member client members = case filter (\m -> m.client == client) members of
+  Cons m _ -> Some m
+  Nil -> None
 
-clear-buffer: Server -> I64 -> I64 -> [IO, ..Engine] Unit
-clear-buffer server verb i = do
-  empty <- allocation/allocate buffer/size
-  mirror <- mirror-of server i
-  samples <- peek (buffer/contents mirror)
-  rate <- peek (world/sample-rate server.world)
-  if is-null samples then ()
-    else do
-      -- A buffer that has been freed keeps the server's rate.
-      poke (buffer/sample-rate empty) rate
-      poke (buffer/sample-duration empty) (div-f64 1.0 rate)
-  replace-buffer server verb i empty
+-- Clearing up
 
--- | Give the audio side a new buffer. The old one is freed when the order comes
--- back.
-replace-buffer: Server -> I64 -> I64 -> Ptr Buffer -> [IO, ..Engine] Unit
-replace-buffer server verb i new = do
-  mirror <- mirror-of server i
-  copy mirror new buffer/size
-  tell server verb [order SwapBuffer i] (Carrying (cast new))
+-- | Look for retired templates whose last synth has ended. A list of nodes that is on
+-- its way back can still refer to one, so its memory has to wait until everything sent
+-- so far has come back.
+sweep: Server -> [IO, ..Engine] Server
+sweep server =
+  if is-empty server.retired then server
+  else do
+    (unused, used) <- sort-out server.retired
+    if is-empty unused then server
+      else do
+        let next = foldl tell-removed (Server { ..server, retired = used }) unused
+        send next next.now [(Errand { client = "", name = "", definition = "", quiet = True, duty = Bury unused }, draft [])]
 
-zero-buffer: Server -> I64 -> Engine Unit
-zero-buffer server i = do
-  mirror <- mirror-of server i
-  samples <- peek (buffer/contents mirror)
-  count <- peek (buffer/samples mirror)
-  if is-null samples then () else clear samples (word/mul (word/of-i32 count) 4)
+sort-out: List Version -> Engine (List Version, List Version)
+sort-out versions = case versions of
+  Nil -> ([], [])
+  Cons v others -> do
+    used <- library/in-use v
+    (unused, still-used) <- sort-out others
+    if used then (unused, v : still-used) else (v : unused, still-used)
 
-generate: Server -> I64 -> I64 -> String -> Bytes -> [IO, ..Engine] Unit
-generate server verb i name arguments = do
-  let raw = string/to-bytes name
-  known <- plugins-has-generator (bytes/bytes-data raw) (bytes/len-i64 raw)
-  mirror <- mirror-of server i
-  samples <- peek (buffer/samples mirror)
-  -- The generators work out sizes in bytes as 32-bit numbers.
-  if word/eq known 0 then complain verb "buf gen routine not found"
-    else if word/of-i32 samples >= 536870912 then complain verb "the buffer is too big"
-    else do
-      new <- allocation/allocate buffer/size
-      copy new mirror buffer/size
-      before <- peek (buffer/contents new)
-      let (Ptr world) = server.world
-      let (Ptr address) = new
-      buffer-generate
-        world address
-        (bytes/bytes-data raw) (bytes/len-i64 raw) (bytes/bytes-data arguments) (bytes/len-i64 arguments)
-      console/keep raw
-      console/keep arguments
-      after <- peek (buffer/contents new)
-      -- Most generators fill the buffer that they are given. Then there is nothing to
-      -- exchange.
-      if word/eq (distance before after) 0 then allocation/free new
-        else replace-buffer server verb i new
+tell-removed: Server -> Version -> Server
+tell-removed server v = if v.is-announced then tell server (Some ("/d_removed", [Text v.label.name])) else server

@@ -8,7 +8,7 @@ import reader as reader
 import text/binary (u32, u64, BigEndian)
 
 export Address (..), Argument (..), Message (..), Packet (..)
-export packet, messages, address-text, encode-arguments
+export packet, messages, address-text, encode, encode-arguments
 
 -- | A command can be given by name or by number.
 data Address
@@ -132,7 +132,12 @@ argument-of tag input =
   else if tag == 'F' || tag == 'N' then Ok (Integer 0, input)
   else Err (Unsupported (string/concat "the type tag " (char-string tag)))
 
--- Encoding, for the arguments that go on to a plugin
+-- Encoding
+
+-- | A message as it goes over the network.
+encode: String -> List Argument -> Bytes
+encode address arguments =
+  build/concat [padded (string/to-bytes address), encode-arguments arguments]
 
 -- | The type tags and data of some arguments.
 encode-arguments: List Argument -> Bytes

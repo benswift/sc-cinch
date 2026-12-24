@@ -7,11 +7,13 @@ import abi/rate as rate
 import abi/types
 import abi/world as world
 import allocation as allocation
+import event as event
 import memory
 import nodes as nodes
-import notice as notice
 import options (Options)
 import pool as pool
+import ring as ring
+import schedule as schedule
 import state as state
 import tree as tree
 import word as word
@@ -21,8 +23,17 @@ export build
 foreign import ccall "plugins_table" plugins-table: [IO] I64
 foreign import ccall "random_start" random-start: I64 -> I64 -> [IO] Unit
 
-notice-limit: I64
-notice-limit = 1024
+-- | How many parcels can be on their way to the audio thread.
+command-limit: I64
+command-limit = 8192
+
+-- | How many parcels can be waiting for their time.
+schedule-limit: I64
+schedule-limit = 16384
+
+-- | How many bytes of events there can be for the control side to read.
+event-room: I64
+event-room = 1048576
 
 -- | Make a world with nothing in it but the root group, or null if there is not
 -- enough memory. The plugins have to be loaded first.
@@ -43,10 +54,13 @@ build o real-time sample-rate = do
   index <- allocation/allocate (word/mul index-size 8)
   memory <- allocation/allocate pool-size
   scratch <- allocation/allocate (word/mul (word/mul o.wire-buffers (word/align-up block 16)) 4)
-  notices <- allocation/allocate (word/mul notice-limit notice/entry-size)
+  commands <- allocation/allocate (ring/size-for command-limit)
+  waiting <- allocation/allocate (schedule/size-for schedule-limit)
+  events <- allocation/allocate (event/size-for event-room)
   let missing = is-null w || is-null s || is-null audio || is-null control || is-null audio-touched || is-null control-touched
-  let missing-more = is-null buffers || is-null mirror || is-null generators || is-null index || is-null memory || is-null scratch || is-null notices
-  if missing || missing-more then null ()
+  let missing-more = is-null buffers || is-null mirror || is-null generators || is-null index || is-null memory || is-null scratch
+  let missing-queue = is-null commands || is-null waiting || is-null events
+  if missing || missing-more || missing-queue then null ()
     else do
       poke (world/state w) s
       table <- plugins-table
@@ -81,11 +95,15 @@ build o real-time sample-rate = do
       poke (state/index s) index
       poke (state/index-mask s) (word/sub index-size 1)
       poke (state/node-limit s) o.nodes
-      poke (state/next-id s) (-1000)
+      poke (state/next-id s) (-16)
       poke (state/scratch s) scratch
       poke (state/scratch-count s) o.wire-buffers
-      poke (state/notices s) notices
-      poke (state/notice-limit s) notice-limit
+      ring/start commands command-limit
+      poke (state/commands s) commands
+      schedule/start waiting schedule-limit
+      poke (state/waiting s) waiting
+      event/start events event-room
+      poke (state/events s) events
       root <- nodes/make-group w s
       if is-null root then null ()
         else do

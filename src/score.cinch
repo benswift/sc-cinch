@@ -1,6 +1,7 @@
 -- Score files: OSC bundles in order of time, each after its size.
 
 import data/bytes as bytes
+import data/list (concat)
 import osc (Message, Packet, Single, Bundle)
 import osc as osc
 import reader (Input, Malformed)
@@ -35,4 +36,14 @@ packets-from limit input =
 events-of: I64 -> Packet -> List Event
 events-of now packet = case packet of
   Single m -> [Event { time = now, messages = [m] }]
-  Bundle time packets -> concat-map (events-of (wrapping-u64-to-i64 time)) packets
+  Bundle time packets -> events-in (wrapping-u64-to-i64 time) packets []
+
+-- | Messages that follow one another in a bundle belong to one event. `before` has
+-- those that came just before, newest first.
+events-in: I64 -> List Packet -> List Message -> List Event
+events-in time packets before =
+  let done = if is-empty before then [] else [Event { time, messages = reverse before }] in
+  case packets of
+    Nil -> done
+    Cons (Single m) others -> events-in time others (m : before)
+    Cons inner others -> concat [done, events-of time inner, events-in time others []]

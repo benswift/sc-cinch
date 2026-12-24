@@ -1,0 +1,73 @@
+-- What a client's message asks for.
+
+import order (Order)
+import osc (Argument)
+
+export Request (..), Next (..), Part (..), Job (..), Setting (..), Refusal (..)
+
+-- | Some orders for the audio thread, and what to do when they have been carried out.
+-- Even a message that has nothing to do with the audio thread goes there and back, so
+-- that answers come in the order of the questions.
+data Request = {
+  orders: List Order,
+  next: Next
+}
+
+data Next
+  | Nothing
+  -- | Say which of the nodes in the orders did not exist.
+  | WarnMissing
+  -- | Reply with what the orders found out. This is the address of the reply and its
+  -- arguments.
+  | Reply String (List Part)
+  -- | Reply with what is in a group, and maybe the values of controls.
+  | ReplyTree Bool
+  | PrintTree Bool
+  -- | Do something that the audio thread must not wait for, and then carry out the
+  -- completion message, if there is one.
+  | Begin Job (Option Bytes)
+  | Adjust Setting
+  | Refuse Refusal
+
+-- | An argument of a reply. It is known already, or it is the next thing that the
+-- orders found.
+data Part
+  | Given Argument
+  -- | The ID of the node or buffer that the question was about.
+  | FoundId
+  | FoundInteger
+  | FoundNumber
+  | FoundPrecise
+  -- | How many synth definitions there are.
+  | DefinitionCount
+
+data Job
+  | DefineSynths Bytes
+  | LoadSynths String
+  | LoadFolder String
+  | ForgetSynths (List String)
+  | ForgetAllSynths
+  -- | A buffer, its frames and channels, and its sample rate, which is zero if it is
+  -- the server's.
+  | AllocateBuffer I64 I64 I64 F64
+  | FreeBuffer I64
+  | ZeroBuffer I64
+  | Generate I64 String Bytes
+  -- | Nothing but a reply, once everything before it is done.
+  | Sync I64
+  -- | Start or stop telling the client about nodes. It can ask for an ID.
+  | Notify Bool (Option I64)
+
+data Setting
+  | Errors I64
+  | Dumping I64
+  | Quit
+
+data Refusal
+  | NoSuchCommand String
+  | WrongArguments
+  | WrongPlace I64
+  -- | A client asked for no numbers, or fewer than none.
+  | WrongCount
+  -- | More than fit in a reply.
+  | TooManyNumbers

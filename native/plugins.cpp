@@ -6,6 +6,7 @@
 // registry of what they define, the function table, and a small function for
 // each kind of pointer that the engine calls. The engine is in src/.
 
+#include "audio_thread.hpp"
 #include "kind.hpp"
 #include "sc_msg_iter.h"
 
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
@@ -35,16 +37,11 @@ void engine_empty_group(Group* group);
 void engine_done(Unit* unit, int64_t action);
 int64_t engine_find_node(World* world, int64_t id);
 int64_t engine_find_synth(World* world, int64_t id);
+void engine_trigger(Node* node, int64_t id, float value);
+void engine_reply(
+    Node* node, int64_t id, const char* address, int64_t length, const float* values, int64_t count);
+void engine_print(World* world, const char* text, int64_t length);
 }
-
-// The audio thread will call these. Until there is one, this keeps them in the
-// program, where the tests check them.
-extern "C" {
-void engine_run(World* world);
-void engine_execute(World* world, void* batch);
-}
-__attribute__((used, retain)) static void* const kept[]
-    = { reinterpret_cast<void*>(engine_run), reinterpret_cast<void*>(engine_execute) };
 
 extern "C" int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate);
 
@@ -55,6 +52,25 @@ std::unordered_map<std::string, UnitDef> units;
 std::unordered_map<std::string, BufGenFunc> generators;
 std::mutex non_real_time;
 InterfaceTable table;
+thread_local World* running_world = nullptr;
+
+// Time
+
+timespec read_clock(clockid_t clock)
+{
+    timespec time { };
+    clock_gettime(clock, &time);
+    return time;
+}
+
+double between(const timespec& from, const timespec& to)
+{
+    return static_cast<double>(to.tv_sec - from.tv_sec)
+        + 1e-9 * static_cast<double>(to.tv_nsec - from.tv_nsec);
+}
+
+const timespec program_start = read_clock(CLOCK_REALTIME);
+const timespec steady_start = read_clock(CLOCK_MONOTONIC);
 
 // Lookup tables
 
@@ -104,7 +120,14 @@ int print(const char* format, ...)
 {
     va_list arguments;
     va_start(arguments, format);
-    const int count = std::vprintf(format, arguments);
+    int count = 0;
+    if (running_world) {
+        char text[1024];
+        count = std::vsnprintf(text, sizeof text, format, arguments);
+        engine_print(running_world, text, std::clamp(count, 0, static_cast<int>(sizeof text) - 1));
+    } else {
+        count = std::vprintf(format, arguments);
+    }
     va_end(arguments);
     return count;
 }
@@ -178,8 +201,10 @@ void fill_interface()
         = [](World* world, int id) { return reinterpret_cast<Node*>(engine_find_node(world, id)); };
     table.fGetGraph
         = [](World* world, int id) { return reinterpret_cast<Graph*>(engine_find_synth(world, id)); };
-    table.fSendTrigger = [](Node*, int, float) { };
-    table.fSendNodeReply = [](Node*, int, const char*, int, const float*) { };
+    table.fSendTrigger = [](Node* node, int id, float value) { engine_trigger(node, id, value); };
+    table.fSendNodeReply = [](Node* node, int id, const char* address, int count, const float* values) {
+        engine_reply(node, id, address, static_cast<int64_t>(std::strlen(address)), values, count);
+    };
 
     table.fSendMsgFromRT = no_message;
     table.fSendMsgToRT = no_message;
@@ -220,6 +245,12 @@ bool load(const std::string& path)
 }
 
 } // namespace
+
+void audio_thread_enter(World* world)
+{
+    flush_tiny_numbers();
+    running_world = world;
+}
 
 extern "C" {
 
@@ -310,13 +341,27 @@ int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double
     return 1;
 }
 
-// Treat numbers too small for full precision as zero, on this thread. Arithmetic on
-// them is slow, and the end of every echo is made of them.
 void flush_tiny_numbers()
 {
     _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
     _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 }
+
+double wall_seconds() { return between(program_start, read_clock(CLOCK_REALTIME)); }
+
+double steady_seconds() { return between(steady_start, read_clock(CLOCK_MONOTONIC)); }
+
+// When the program started, as OSC gives times: units of 2^-32 seconds since the
+// start of 1900.
+int64_t start_stamp()
+{
+    const uint64_t seconds = static_cast<uint64_t>(program_start.tv_sec) + 2208988800u;
+    const uint64_t fraction = (static_cast<uint64_t>(program_start.tv_nsec) << 32) / 1000000000u;
+    return static_cast<int64_t>((seconds << 32) + fraction);
+}
+
+// Write out each line as it ends, for a program that reads what this one prints.
+void console_by_line() { std::setvbuf(stdout, nullptr, _IOLBF, 0); }
 
 void console_write(const char* text, int64_t length)
 {

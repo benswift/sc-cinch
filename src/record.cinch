@@ -2,24 +2,25 @@
 --
 -- The control side checks a message and writes it into a batch of these records.
 -- Names have become numbers by then. The audio thread carries the records out in
--- order and stops at the first that fails. It then gives the batch back, with
--- anything it replaced, for the control side to free.
+-- order and stops at the first that fails. The batch then goes back to the control
+-- side, with how it went, the answers to questions, and anything it replaced.
 
 import abi/types
 import memory
 import word as word
 
-export Batch, Record, Assign, Operation (..), Place (..), Source (..)
+export Batch, Record, Assign, Operation (..), Place (..), Source (..), Outcome (..)
 export batch-size, header-size, assign-size
-export time, length, records, following
-export operation, verb, id, place, target, pointer, count, label, assigns
-export source, name, index, number, bus
+export time, length, next, remaining, ticket, outcome, culprit, lateness, records, following
+export operation, used, id, place, target, pointer, count, label, assigns
+export source, extra, name, precise, index, number, bus, missing
 
 opaque type Batch: Type
 
 opaque type Record: Type
 
--- | One control, bus, sample, node or template that a command is about.
+-- | One control, bus, sample or node that a command is about, or one part of the
+-- answer to a question.
 opaque type Assign: Type
 
 data Operation
@@ -41,6 +42,16 @@ data Operation
   | FillSamples
   | SwapBuffer
   | SwapTemplates
+  | ForgetTemplate
+  | ForgetTemplates
+  | ClearSchedule
+  | DescribeNode
+  | ReadControls
+  | ReadBuses
+  | ReadSamples
+  | ReadBuffer
+  | ReadStatus
+  | ListTree
 
 -- | Where to put a node, relative to a target. These are the add actions of the
 -- server's commands, in order.
@@ -57,6 +68,27 @@ data Source
   | ControlBus
   | AudioBus
 
+-- | How a batch went.
+data Outcome
+  | Fine
+  | NoSuchNode
+  | NoSuchGroup
+  | NoSuchTarget
+  | NoSuchTemplate
+  | DuplicateId
+  | ReservedId
+  | TooManyNodes
+  | NoMemory
+  | OutOfRange
+  | BesideRoot
+  | InsideItself
+  -- | The answer needs more room than the batch has.
+  | TooLong
+  -- | There were too many batches waiting for their time.
+  | NotScheduled
+  -- | It was taken off the schedule before its time.
+  | Cancelled
+
 batch-size: I64
 batch-size = 64
 
@@ -68,13 +100,36 @@ assign-size = 32
 
 -- Batches
 
--- | When to carry the batch out.
+-- | When to carry the batch out, or zero for as soon as possible.
 time: Ptr Batch -> Ptr I64
 time b = offset b 0
 
 -- | How many records there are.
 length: Ptr Batch -> Ptr I64
 length b = offset b 8
+
+-- | The batch to carry out straight after this one.
+next: Ptr Batch -> Ptr (Ptr Batch)
+next b = offset b 16
+
+-- | How many batches there are from this one on, following `next`.
+remaining: Ptr Batch -> Ptr I64
+remaining b = offset b 24
+
+-- | The number by which the control side knows what the batch is for.
+ticket: Ptr Batch -> Ptr I64
+ticket b = offset b 32
+
+outcome: Ptr Batch -> Ptr Outcome
+outcome b = offset b 40
+
+-- | The ID of the node, group or whatever else it was that made the batch fail.
+culprit: Ptr Batch -> Ptr I64
+culprit b = offset b 48
+
+-- | How long after its time the batch arrived, or zero.
+lateness: Ptr Batch -> Ptr I64
+lateness b = offset b 56
 
 records: Ptr Batch -> Ptr Record
 records b = offset b batch-size
@@ -90,9 +145,9 @@ following r = do
 operation: Ptr Record -> Ptr Operation
 operation r = offset r 0
 
--- | The number of the server command, for messages about failures.
-verb: Ptr Record -> Ptr I64
-verb r = offset r 8
+-- | How many of the assigns an answer took up.
+used: Ptr Record -> Ptr I64
+used r = offset r 8
 
 id: Ptr Record -> Ptr I64
 id r = offset r 16
@@ -122,9 +177,17 @@ assigns r = offset r header-size
 source: Ptr Assign -> Ptr Source
 source a = offset a 0
 
+-- | How many entries for controls come after this one, in a list of nodes.
+extra: Ptr Assign -> Ptr I64
+extra a = offset a 0
+
 -- | The control's name as a number, or -1 if only `index` identifies it.
 name: Ptr Assign -> Ptr I64
 name a = offset a 8
+
+-- | The same place, for an answer that needs double precision.
+precise: Ptr Assign -> Ptr F64
+precise a = offset a 8
 
 -- | The index of a control or bus, counted from the named control if there is one,
 -- or whatever else the command needs a list of.
@@ -136,6 +199,10 @@ number a = offset a 24
 
 bus: Ptr Assign -> Ptr I32
 bus a = offset a 28
+
+-- | Set if a node in a list does not exist.
+missing: Ptr Assign -> Ptr I32
+missing a = offset a 28
 
 operation-of: I64 -> Operation
 operation-of word = case word of
@@ -156,7 +223,17 @@ operation-of word = case word of
   14 -> SetSamples
   15 -> FillSamples
   16 -> SwapBuffer
-  _ -> SwapTemplates
+  17 -> SwapTemplates
+  18 -> ForgetTemplate
+  19 -> ForgetTemplates
+  20 -> ClearSchedule
+  21 -> DescribeNode
+  22 -> ReadControls
+  23 -> ReadBuses
+  24 -> ReadSamples
+  25 -> ReadBuffer
+  26 -> ReadStatus
+  _ -> ListTree
 
 operation-word: Operation -> I64
 operation-word o = case o of
@@ -178,6 +255,16 @@ operation-word o = case o of
   FillSamples -> 15
   SwapBuffer -> 16
   SwapTemplates -> 17
+  ForgetTemplate -> 18
+  ForgetTemplates -> 19
+  ClearSchedule -> 20
+  DescribeNode -> 21
+  ReadControls -> 22
+  ReadBuses -> 23
+  ReadSamples -> 24
+  ReadBuffer -> 25
+  ReadStatus -> 26
+  ListTree -> 27
 
 instance Stored Operation
   peek p = do
@@ -226,4 +313,47 @@ instance Stored Source
     word <- peek (cast p: Ptr I64)
     source-of word
   poke p x = poke (cast p: Ptr I64) (source-word x)
+  stride _ = 8
+
+outcome-of: I64 -> Outcome
+outcome-of word = case word of
+  0 -> Fine
+  1 -> NoSuchNode
+  2 -> NoSuchGroup
+  3 -> NoSuchTarget
+  4 -> NoSuchTemplate
+  5 -> DuplicateId
+  6 -> ReservedId
+  7 -> TooManyNodes
+  8 -> NoMemory
+  9 -> OutOfRange
+  10 -> BesideRoot
+  11 -> InsideItself
+  12 -> TooLong
+  13 -> NotScheduled
+  _ -> Cancelled
+
+outcome-word: Outcome -> I64
+outcome-word o = case o of
+  Fine -> 0
+  NoSuchNode -> 1
+  NoSuchGroup -> 2
+  NoSuchTarget -> 3
+  NoSuchTemplate -> 4
+  DuplicateId -> 5
+  ReservedId -> 6
+  TooManyNodes -> 7
+  NoMemory -> 8
+  OutOfRange -> 9
+  BesideRoot -> 10
+  InsideItself -> 11
+  TooLong -> 12
+  NotScheduled -> 13
+  Cancelled -> 14
+
+instance Stored Outcome
+  peek p = do
+    word <- peek (cast p: Ptr I64)
+    outcome-of word
+  poke p x = poke (cast p: Ptr I64) (outcome-word x)
   stride _ = 8

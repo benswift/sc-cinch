@@ -6,12 +6,18 @@
 import memory
 import word as word
 
-export find
+export find, position
 
 -- | The value that goes with a key, or -1. The table is pairs of words, a key and
 -- then its value, in order of the keys.
 find: Ptr I64 -> I64 -> I64 -> Engine I64
-find pairs count key = search pairs key 0 count
+find pairs count key = do
+  i <- position pairs count key
+  if word/lt i 0 then -1 else load pairs (word/add (word/mul i 2) 1)
+
+-- | Which pair has a key, counted from zero, or -1.
+position: Ptr I64 -> I64 -> I64 -> Engine I64
+position pairs count key = search pairs key 0 count
 
 #[decreases(high - low)]
 search: Ptr I64 -> I64 -> I64 -> I64 -> Engine I64
@@ -21,7 +27,7 @@ search pairs key low high =
   -- so that the range shrinks.
   if word/le low middle && word/lt middle high then do
     found <- load pairs (word/mul middle 2)
-    if word/eq found key then load pairs (word/add (word/mul middle 2) 1)
+    if word/eq found key then middle
       else if word/lt found key then search pairs key (word/add middle 1) high
       else search pairs key low middle
   else -1

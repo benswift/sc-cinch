@@ -1,0 +1,195 @@
+-- What the audio thread does.
+--
+-- The sound card's driver calls `period` when it needs some samples. For each
+-- block in the period, the engine takes in the commands that have arrived, carries
+-- out those that are due, and runs the synths.
+
+import abi/types
+import abi/world as world
+import block as block
+import data/machine
+import data/option
+import execute as execute
+import memory
+import parcel (Parcel)
+import parcel as parcel
+import record (NotScheduled)
+import record as record
+import returns as returns
+import ring (Ring)
+import ring as ring
+import schedule (Schedule)
+import schedule as schedule
+import state as state
+import word as word
+
+export attend, period, second
+
+-- | Times are in units of 2^-32 seconds. This is how many there are in a second.
+second: F64
+second = 4294967296.0
+
+-- | Take in the commands that have arrived, and carry out those that are due by the
+-- end of a block. `pace` is how many samples there are in each unit of time.
+attend: Ptr World -> Ptr State -> I64 -> I64 -> F64 -> Engine Unit
+attend w s start end pace = do
+  commands <- peek (state/commands s)
+  waiting <- peek (state/waiting s)
+  places <- peek (ring/limit commands)
+  take-in w s commands waiting start pace places
+  count <- peek (schedule/length waiting)
+  carry-out-due w s waiting start end pace count
+
+-- | Commands that are already due are carried out in the order that they came. The
+-- others go on the schedule.
+#[decreases(steps)]
+take-in: Ptr World -> Ptr State -> Ptr Ring -> Ptr Schedule -> I64 -> F64 -> I64 -> Engine Unit
+take-in w s commands waiting start pace steps =
+  if word/gt steps 0 then do
+    arrived <- ring/receive commands
+    case arrived of
+      None -> ()
+      Some commanded -> do
+        due <- peek (record/time (parcel/look commanded))
+        if word/le due start then carry-out w s commanded start pace 0
+          else do
+            refused <- schedule/add waiting due commanded
+            case refused of
+              None -> ()
+              Some returned -> execute/refuse-all s returned NotScheduled
+        take-in w s commands waiting start pace (word/sub steps 1)
+  else ()
+
+#[decreases(steps)]
+carry-out-due: Ptr World -> Ptr State -> Ptr Schedule -> I64 -> I64 -> F64 -> I64 -> Engine Unit
+carry-out-due w s waiting start end pace steps =
+  if word/gt steps 0 then do
+    first <- schedule/take-due waiting end
+    case first of
+      None -> ()
+      Some commanded -> do
+        carry-out w s commanded start pace (word/sub end start)
+        carry-out-due w s waiting start end pace (word/sub steps 1)
+  else ()
+
+-- | It counts as late if it was due longer than `leeway` before the block. Two
+-- periods don't meet exactly, so what falls between them is not late.
+carry-out: Ptr World -> Ptr State -> Parcel %1 -> I64 -> F64 -> I64 -> Engine Unit
+carry-out w s commanded start pace leeway = do
+  let first = parcel/look commanded
+  due <- peek (record/time first)
+  let elapsed = word/sub due start
+  let late = word/sub 0 elapsed
+  poke (record/lateness first) (if word/ne due 0 && word/gt late leeway then late else 0)
+  set-offset w elapsed pace
+  execute/execute w s commanded
+
+-- | Tell plugins where in the block an event falls, to the nearest sample. The
+-- fraction that is left over is for those that can place it more finely. The
+-- rounding to single precision is the same as in scsynth.
+set-offset: Ptr World -> I64 -> F64 -> Engine Unit
+set-offset w elapsed pace =
+  if word/lt elapsed 0 then do
+      poke (world/sample-offset w) 0
+      poke (world/subsample-offset w) 0.0
+    else do
+      size <- peek (world/block-size w)
+      let exact = mul-f64 (f32-to-f64 (i64-to-f32 elapsed)) pace
+      let samples = f64-to-f32 (add-f64 exact 0.5)
+      let nearest = saturating-f32-to-i64 samples
+      poke (world/sample-offset w) (word/to-i32 (word/min nearest (word/sub (word/of-i32 size) 1)))
+      poke (world/subsample-offset w) (sub-f32 samples (i64-to-f32 nearest))
+
+-- | Compute a period of sound. The inputs and outputs are arrays of addresses, one
+-- for each channel. Any frames after the last whole block are silent. The driver
+-- says when the period starts and how long it takes, in seconds since the program
+-- started, by the clock that clients use for the times of bundles.
+period: Ptr World -> Ptr (Ptr F32) -> Ptr (Ptr F32) -> I64 -> F64 -> F64 -> Engine Unit
+period w inputs outputs frames start length = do
+  s <- state/of-world w
+  size <- peek (world/block-size w)
+  poke (state/period s) frames
+  poke (state/period-length s) length
+  let block = word/of-i32 size
+  let step = units (div-f64 (mul-f64 length (i64-to-f64 block)) (i64-to-f64 frames))
+  let pace = div-f64 (i64-to-f64 block) (i64-to-f64 step)
+  run-blocks w s inputs outputs (units start) step pace block 0 frames
+  -- The size of a block is a power of two.
+  let left = word/and frames (word/sub block 1)
+  outs <- peek (world/outputs w)
+  if word/gt left 0 then silence outputs (word/sub frames left) left (word/of-u32 outs) else ()
+  returns/hand-over s
+
+#[decreases(count)]
+silence: Ptr (Ptr F32) -> I64 -> I64 -> I64 -> Engine Unit
+silence outputs from frames count =
+  if word/gt count 0 then do
+    let channel = word/sub count 1
+    samples <- load outputs channel
+    clear (at samples from) (word/mul frames 4)
+    silence outputs from frames channel
+  else ()
+
+units: F64 -> I64
+units seconds = saturating-f64-to-i64 (mul-f64 seconds second)
+
+#[decreases(left)]
+run-blocks: Ptr World -> Ptr State -> Ptr (Ptr F32) -> Ptr (Ptr F32) -> I64 -> I64 -> F64 -> I64 -> I64 -> I64 -> Engine Unit
+run-blocks w s inputs outputs start step pace block from left =
+  if word/gt left 0 && word/gt block 0 && word/ge left block then do
+    attend w s start (word/add start step) pace
+    ins <- peek (world/inputs w)
+    outs <- peek (world/outputs w)
+    read-inputs w inputs from (word/of-u32 ins)
+    block/run w
+    write-outputs w outputs from (word/of-u32 outs)
+    block/finish w
+    run-blocks w s inputs outputs (word/add start step) step pace block (word/add from block) (word/sub left block)
+  else ()
+
+#[decreases(count)]
+read-inputs: Ptr World -> Ptr (Ptr F32) -> I64 -> I64 -> Engine Unit
+read-inputs w inputs from count =
+  if word/gt count 0 then do
+    let channel = word/sub count 1
+    samples <- load inputs channel
+    block/read-input w channel (at samples from)
+    read-inputs w inputs from channel
+  else ()
+
+#[decreases(count)]
+write-outputs: Ptr World -> Ptr (Ptr F32) -> I64 -> I64 -> Engine Unit
+write-outputs w outputs from count =
+  if word/gt count 0 then do
+    let channel = word/sub count 1
+    samples <- load outputs channel
+    block/write-output w channel (at samples from) 1
+    write-outputs w outputs from channel
+  else ()
+
+period-at: I64 -> I64 -> I64 -> I64 -> F64 -> F64 -> Engine Unit
+period-at w inputs outputs frames start length = period (Ptr w) (Ptr inputs) (Ptr outputs) frames start length
+
+-- | How long a period took to compute, in seconds.
+took: I64 -> I64 -> F64 -> Engine Unit
+took w frames seconds = do
+  s <- state/of-world (Ptr w)
+  rate <- peek (world/sample-rate (Ptr w: Ptr World))
+  note-load s seconds (div-f64 (i64-to-f64 frames) rate)
+
+foreign export ccall "engine_period" period-at: I64 -> I64 -> I64 -> I64 -> F64 -> F64 -> Engine Unit
+foreign export ccall "engine_took" took: I64 -> I64 -> F64 -> Engine Unit
+
+-- | Keep track of how much of its time the thread uses. The average is over about a
+-- second, and the peak takes a few seconds to fade.
+note-load: Ptr State -> F64 -> F64 -> Engine Unit
+note-load s used available = do
+  let load = f64-to-f32 (mul-f64 100.0 (div-f64 used available))
+  let share = f64-to-f32 (if fgt-f64 available 1.0 then 1.0 else available)
+  average <- peek (state/average-load s)
+  peak <- peek (state/peak-load s)
+  poke (state/average-load s) (toward average load share)
+  poke (state/peak-load s) (if fgt-f32 load peak then load else toward peak load (mul-f32 share 0.2))
+
+toward: F32 -> F32 -> F32 -> F32
+toward from to share = add-f32 from (mul-f32 share (sub-f32 to from))

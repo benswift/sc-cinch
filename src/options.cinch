@@ -29,7 +29,16 @@ data Options = {
   generators: I64,
   verbosity: I64,
   plugins: Option String,
-  render: Option Render
+  -- | Whether to load the definitions in the usual folder.
+  load-definitions: Bool,
+  render: Option Render,
+  -- | The UDP port to listen on, and the address.
+  port: Option I64,
+  address: String,
+  -- | How many clients can hear about nodes.
+  logins: I64,
+  -- | The sound server and the name to use there.
+  device: String
 }
 
 default-options: Options
@@ -46,7 +55,12 @@ default-options = Options {
   generators = 64,
   verbosity = 0,
   plugins = None,
-  render = None
+  load-definitions = True,
+  render = None,
+  port = None,
+  address = "127.0.0.1",
+  logins = 64,
+  device = ""
 }
 
 parse: List String -> Result String Options
@@ -79,13 +93,18 @@ set o flag value = case flag of
   "-w" -> map (\n -> Options { ..o, wire-buffers = n }) (number flag value 1 65536)
   "-r" -> map (\n -> Options { ..o, generators = n }) (number flag value 1 65536)
   "-V" -> map (\n -> Options { ..o, verbosity = n }) (number flag value (-10) 10)
-  -- These set up networking, or files that sc-cinch does not look for.
-  "-D" -> Ok o
-  "-R" -> Ok o
-  "-l" -> Ok o
-  "-d" -> Ok o
-  "-S" -> Ok o
+  "-u" -> map (\n -> Options { ..o, port = Some n }) (number flag value 0 65535)
+  "-B" -> Ok (Options { ..o, address = value })
+  "-l" -> map (\n -> Options { ..o, logins = power-of-two n }) (number flag value 1 65536)
+  "-D" -> map (\n -> Options { ..o, load-definitions = n /= 0 }) (number flag value 0 1)
+  "-H" -> Ok (Options { ..o, device = value })
+  "-t" -> Err "it only talks over UDP, so use -u"
+  -- JACK decides the block size and the sample rate of the hardware. There is no limit
+  -- on definitions, and sc-cinch doesn't announce itself to the network.
   "-Z" -> Ok o
+  "-S" -> Ok o
+  "-d" -> Ok o
+  "-R" -> Ok o
   _ -> Err (string/concat "unknown option " flag)
 
 -- | The smallest power of two that is not less than a number.

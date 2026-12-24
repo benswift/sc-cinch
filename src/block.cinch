@@ -8,7 +8,7 @@ import state as state
 import tree as tree
 import word as word
 
-export run, finish, interleave
+export run, finish, write-output, read-input
 
 -- | Run every node. The buses then hold this block's output.
 run: Ptr World -> Engine Unit
@@ -24,26 +24,31 @@ finish w = do
   count <- peek (world/block-count w)
   poke (world/block-count w) (word/to-i32 (word/add (word/of-i32 count) 1))
 
--- | Write the first `channels` buses into interleaved frames.
-interleave: Ptr World -> Ptr F32 -> I64 -> Engine Unit
-interleave w out channels = do
-  frames <- peek (world/block-size w)
-  channel-by-channel w out channels (word/of-i32 frames) channels
+-- | Copy one output bus to every `step`th place from an address.
+write-output: Ptr World -> I64 -> Ptr F32 -> I64 -> Engine Unit
+write-output w channel to step = do
+  size <- peek (world/block-size w)
+  touched <- peek (world/audio-touched w)
+  written <- load touched channel
+  now <- peek (world/block-count w)
+  buses <- peek (world/audio-bus w)
+  let frames = word/of-i32 size
+  if word/eq (word/of-i32 written) (word/of-i32 now) then
+      spread (at buses (word/mul channel frames)) to step frames
+    else silence to step frames
 
-#[decreases(left)]
-channel-by-channel: Ptr World -> Ptr F32 -> I64 -> I64 -> I64 -> Engine Unit
-channel-by-channel w out channels frames left =
-  if word/gt left 0 then do
-    let channel = word/sub left 1
-    touched <- peek (world/audio-touched w)
-    written <- load touched channel
-    now <- peek (world/block-count w)
-    buses <- peek (world/audio-bus w)
-    if word/eq (word/of-i32 written) (word/of-i32 now) then
-        spread (at buses (word/mul channel frames)) (at out channel) channels frames
-      else silence (at out channel) channels frames
-    channel-by-channel w out channels frames (word/sub left 1)
-  else ()
+-- | Copy a block of input to its bus. The input buses come after the output ones.
+read-input: Ptr World -> I64 -> Ptr F32 -> Engine Unit
+read-input w channel from = do
+  size <- peek (world/block-size w)
+  outputs <- peek (world/outputs w)
+  touched <- peek (world/audio-touched w)
+  now <- peek (world/block-count w)
+  buses <- peek (world/audio-bus w)
+  let frames = word/of-i32 size
+  let bus = word/add (word/of-u32 outputs) channel
+  copy (at buses (word/mul bus frames)) from (word/mul frames 4)
+  store touched bus now
 
 #[decreases(count)]
 spread: Ptr F32 -> Ptr F32 -> I64 -> I64 -> Engine Unit
@@ -61,8 +66,3 @@ silence to step count =
     poke to 0.0
     silence (at to step) step (word/sub count 1)
   else ()
-
-run-at: I64 -> Engine Unit
-run-at w = run (Ptr w)
-
-foreign export ccall "engine_run" run-at: I64 -> Engine Unit

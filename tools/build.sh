@@ -15,6 +15,8 @@ compile() {
 
 compile -c native/plugins.cpp -o "$out/plugins.o" &
 plugins=$!
+compile -c native/jack.cpp -o "$out/jack.o" &
+driver=$!
 compile -shared -fPIC tests/native/inspect.cpp -o "$out/inspect/inspect.so" &
 inspect=$!
 compile -c tests/native/threads.cpp -o "$out/threads.o" &
@@ -25,6 +27,7 @@ compile native/layout.cpp -o "$out/layout"
 "$out/layout" src/abi
 
 wait "$plugins"
+wait "$driver"
 wait "$inspect"
 wait "$threads"
 
@@ -33,5 +36,5 @@ cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/t
     --native-object "$libstdcxx" -o "$out/test-cinch" &
 tests=$!
 cinch build src/main.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/plugins.o" \
-    --native-object "$libstdcxx" -o "$out/sc-cinch"
+    --native-object "$out/jack.o" --native-object "$libstdcxx" -o "$out/sc-cinch"
 wait "$tests"

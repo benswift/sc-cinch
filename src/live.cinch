@@ -1,0 +1,155 @@
+-- The live server: it plays through the sound card, and listens to clients over UDP.
+--
+-- One loop does all of the work on the control side. It hears a packet or waits a
+-- millisecond for one, deals with what the audio thread has sent back, and sends the
+-- replies.
+
+import abi/types
+import build as build
+import console as console
+import data/bytes as bytes
+import data/string as string
+import dump as dump
+import effect/env as env
+import effect/net as net
+import memory
+import options (Options)
+import osc (Named, Text)
+import osc as osc
+import reader as reader
+import score (Event)
+import score as score
+import server (Server)
+import server as server
+import text/scan (string-split-on)
+import text/strconv as strconv
+import word as word
+
+export serve
+
+foreign import ccall "driver_open" driver-open: I64 -> I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "driver_start" driver-start: I64 -> [IO] I64
+foreign import ccall "driver_running" driver-running: [IO] I64
+foreign import ccall "driver_stop" driver-stop: [IO] Unit
+foreign import ccall "start_stamp" start-stamp: [IO] I64
+foreign import ccall "console_by_line" console-by-line: [IO] Unit
+
+-- | Run until a client says to quit. Returns why the server stopped or could not
+-- start, if that was not it.
+serve: Options -> I64 -> [IO, ..Engine] Option String
+serve chosen port = do
+  console-by-line
+  opened <- open-socket chosen.address port
+  case opened of
+    Err _ -> Some (string/concat-all ["cannot listen on ", chosen.address, ":", string/from-i64 port])
+    Ok socket -> do
+      let device = string/to-bytes chosen.device
+      rate <- driver-open (bytes/bytes-data device) (bytes/len-i64 device) chosen.inputs chosen.outputs
+      console/keep device
+      w <- if word/eq rate 0 then null () else build/build chosen True (i64-to-f64 rate)
+      if is-null w then Some "there is no sound"
+        else play chosen socket w
+
+-- | A socket that waits a millisecond at most for a packet.
+open-socket: String -> I64 -> [IO] Result net/Error net/UdpSocket
+open-socket address port = do
+  socket <-? net/udp-bind address (wrapping-i64-to-u64 port)
+  _ <-? net/udp-set-read-timeout socket 1
+  Ok socket
+
+play: Options -> net/UdpSocket -> Ptr World -> [IO, ..Engine] Option String
+play chosen socket w = do
+  first <- server/start w chosen
+  loaded <- if chosen.load-definitions then load-definitions first else first
+  let (Ptr address) = w
+  started <- driver-start address
+  if word/eq started 0 then Some "JACK would not start"
+    else do
+      console/print-line "sc-cinch is ready"
+      last <- listen socket loaded
+      driver-stop
+      -- Nothing else uses the world now.
+      after <- server/shut-down last
+      send-all socket after
+      if server/is-finished last then None else Some "the sound server has gone away"
+
+-- | Load the definitions in the usual folders.
+load-definitions: Server -> [IO, ..Engine] Server
+load-definitions engine = do
+  given <- env/lookup "SC_SYNTHDEF_PATH"
+  home <- env/get-or "HOME" ""
+  let folders = case given of
+        Ok (Some paths) -> string-split-on ":" paths
+        _ -> [string/concat (maybe-text home) "/.local/share/SuperCollider/synthdefs"]
+  server/submit engine "" 0 (map (\folder -> osc/Message { address = Named "/d_loadDir", arguments = [Text folder] }) folders)
+
+maybe-text: forall e. Result e String -> String
+maybe-text found = case found of
+  Ok text -> text
+  Err _ -> ""
+
+#[diverges]
+listen: net/UdpSocket -> Server -> [IO, ..Engine] Server
+listen socket engine = do
+  got <- net/udp-recv-from-timeout socket 65536
+  heard <- case got of
+    Ok (client, packet) -> hear engine client packet
+    Err _ -> engine
+  next <- server/attend heard
+  sent <- send-all socket next
+  playing <- driver-running
+  if server/is-finished sent || word/eq playing 0 then sent else listen socket sent
+
+-- | Send what the server has for its clients.
+send-all: net/UdpSocket -> Server -> [IO] Server
+send-all socket engine = do
+  let (messages, rest) = server/take-outbox engine
+  send-each socket messages
+  rest
+
+send-each: net/UdpSocket -> List (String, Bytes) -> [IO] Unit
+send-each socket messages = case messages of
+  Nil -> ()
+  Cons (client, raw) others -> do
+    let (host, port) = split-client client
+    -- A client that has gone away is no trouble to the others.
+    ignore (net/udp-send-to socket host port raw)
+    send-each socket others
+
+-- | A client is an address, a colon and a port.
+split-client: String -> (String, U64)
+split-client client = case string-split-on ":" client of
+  Cons host (Cons port _) -> (host, case strconv/parse-int port 10 64 of
+    Ok n -> wrapping-i64-to-u64 n
+    Err _ -> 0)
+  _ -> (client, 0)
+
+-- | Pass on a packet from a client.
+hear: Server -> String -> Bytes -> [IO, ..Engine] Server
+hear engine client raw = case osc/packet raw of
+  Err cause -> do
+    console/print-line (string/concat-all ["a packet from ", client, " is damaged: ", reader/describe cause])
+    engine
+  Ok packet -> do
+    let mode = server/dumping engine
+    if mode == 1 || mode == 3 then console/print (dump/packet-text packet) else ()
+    if mode == 2 || mode == 3 then console/print (dump/hex-text raw) else ()
+    submit-each engine client (score/events-of 0 packet)
+
+submit-each: Server -> String -> List Event -> [IO, ..Engine] Server
+submit-each engine client events = case events of
+  Nil -> engine
+  Cons event others -> do
+    began <- start-stamp
+    next <- server/submit engine client (engine-time began event.time) event.messages
+    submit-each next client others
+
+-- | The time on the engine's clock, which starts with the program, for the time of a
+-- bundle. Bundles for the same time have to stay equal here, so that they are
+-- carried out in the order that they came. Zero is for as soon as possible, and
+-- clients say that with 0 or 1.
+engine-time: I64 -> I64 -> I64
+engine-time began stamp =
+  if stamp == 0 || stamp == 1 then 0
+  else if stamp == began then 1
+  else word/sub stamp began

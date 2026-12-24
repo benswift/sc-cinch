@@ -4,13 +4,16 @@
 import data/bytes as bytes
 import data/string as string
 
-export print-line, keep
+export print, print-line, keep
 
 foreign import ccall "console_write" console-write: I64 -> I64 -> [IO] Unit
 
 print-line: String -> [IO] Unit
-print-line line = do
-  let raw = string/to-bytes (string/concat line "\n")
+print-line line = print (string/concat line "\n")
+
+print: String -> [IO] Unit
+print text = do
+  let raw = string/to-bytes text
   console-write (bytes/bytes-data raw) (bytes/len-i64 raw)
   keep raw
 

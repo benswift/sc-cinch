@@ -1,0 +1,76 @@
+-- Printing the messages that arrive, for `/dumpOSC`.
+
+import data/bytes as bytes
+import data/list (concat)
+import data/string as string
+import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Message, Packet, Single, Bundle)
+import reply (decimal)
+import word as word
+
+export packet-text, hex-text
+
+packet-text: Packet -> String
+packet-text p = string/concat (indented "" p) "\n"
+
+indented: String -> Packet -> String
+indented indent p = case p of
+  Single m -> string/concat indent (message-text m)
+  Bundle time packets ->
+    let
+      inside = map (indented (string/concat indent "  ")) packets
+      start = string/concat-all [indent, "[ \"#bundle\", ", string/from-u64 time, ", \n"]
+    in string/concat-all (concat [[start], intersperse ",\n" inside, ["\n", indent, "]"]])
+
+message-text: Message -> String
+message-text m =
+  let
+    address = case m.address of
+      Named name -> quoted name
+      Numbered n -> string/from-i64 (i32-to-i64 n)
+    items = intersperse ", " (address : map argument-text m.arguments)
+    end = if is-empty m.arguments then ", ]" else " ]"
+  in string/concat-all (concat [["[ "], items, [end]])
+
+argument-text: Argument -> String
+argument-text a = case a of
+  Integer n -> string/from-i64 (i32-to-i64 n)
+  Number x -> decimal 'g' 6 (f32-to-f64 x)
+  Precise x -> decimal 'g' 6 x
+  Text s -> quoted s
+  Blob b -> string/concat-all ["DATA[", string/from-i64 (bytes/len-i64 b), "]"]
+  Array items -> string/concat-all (concat [["[ "], concat-map (\item -> [argument-text item, ", "]) items, ["]"]])
+
+quoted: String -> String
+quoted s = string/concat-all ["\"", s, "\""]
+
+-- | The bytes of a packet, sixteen to a line.
+hex-text: Bytes -> String
+hex-text b =
+  let size = bytes/len-i64 b in
+  string/concat-all (string/concat-all ["size ", string/from-i64 size, "\n"] : rows b 0 (word/shr (word/add size 15) 4))
+
+#[decreases(count - n)]
+rows: Bytes -> I64 -> I64 -> List String
+rows b n count =
+  if word/lt n count then
+    let
+      from = word/shl n 4
+      end = word/min (bytes/len-i64 b) (word/add from 16)
+    in string/concat-all [string/from-i64 from, "\t", string/concat-all (cells b from end), "\n"]
+      : rows b (word/add n 1) count
+  else []
+
+#[decreases(end - i)]
+cells: Bytes -> I64 -> I64 -> List String
+cells b i end =
+  if word/lt i end then byte-text (byte-at b i) : cells b (word/add i 1) end else []
+
+byte-at: Bytes -> I64 -> U8
+byte-at b i = if 0 <= i && i < bytes/len-i64 b then bytes/get-u8-at b i else 0
+
+byte-text: U8 -> String
+byte-text x =
+  let n = u8-to-nat x in string/concat-all [digit (n / 16), digit (n % 16), " "]
+
+digit: Nat -> String
+digit n = string/slice-bytes "0123456789abcdef" n (n + 1)

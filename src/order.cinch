@@ -25,13 +25,15 @@ data Order = {
   place: Place,
   target: I64,
   definition: String,
-  items: List Item
+  items: List Item,
+  -- | How many entries there have to be room for in the answer, after the items.
+  room: I64
 }
 
 -- | An order about one node, buffer or nothing at all, to add details to.
 order: Operation -> I64 -> Order
 order operation id =
-  Order { operation, id, place = First, target = 0, definition = "", items = [] }
+  Order { operation, id, place = First, target = 0, definition = "", items = [], room = 0 }
 
 -- | A number for something that has an index.
 numbered: I64 -> F32 -> Item
