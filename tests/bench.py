@@ -1,7 +1,8 @@
 """Time scsynth and sccinch side by side, and print the tables in CINCH.md.
 
 Name the parts to run: renders, callbacks or delays. Without a name it runs them all,
-which takes about four minutes.
+which takes about five minutes. The callbacks part needs permission for real-time
+priority (see `ulimit -r`).
 """
 
 import os
@@ -14,8 +15,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from random import Random
@@ -137,11 +139,12 @@ def renders(folder: Path) -> None:
         row(case.title, case.block, *cells)
 
 
-# Callbacks: how long the audio thread takes for each period
+# Callbacks: when the samples of each period are ready
 
 NOTE = np.dtype(
-    [("start", "f8"), ("elapsed", "f4"), ("processor", "f4"), ("waits", "u4"), ("faults", "u4")]
+    [("start", "f8"), ("ready", "f4"), ("dropouts", "u4"), ("waits", "u4"), ("faults", "u4")]
 )
+PRIORITY = 70
 VOICES = 800
 SECONDS = 15.0
 """How long to watch each engine for, on each of two cores."""
@@ -198,27 +201,30 @@ SCENARIOS = {
 }
 
 
-def two_cores() -> list[int]:
+def some_cores(count: int) -> list[int]:
     """Processors on different cores."""
     files = Path("/sys/devices/system/cpu").glob("cpu[0-9]*/topology/thread_siblings_list")
     first = {int(re.split("[-,]", file.read_text())[0]) for file in files}
-    return sorted(first & os.sched_getaffinity(0))[-2:]
+    return sorted(first & os.sched_getaffinity(0))[-count:]
+
+
+@contextmanager
+def busy(core: int) -> Generator[None]:
+    """Another program that never stops, on a core."""
+    program = subprocess.Popen(["taskset", "-c", str(core), "sh", "-c", "while :; do :; done"])
+    try:
+        yield
+    finally:
+        program.kill()
+        program.wait()
 
 
 def move_audio_thread(process: int, core: int) -> None:
-    """Put the busiest thread on a core, and the others somewhere else."""
-
-    def used() -> dict[int, int]:
-        tasks = Path(f"/proc/{process}/task").iterdir()
-        fields = {int(t.name): (t / "stat").read_text().rsplit(")", 1)[1].split() for t in tasks}
-        return {thread: int(f[11]) + int(f[12]) for thread, f in fields.items()}
-
-    before = used()
-    time.sleep(1.0)
-    after = used()
-    busiest = max(after, key=lambda thread: after[thread] - before.get(thread, 0))
-    for thread in after:
-        os.sched_setaffinity(thread, {core} if thread == busiest else os.sched_getaffinity(0))
+    """Put the thread with the highest priority on a core, and the others somewhere else."""
+    threads = [int(task.name) for task in Path(f"/proc/{process}/task").iterdir()]
+    audio = max(threads, key=lambda thread: os.sched_getparam(thread).sched_priority)
+    for thread in threads:
+        os.sched_setaffinity(thread, {core} if thread == audio else os.sched_getaffinity(0))
 
 
 def build_stopwatch() -> Path:
@@ -241,10 +247,19 @@ def build_stopwatch() -> Path:
     return folder
 
 
-def calls(program: Path, core: int, scenario: str, stopwatch: Path) -> NDArray[np.void]:
+def calls(
+    program: Path, core: int, jack_core: int, others: set[int], scenario: str, stopwatch: Path
+) -> NDArray[np.void]:
     """The calls of an engine's process callback while something is going on."""
-    os.sched_setaffinity(0, os.sched_getaffinity(0) - set(two_cores()))
-    with tempfile.TemporaryDirectory() as f, jack_server() as jack:
+    # JACK stays on the core that it starts on.
+    os.sched_setaffinity(0, {jack_core})
+    with (
+        tempfile.TemporaryDirectory() as f,
+        busy(core),
+        busy(jack_core),
+        jack_server(priority=PRIORITY) as jack,
+    ):
+        os.sched_setaffinity(0, others)
         notes = Path(f, "notes")
         environment = {"STOPWATCH_NOTES": str(notes)}
         options = ("-n", "8192", "-m", "262144")
@@ -261,7 +276,8 @@ def calls(program: Path, core: int, scenario: str, stopwatch: Path) -> NDArray[n
             stop = threading.Event()
             work = threading.Thread(target=SCENARIOS[scenario], args=(engine, stop))
             work.start()
-            time.sleep(0.5)
+            # JACK's estimate of when a period starts takes a few seconds to settle.
+            time.sleep(6.0)
             start = time.monotonic()
             time.sleep(SECONDS)
             end = time.monotonic()
@@ -273,30 +289,33 @@ def calls(program: Path, core: int, scenario: str, stopwatch: Path) -> NDArray[n
 
 
 def callbacks(_: Path) -> None:
-    """Processor time leaves out what other programs do to an audio thread that isn't
-    allowed to have real-time priority."""
+    """The threads of the engines and of JACK share their cores with programs that never
+    stop. Real-time priority puts them first, and a core that sleeps can take a
+    millisecond to wake up."""
+    limit = resource.getrlimit(resource.RLIMIT_RTPRIO)[1]
+    assert limit == resource.RLIM_INFINITY or limit >= PRIORITY, "no real-time priority"
     stopwatch = build_stopwatch()
-    names = [engine.name for engine in ENGINES]
-    heading("With", *names)
-    waits, faults = np.zeros(2, int), np.zeros(2, int)
-    first, second = two_cores()
-    count = 0
+    heading("With", *(engine.name for engine in ENGINES))
+    totals = np.zeros((2, 4), int)
+    first, second, *jack_cores = cores = some_cores(4)
+    others = os.sched_getaffinity(0) - set(cores)
     with ProcessPoolExecutor() as pool:
         for scenario in SCENARIOS:
             halves = []
-            for cores in ((first, second), (second, first)):
+            for own in ((first, second), (second, first)):
                 jobs = [
-                    pool.submit(calls, engine, core, scenario, stopwatch)
-                    for engine, core in zip(ENGINES, cores, strict=True)
+                    pool.submit(calls, engine, core, jack_core, others, scenario, stopwatch)
+                    for engine, core, jack_core in zip(ENGINES, own, jack_cores, strict=True)
                 ]
                 halves.append([job.result() for job in jobs])
-            found = [np.concatenate(engine) for engine in zip(*halves, strict=True)]
-            shares = [np.percentile(c["processor"], [50, 99.9, 100]) for c in found]
-            row(scenario, *(", ".join(f"{x:.0f}" for x in share) for share in shares))
-            waits += [int(c["waits"].sum()) for c in found]
-            faults += [int(c["faults"].sum()) for c in found]
-            count += min(len(c) for c in found)
-    print(f"\nIn {count} calls: waits {waits}, page faults {faults}")
+            found = [np.concatenate(runs) for runs in zip(*halves, strict=True)]
+            times = [np.percentile(c["ready"], [50, 99.9, 100]) for c in found]
+            row(scenario, *(", ".join(f"{x:.0f}" for x in t) for t in times))
+            counts = ("dropouts", "waits", "faults")
+            totals += [[len(c), *(int(c[name].sum()) for name in counts)] for c in found]
+    print()
+    for name, total in zip(("calls", "dropouts", "waits", "page faults"), totals.T, strict=True):
+        print(f"{name}: {total[0]}, {total[1]}")
 
 
 # Delays: what happens to a synth that is sent while a slow job is going on

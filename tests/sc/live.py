@@ -46,12 +46,14 @@ def alone() -> Generator[None]:
 
 
 @contextmanager
-def jack_server(period: int = PERIOD) -> Generator[str]:
-    """A JACK server that keeps time without any hardware. Gives its name."""
+def jack_server(period: int = PERIOD, priority: int = 0) -> Generator[str]:
+    """A JACK server that keeps time without any hardware. Gives its name. With a priority,
+    its thread and the audio threads of its clients are real-time threads."""
     name = f"sccinch-test-{os.getpid()}-{period}"
     environment = jack_environment(name)
+    real_time = ["-R", "-P", str(priority)] if priority else ["-r"]
     # A client gets five seconds to answer, in case the machine is busy.
-    command = [JACK_ROOT / "bin/jackd", "-n", name, "-r", "-t", "5000", "-d", "dummy"]
+    command = [JACK_ROOT / "bin/jackd", "-n", name, *real_time, "-t", "5000", "-d", "dummy"]
     quiet = subprocess.DEVNULL
     check = [JACK_ROOT / "bin/jack_wait", "-s", name, "-c"]
     # A server that starts disturbs others that are starting too.
