@@ -231,9 +231,6 @@ run-tree w s top = do
   steps <- step-limit s
   walk w s (at-node top) steps
 
--- This is one loop and not a set of functions that call each other, because the
--- compiler only turns a function that calls itself into a loop. The others would
--- use more of the stack for every node.
 #[decreases(steps)]
 walk: Ptr World -> Ptr State -> Cursor -> I64 -> Engine Unit
 walk w s cursor steps =
