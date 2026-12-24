@@ -320,11 +320,15 @@ void random_start(RGen* generator, int64_t seed) { generator->init(static_cast<u
 int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate)
 {
     const int64_t samples = channels * frames;
-    float* data
-        = static_cast<float*>(std::calloc(static_cast<size_t>(std::max<int64_t>(samples, 1)), sizeof(float)));
+    const size_t line = 64;
+    const size_t bytes = (static_cast<size_t>(samples) * sizeof(float) / line + 1) * line;
+    void* data = std::aligned_alloc(line, bytes);
     if (!data) {
         return 0;
     }
+    // Clearing the memory here also makes the system supply all of it now. With calloc
+    // the audio thread would wait for each page when it first used it.
+    std::memset(data, 0, bytes);
     int mask = 1;
     while (2LL * mask <= samples) {
         mask *= 2;
@@ -332,7 +336,7 @@ int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double
     *buffer = SndBuf { };
     buffer->samplerate = rate;
     buffer->sampledur = rate > 0 ? 1.0 / rate : 0.0;
-    buffer->data = data;
+    buffer->data = static_cast<float*>(data);
     buffer->channels = static_cast<int>(channels);
     buffer->samples = static_cast<int>(samples);
     buffer->frames = static_cast<int>(frames);
@@ -375,6 +379,8 @@ void buffer_generate(
 {
     const auto found = generators.find(std::string(name, static_cast<size_t>(length)));
     if (found != generators.end()) {
+        // This can be on any thread.
+        flush_tiny_numbers();
         sc_msg_iter reader(static_cast<int>(size), arguments);
         found->second(world, buffer, &reader);
     }

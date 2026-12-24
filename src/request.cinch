@@ -55,6 +55,8 @@ data Job
   | FreeBuffer I64
   | ZeroBuffer I64
   | Generate I64 String Bytes
+  -- | Free the samples of buffers that nothing uses any more, given their addresses.
+  | Discard (List I64)
   -- | Nothing but a reply, once everything before it is done.
   | Sync I64
   -- | Start or stop telling the client about nodes. It can ask for an ID.

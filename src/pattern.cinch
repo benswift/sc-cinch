@@ -1,0 +1,118 @@
+-- Patterns for the names of files, as in a shell: `*`, `?`, `[a-z]` and `[!a-z]`. A
+-- backslash goes before a character that stands for itself.
+
+import data/string as string
+
+export only-match, matches
+
+data Part
+  | Exactly Char
+  | AnyOne
+  | Anything
+  -- | One of some ranges of characters, or none of them.
+  | OneOf (List (Char, Char))
+  | NoneOf (List (Char, Char))
+
+-- | The one name that a pattern can match, unless there could be more.
+only-match: String -> Option String
+only-match pattern = map string/pack (exact (parse (string/unpack pattern)))
+
+exact: List Part -> Option (List Char)
+exact parts = case parts of
+  Nil -> Some []
+  Cons (Exactly c) others -> map (\rest -> c : rest) (exact others)
+  _ -> None
+
+-- | Whether a name matches a pattern. A dot at the start has to be there in the
+-- pattern too, because it hides a file.
+matches: String -> String -> Bool
+matches pattern name =
+  let parts = parse (string/unpack pattern) in
+  if string/has-prefix "." name && not (starts-with-dot parts) then False
+  else fits parts (string/unpack name)
+
+starts-with-dot: List Part -> Bool
+starts-with-dot parts = case parts of
+  Cons (Exactly c) _ -> c == '.'
+  _ -> False
+
+fits: List Part -> List Char -> Bool
+fits parts name = case parts of
+  Nil -> is-empty name
+  Cons Anything others -> any (\rest -> fits others rest) (endings name)
+  Cons part others -> case name of
+    Nil -> False
+    Cons c rest -> is-like part c && fits others rest
+
+endings: List Char -> List (List Char)
+endings name = case name of
+  Nil -> [[]]
+  Cons _ rest -> name : endings rest
+
+is-like: Part -> Char -> Bool
+is-like part c = case part of
+  Exactly wanted -> c == wanted
+  AnyOne -> True
+  Anything -> True
+  OneOf ranges -> is-in ranges c
+  NoneOf ranges -> not (is-in ranges c)
+
+is-in: List (Char, Char) -> Char -> Bool
+is-in ranges c = any (\(first, last) -> first <= c && c <= last) ranges
+
+parse: List Char -> List Part
+parse text = parse-within (length-nat text) text
+
+-- | A set takes up more than one character, so what is left to do is counted.
+#[decreases(count)]
+parse-within: Nat -> List Char -> List Part
+parse-within count text =
+  if count == 0 then []
+  else case text of
+    Nil -> []
+    Cons c others ->
+      if c == '[' then case set others of
+        Some (part, rest) -> part : parse-within (count - 1) rest
+        None -> Exactly c : parse-within (count - 1) others
+      else case others of
+        Cons next rest ->
+          if c == '\\' then Exactly next : parse-within (count - 1) rest
+          else single c : parse-within (count - 1) others
+        -- A backslash with nothing after it counts for nothing.
+        Nil -> if c == '\\' then [] else [single c]
+
+single: Char -> Part
+single c = if c == '*' then Anything else if c == '?' then AnyOne else Exactly c
+
+-- | The set after an opening bracket, and what comes after it. There is none if the
+-- bracket is never closed.
+set: List Char -> Option (Part, List Char)
+set text = case text of
+  Nil -> None
+  Cons c others ->
+    if c == '!' || c == '^' then map (\(ranges, rest) -> (NoneOf ranges, rest)) (first-range others)
+    else map (\(ranges, rest) -> (OneOf ranges, rest)) (first-range text)
+
+-- | A closing bracket that comes first is part of the set.
+first-range: List Char -> Option (List (Char, Char), List Char)
+first-range text = case text of
+  Nil -> None
+  Cons c others -> if c == ']' then with-range c c (more-ranges others) else more-ranges text
+
+more-ranges: List Char -> Option (List (Char, Char), List Char)
+more-ranges text = case text of
+  Nil -> None
+  Cons c others ->
+    if c == ']' then Some ([], others)
+    else case others of
+      Nil -> None
+      Cons next rest ->
+        if c == '\\' then with-range next next (more-ranges rest)
+        else case rest of
+          Nil -> with-range c c (more-ranges others)
+          Cons last beyond ->
+            if next == '-' && last /= ']' then with-range c last (more-ranges beyond)
+            else with-range c c (more-ranges others)
+
+with-range: Char -> Char -> Option (List (Char, Char), List Char) -> Option (List (Char, Char), List Char)
+with-range first last found = map (\(ranges, rest) -> ((first, last) : ranges, rest)) found

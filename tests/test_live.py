@@ -197,6 +197,24 @@ def test_jobs(pair: Pair, command: Message) -> None:
     same(pair, [command], [("/b_query", 0, 1)])
 
 
+@pytest.mark.parametrize("frames", [8, 100_000])
+def test_tiny_numbers_in_a_buffer(pair: Pair, frames: int) -> None:
+    """They count as zero, whichever thread fills the buffer."""
+    reset(pair)
+    fill: Message = ("/b_gen", 0, "sine1", 0, 1e-40)
+    same(pair, [("/b_alloc", 0, frames, 1)], [fill], [("/b_getn", 0, 0, 8)])
+
+
+def test_slow_jobs(pair: Pair) -> None:
+    """A command doesn't wait for a job that was sent before it."""
+    reset(pair)
+    same(pair, [("/b_alloc", 0, 20_000_000, 1)])
+    for engine in pair:
+        engine.send(("/b_gen", 0, "sine1", 7, 1.0, 0.5, 0.3), ("/g_new", 100, 0, 0))
+        assert [reply[0] for reply in engine.replies()] == ["/n_go", "/done"]
+    same(pair, [("/b_get", 0, 5_000_000, 19_999_999)], [("/b_free", 0)])
+
+
 def test_controls_with_the_same_name(pair: Pair) -> None:
     """The name stands for the first of them."""
     reset(pair)
@@ -319,6 +337,20 @@ def test_quitting(jack: str, tmp_path: Path) -> None:
 # Where sccinch differs from scsynth on purpose, as listed in the README.
 
 
+@pytest.mark.parametrize("is_first", [True, False])
+def test_definition_named_like_a_variant(pair: Pair, is_first: bool) -> None:
+    """The definition is the one to play. In sccinch the variant is still there after it."""
+    reset(pair)
+    other = synthdef_file([SynthDef("tone.low", freq=3.0)])
+    ask: list[Message] = [("/s_new", "tone.low", 1000, 0, 0), ("/s_get", 1000, "freq")]
+    for engine in pair:
+        for file in [other, DEFINITIONS] if is_first else [DEFINITIONS, other]:
+            engine.ask(("/d_recv", file))
+        assert ("/n_set", 1000, "freq", 3.0) in engine.ask(*ask)
+        engine.ask(("/n_free", 1000), ("/d_free", "tone.low"))
+    assert ("/n_set", 1000, "freq", 110.0) in pair[1].ask(*ask)
+
+
 def test_replaced_nodes_end(ours: Engine) -> None:
     ours.ask(("/s_new", "tone", 1000, 0, 0))
     heard = ours.ask(("/s_new", "tone", 1001, 4, 1000))
@@ -356,6 +388,22 @@ def test_bundle_inside_a_bundle(ours: Engine) -> None:
     first, second, third = (message_bytes("/c_set", bus, float(bus)) for bus in (1, 2, 3))
     ours.socket.send(bundle(0.0, [first, bundle(0.0, [second]), third]))
     assert ours.ask(("/c_getn", 1, 3)) == [("/c_setn", 1, 3, 1.0, 2.0, 3.0)]
+
+
+def test_memory_of_a_big_buffer(ours: Engine) -> None:
+    """It goes back to the system when the buffer is freed or gets a new size."""
+
+    def used() -> int:
+        return int(Path(f"/proc/{ours.process.pid}/statm").read_text().split()[1]) * 4096
+
+    before = used()
+    for last in ("/b_free", 0), ("/b_alloc", 0, 8, 1):
+        ours.ask(("/b_alloc", 0, 20_000_000, 1))
+        assert used() - before > 70_000_000
+        # The memory goes in a job of its own, after this one.
+        ours.ask(last)
+        ours.ask(("/b_alloc", 1, 8, 1))
+        assert used() - before < 10_000_000
 
 
 def test_buffer_that_is_too_big(ours: Engine) -> None:

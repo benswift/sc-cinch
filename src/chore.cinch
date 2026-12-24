@@ -1,0 +1,141 @@
+-- Work that takes too long for the control side's loop.
+--
+-- A job is written as a plain sequence of steps, and asks for the slow ones here. The
+-- handler of `Slow` puts the rest of the job aside until the work is done, so the loop
+-- can go on hearing from clients. The live server gives a chore to another thread, and
+-- `offline` does it on the spot.
+--
+-- Chores and findings go from one thread to another, so the type checker only allows
+-- plain data in them, and nothing that a chore does can use the engine's memory. The
+-- samples of buffers are the exception. C functions work on those, and all that a chore
+-- has is their address.
+
+import abi/types
+import allocation as allocation
+import data/bytes as bytes
+import data/string as string
+import console as console
+import files as files
+import memory
+import synthdef (SynthDef)
+import synthdef as synthdef
+import word as word
+
+export Chore (..), Finding, Slow, slowly, pause, perform
+export read-synths, allocate-samples, clear-samples, run-generator, free-samples
+
+data Chore
+  -- | Read files of synth definitions.
+  | ReadSynths (List String)
+  -- | Give a buffer its memory. This has the buffer's address, and how many channels
+  -- and frames it has, and its sample rate.
+  | AllocateSamples I64 I64 I64 F64
+  -- | Set some bytes to zero.
+  | ClearMemory I64 I64
+  -- | Let a plugin fill a buffer: the addresses of the world and the buffer, the name of
+  -- the generator, and where its arguments are.
+  | RunGenerator I64 I64 String I64 I64
+  -- | Free some memory, given its addresses.
+  | FreeMemory (List I64)
+
+data Finding
+  -- | The definitions from each file, and what to print about the files that are no use.
+  | Synths (List (List SynthDef)) (List String)
+  | Allocated Bool
+  | Done
+
+effect Slow
+  slowly: Chore -> [Slow] Finding
+  -- | Let the loop go round, if it is time, before carrying on.
+  pause: [Slow] Unit
+
+foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
+foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
+foreign import ccall "memset" c-memset: I64 -> I32 -> I64 -> [IO] I64
+
+-- Asking
+
+-- | The definitions from each of some files, and what to print about the others.
+read-synths: List String -> [Slow] (List (List SynthDef), List String)
+read-synths names = do
+  found <- slowly (ReadSynths names)
+  case found of
+    Synths made notes -> (made, notes)
+    _ -> ([], [])
+
+-- | Fill in the record of a buffer, with memory for its samples. Returns whether there
+-- was enough.
+allocate-samples: Ptr Buffer -> I64 -> I64 -> F64 -> [IO, Slow] Bool
+allocate-samples b channels frames rate = do
+  found <- soon-or-slowly (word/mul channels frames) (AllocateSamples (address b) channels frames rate)
+  case found of
+    Allocated is-enough -> is-enough
+    _ -> False
+
+clear-samples: Ptr F32 -> I64 -> [IO, Slow] Unit
+clear-samples samples count = ignore (soon-or-slowly count (ClearMemory (address samples) (word/mul count 4)))
+
+-- | How long a generator takes depends on how many samples and arguments it has.
+run-generator: Ptr World -> Ptr Buffer -> I64 -> String -> Bytes -> [IO, Slow, ..Engine] Unit
+run-generator w b samples name arguments = do
+  let size = bytes/len-i64 arguments
+  -- `Bytes` can't go to another thread.
+  copied <- allocation/allocate size
+  copy copied (Ptr (bytes/bytes-data arguments)) size
+  console/keep arguments
+  _ <- soon-or-slowly (word/mul samples size) (RunGenerator (address w) (address b) name (address copied) size)
+  allocation/free copied
+
+free-samples: List I64 -> [Slow] Unit
+free-samples addresses = ignore (slowly (FreeMemory addresses))
+
+address: forall a. Ptr a -> I64
+address (Ptr p) = p
+
+-- | Work on fewer samples than this takes less time than handing it over.
+few: I64
+few = 20000
+
+soon-or-slowly: I64 -> Chore -> [IO, Slow] Finding
+soon-or-slowly samples chore = if samples < few then perform chore else slowly chore
+
+-- Doing
+
+perform: Chore -> [IO] Finding
+perform chore = case chore of
+  ReadSynths names -> do
+    (made, notes) <- read-each names
+    Synths made notes
+  AllocateSamples b channels frames rate -> do
+    made <- buffer-allocate b channels frames rate
+    Allocated (made /= 0)
+  ClearMemory place size -> do
+    _ <- c-memset place 0 size
+    Done
+  RunGenerator w b name arguments size -> do
+    let raw = string/to-bytes name
+    buffer-generate w b (bytes/bytes-data raw) (bytes/len-i64 raw) arguments size
+    console/keep raw
+    Done
+  FreeMemory addresses -> do
+    free-each addresses
+    Done
+
+free-each: List I64 -> [IO] Unit
+free-each addresses = case addresses of
+  Nil -> ()
+  Cons address others -> do
+    allocation/free (Ptr address)
+    free-each others
+
+read-each: List String -> [IO] (List (List SynthDef), List String)
+read-each names = case names of
+  Nil -> ([], [])
+  Cons name others -> do
+    found <- files/read name
+    (made, notes) <- read-each others
+    case found of
+      None -> (made, string/concat-all ["File '", name, "' could not be opened"] : notes)
+      Some raw -> case synthdef/decode raw of
+        Ok definitions -> (definitions : made, notes)
+        Err problem -> (made, string/concat-all ["cannot read ", name, ": ", synthdef/problem-message problem] : notes)

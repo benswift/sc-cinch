@@ -156,28 +156,47 @@ read-answer a = do
   source <- peek (record/source a)
   Answer { index, whole, number, precise, name, extra, source }
 
--- | Free a batch that the audio thread has given back, with what it replaced.
-dispose: Ptr Batch -> [IO, ..Engine] Unit
+-- | Free a batch that the audio thread has given back, with what it replaced. It takes
+-- the system a while to free the samples of a big buffer, so this returns where those
+-- are instead.
+dispose: Ptr Batch -> [IO, ..Engine] List I64
 dispose b = do
   count <- peek (record/length b)
-  dispose-records (record/records b) count
+  left <- dispose-records (record/records b) count
   allocation/free b
+  left
 
 #[decreases(count)]
-dispose-records: Ptr Record -> I64 -> [IO, ..Engine] Unit
+dispose-records: Ptr Record -> I64 -> [IO, ..Engine] List I64
 dispose-records r count =
   if word/gt count 0 then do
     operation <- peek (record/operation r)
-    case operation of
+    left <- case operation of
       SwapBuffer -> do
         old <- peek (record/pointer r)
-        samples <- peek (buffer/contents old)
-        allocation/free samples
+        left <- dispose-samples old
         allocation/free old
+        left
       SwapTemplates -> do
         old <- peek (record/pointer r)
         allocation/free (old: Ptr Anything)
-      _ -> ()
+        []
+      _ -> []
     next <- record/following r
-    dispose-records next (word/sub count 1)
-  else ()
+    others <- dispose-records next (word/sub count 1)
+    append left others
+  else []
+
+-- | A buffer with more samples than this is big.
+many: I32
+many = 500000
+
+dispose-samples: Ptr Buffer -> [IO, ..Engine] List I64
+dispose-samples old = do
+  samples <- peek (buffer/contents old)
+  count <- peek (buffer/samples old)
+  let (Ptr address) = samples
+  if count > many then [address]
+    else do
+      allocation/free samples
+      []

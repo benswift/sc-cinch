@@ -7,6 +7,7 @@ import abi/types
 import abi/world as world
 import audio as audio
 import block as block
+import chore as chore
 import data/bytes as bytes
 import memory
 import osc (Message)
@@ -33,7 +34,7 @@ blocks-for step events =
   foldl (\most event -> word/max most (word/add (word/div (word/sub event.time 1) step) 1)) 1 events
 
 -- | Render a score. Returns the sound file, or a reason why there cannot be one.
-render: Server -> I64 -> List Event -> I64 -> I64 -> [IO, ..Engine] Result String Bytes
+render: Server r -> I64 -> List Event -> I64 -> I64 -> [IO, Foreign r] Result String Bytes
 render engine rate events block-size channels = do
   let step = block-time block-size rate
   let blocks = blocks-for step events
@@ -70,7 +71,7 @@ data Clock = {
 }
 
 #[decreases(blocks - n)]
-run-blocks: Server -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] Unit
+run-blocks: Server r -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, Foreign r] Unit
 run-blocks engine clock events out block-bytes channels n blocks =
   if word/lt n blocks then do
     let start = word/mul n clock.step
@@ -106,7 +107,7 @@ is-due clock start events = case events of
 
 -- | Carry out the events that fall in the block starting at a time. Returns the
 -- rest.
-perform-due: Server -> Clock -> I64 -> List Event -> [IO, ..Engine] (Server, List Event)
+perform-due: Server r -> Clock -> I64 -> List Event -> [IO, Foreign r] (Server r, List Event)
 perform-due engine clock start events = case events of
   Nil -> (engine, [])
   Cons event others ->
@@ -117,7 +118,7 @@ perform-due engine clock start events = case events of
 
 -- | A score's commands all happen in order, even those that the live server does in
 -- its own time.
-perform-each: Server -> Clock -> I64 -> I64 -> List Message -> [IO, ..Engine] Server
+perform-each: Server r -> Clock -> I64 -> I64 -> List Message -> [IO, Foreign r] Server r
 perform-each engine clock start time messages = case messages of
   Nil -> engine
   Cons m others -> do
@@ -130,7 +131,7 @@ most-turns: I64
 most-turns = 1000000
 
 #[decreases(turns)]
-settle: Server -> Clock -> I64 -> I64 -> [IO, ..Engine] Server
+settle: Server r -> Clock -> I64 -> I64 -> [IO, Foreign r] Server r
 settle engine clock start turns =
   if word/gt turns 0 && not (server/is-idle engine) then do
     let w = server/world-of engine
@@ -138,6 +139,12 @@ settle engine clock start turns =
     audio/attend w s start (word/add start clock.step) clock.pace
     returns/hand-over s
     attended <- server/attend engine
-    next <- server/work attended
+    worked <- server/work attended
+    let (wanted, waiting) = server/take-chore worked
+    next <- case wanted of
+      None -> waiting
+      Some chore -> do
+        finding <- chore/perform chore
+        server/carry-on waiting finding
     settle next clock start (word/sub turns 1)
   else engine

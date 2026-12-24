@@ -3,13 +3,16 @@
 -- Everything that a client asks for becomes a parcel of batches for the audio thread.
 -- The server remembers what each batch was for, and carries on when it comes back:
 -- it replies, reports a failure, or notes a job to do, whose results go out in another
--- parcel. Nothing here waits. `live` and `offline` call `submit`, `attend` and `work`,
--- and send what collects in the outbox.
+-- parcel. Jobs are done one at a time, in order. Nothing here waits. `live` and
+-- `offline` call `submit`, `attend` and `work`, see to the chores that jobs are waiting
+-- for, and send what collects in the outbox.
 
 import abi/types
 import abi/world as world
 import batch (Draft, draft)
 import batch as batch
+import chore (Chore, Finding, FreeMemory)
+import chore as chore
 import command (below)
 import command as command
 import console as console
@@ -19,7 +22,7 @@ import data/string as string
 import decimal as decimal
 import event (Event, Printed)
 import event as event
-import library (Library, Version, Change)
+import library (Library, Version, Change, Product, Progress, Finished, Paused, Waiting)
 import library as library
 import memory
 import nodes as nodes
@@ -37,16 +40,16 @@ import reply as reply
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
   Adjust, Refuse, Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer,
-  Generate, Sync, Notify, Errors, Dumping, Quit, NoSuchCommand)
+  Generate, Discard, Sync, Notify, Errors, Dumping, Quit, NoSuchCommand)
 import returns as returns
 import ring as ring
 import state as state
 import word as word
 
-export Server, start, submit, attend, has-work, work, shut-down, is-idle, world-of, dumping, is-finished
-export take-outbox, at-time
+export Server, start, submit, attend, has-work, work, take-chore, carry-on, shut-down
+export is-idle, world-of, dumping, is-finished, take-outbox, at-time
 
-data Server = {
+data Server (r: Region) = {
   world: Ptr World,
   state: Ptr State,
   library: Library,
@@ -59,6 +62,7 @@ data Server = {
   -- | Jobs to do, oldest first, and then those that arrived later, newest first.
   waiting: List Work,
   arrived: List Work,
+  hand: Option (Hand r),
   -- | What to call the synths of each template, by its address.
   labels: Map I64 Label,
   -- | Templates that have been replaced or freed, and may still have synths.
@@ -113,7 +117,15 @@ data Work = {
   completion: Option Bytes
 }
 
-start: Ptr World -> Options -> Engine Server
+-- | The job that has been started.
+data Hand (r: Region) = {
+  work: Work,
+  progress: Progress r,
+  -- | Whether somebody is doing the chore that it is waiting for.
+  is-given-out: Bool
+}
+
+start: Ptr World -> Options -> [Foreign r] Server r
 start w o = do
   s <- state/of-world w
   first <- library/start w
@@ -126,6 +138,7 @@ start w o = do
     unfinished = 0,
     waiting = [],
     arrived = [],
+    hand = None,
     labels = table/empty,
     retired = [],
     members = [],
@@ -139,34 +152,35 @@ start w o = do
     finished = False
   }
 
-world-of: Server -> Ptr World
+world-of: Server r -> Ptr World
 world-of server = server.world
 
-dumping: Server -> I64
+dumping: Server r -> I64
 dumping server = server.dumping
 
 -- | Whether a client has told the server to quit.
-is-finished: Server -> Bool
+is-finished: Server r -> Bool
 is-finished server = server.finished
 
 -- | Whether everything that was sent to the audio thread has come back, and every job
 -- is done.
-is-idle: Server -> Bool
-is-idle server = is-empty (table/keys server.errands) && not (has-work server)
+is-idle: Server r -> Bool
+is-idle server =
+  is-empty (table/keys server.errands) && not (has-work server) && maybe True (\_ -> False) server.hand
 
 -- | Set the time for what follows from a job.
-at-time: Server -> I64 -> Server
+at-time: Server r -> I64 -> Server r
 at-time server now = Server { ..server, now }
 
 -- | The messages to send, oldest first, and the server without them.
-take-outbox: Server -> (List (String, Bytes), Server)
+take-outbox: Server r -> (List (String, Bytes), Server r)
 take-outbox server = (reverse server.outbox, Server { ..server, outbox = [] })
 
 -- Sending
 
 -- | Send a client's messages to the audio thread, to be carried out together at one
 -- time.
-submit: Server -> String -> I64 -> List Message -> [IO, ..Engine] Server
+submit: Server r -> String -> I64 -> List Message -> [IO, Foreign r] Server r
 submit server client time messages = send server time (plan client False messages)
 
 -- | The batches for some messages, and what each is for.
@@ -194,7 +208,7 @@ quieter quiet r = case r.next of
   Adjust (Errors n) -> if n == -1 then True else if n == -2 then False else quiet
   _ -> quiet
 
-send: Server -> I64 -> List (Errand, Draft) -> [IO, ..Engine] Server
+send: Server r -> I64 -> List (Errand, Draft) -> [IO, Foreign r] Server r
 send server time plans = do
   made <- batch/pack time server.next-ticket (map (\(_, one) -> one) plans)
   case made of
@@ -210,7 +224,7 @@ send server time plans = do
           discard first count
           server
 
-expect: Server -> Errand -> Server
+expect: Server r -> Errand -> Server r
 expect server errand = Server {
   ..server,
   errands = table/insert server.next-ticket errand server.errands,
@@ -229,7 +243,7 @@ foreign import ccall "usleep" usleep: I64 -> [IO] I32
 
 -- | Put a parcel in the queue. If that is full, try again each millisecond.
 #[decreases(tries)]
-push: Server -> Parcel %1 -> I64 -> [IO, ..Engine] Option Parcel
+push: Server r -> Parcel %1 -> I64 -> [IO, Foreign r] Option Parcel
 push server packed tries =
   if word/gt tries 0 then do
     queue <- peek (state/commands server.state)
@@ -246,14 +260,16 @@ discard: Ptr Batch -> I64 -> [IO, ..Engine] Unit
 discard b count =
   if word/gt count 0 then do
     next <- peek (record/next b)
-    batch/dispose b
+    samples <- batch/dispose b
+    -- There is no hurry any more.
+    ignore (chore/perform (FreeMemory samples))
     discard next (word/sub count 1)
   else ()
 
 -- Taking batches back
 
 -- | Deal with everything that has come from the audio thread since the last time.
-attend: Server -> [IO, ..Engine] Server
+attend: Server r -> [IO, Foreign r] Server r
 attend server = do
   -- What happened to nodes was noted before the batches were given back, so with this
   -- order clients hear about it before they get the replies.
@@ -274,7 +290,7 @@ attend server = do
   sweep next
 
 -- | Free every node, and tell the clients. The audio thread has to have stopped.
-shut-down: Server -> [IO, ..Engine] Server
+shut-down: Server r -> [IO, Foreign r] Server r
 shut-down server = do
   root <- peek (world/root server.world)
   nodes/empty server.world server.state root
@@ -283,7 +299,7 @@ shut-down server = do
   tell-all server events
 
 #[decreases(count)]
-finish-each: Server -> Ptr Batch -> I64 -> [IO, ..Engine] Server
+finish-each: Server r -> Ptr Batch -> I64 -> [IO, Foreign r] Server r
 finish-each server b count =
   if word/gt count 0 then do
     following <- peek (record/next b)
@@ -292,11 +308,16 @@ finish-each server b count =
     next <- case table/lookup ticket server.errands of
       Some errand -> finish (Server { ..others, unfinished = word/sub server.unfinished (parts-of-jobs errand) }) errand b
       None -> others
-    batch/dispose b
-    finish-each next following (word/sub count 1)
+    samples <- batch/dispose b
+    finish-each (discard-later next samples) following (word/sub count 1)
   else server
 
-finish: Server -> Errand -> Ptr Batch -> [IO, ..Engine] Server
+discard-later: Server r -> List I64 -> Server r
+discard-later server samples =
+  if is-empty samples then server
+  else Server { ..server, arrived = Work { errand = housekeeping, job = Discard samples, completion = None } : server.arrived }
+
+finish: Server r -> Errand -> Ptr Batch -> [IO, Foreign r] Server r
 finish server errand b = do
   lateness <- peek (record/lateness b)
   outcome <- peek (record/outcome b)
@@ -322,7 +343,7 @@ finish server errand b = do
 address-of: Version -> I64
 address-of v = distance (null ()) v.template
 
-follow: Server -> Errand -> Next -> Ptr Batch -> [IO, ..Engine] Server
+follow: Server r -> Errand -> Next -> Ptr Batch -> [IO, Foreign r] Server r
 follow server errand next b = case next of
   Nothing -> server
   WarnMissing -> server
@@ -363,7 +384,7 @@ follow server errand next b = case next of
           _ -> None
     complain server errand reason [] note
 
-label-of: Server -> I64 -> Label
+label-of: Server r -> I64 -> Label
 label-of server address =
   maybe (Label { name = "?", controls = table/empty }) (\label -> label) (table/lookup address server.labels)
 
@@ -388,7 +409,7 @@ warn-each entries = case entries of
 largest-reply: Nat
 largest-reply = 65507
 
-answer: Server -> Errand -> String -> List Argument -> [IO] Server
+answer: Server r -> Errand -> String -> List Argument -> [IO] Server r
 answer server errand address arguments =
   if errand.client == "" then server
   else do
@@ -396,7 +417,7 @@ answer server errand address arguments =
     if bytes/len raw > largest-reply then complain server errand "buffer overflow" [] None
       else Server { ..server, outbox = (errand.client, raw) : server.outbox }
 
-explain: Server -> Errand -> Outcome -> I64 -> [IO] Server
+explain: Server r -> Errand -> Outcome -> I64 -> [IO] Server r
 explain server errand outcome culprit = do
   case outcome of
     NoSuchTemplate ->
@@ -407,7 +428,7 @@ explain server errand outcome culprit = do
 
 -- | Tell the client about a failure, and print it. `note` is what to print if that
 -- is something else.
-complain: Server -> Errand -> String -> List Argument -> Option String -> [IO] Server
+complain: Server r -> Errand -> String -> List Argument -> Option String -> [IO] Server r
 complain server errand reason details note =
   if errand.quiet || not server.loud then server
   else do
@@ -418,7 +439,7 @@ complain server errand reason details note =
         Server { ..server, outbox = (errand.client, raw) : server.outbox }
 
 -- | Tell every member about what happened.
-tell-all: Server -> List Event -> [IO] Server
+tell-all: Server r -> List Event -> [IO] Server r
 tell-all server events = case events of
   Nil -> server
   Cons (Printed text) others -> do
@@ -426,7 +447,7 @@ tell-all server events = case events of
     tell-all server others
   Cons happened others -> tell-all (tell server (reply/event-message happened)) others
 
-tell: Server -> Option (String, List Argument) -> Server
+tell: Server r -> Option (String, List Argument) -> Server r
 tell server message = case message of
   None -> server
   Some (address, arguments) ->
@@ -437,35 +458,75 @@ tell server message = case message of
 
 -- Jobs
 
--- | Whether there is a job to do.
-has-work: Server -> Bool
-has-work server = not (is-empty server.waiting && is-empty server.arrived)
+-- | Whether there is anything to do now. While a job is waiting for a chore, those
+-- after it have to wait too.
+has-work: Server r -> Bool
+has-work server = case server.hand of
+  Some hand -> case hand.progress of
+    Paused _ -> True
+    _ -> False
+  None -> not (is-empty server.waiting && is-empty server.arrived)
 
--- | Do the next job, if there is one.
-work: Server -> [IO, ..Engine] Server
-work server = case server.waiting of
-  Cons next others -> begin (Server { ..server, waiting = others }) next
-  Nil -> case reverse server.arrived of
-    Cons next others -> begin (Server { ..server, waiting = others, arrived = [] }) next
-    Nil -> server
+-- | Go on with the job in hand, or start the next one.
+work: Server r -> [IO, Foreign r] Server r
+work server = case server.hand of
+  Some hand -> case hand.progress of
+    Paused rest -> do
+      progress <- rest ()
+      move-on server hand.work progress
+    _ -> server
+  None -> case server.waiting of
+    Cons next others -> begin (Server { ..server, waiting = others }) next
+    Nil -> case reverse server.arrived of
+      Cons next others -> begin (Server { ..server, waiting = others, arrived = [] }) next
+      Nil -> server
 
-begin: Server -> Work -> [IO, ..Engine] Server
-begin server (Work { errand, job, completion }) = case job of
-  Sync n -> conclude server errand [] (Some ("/synced", [Integer (saturating-i64-to-i32 n)]))
-  Notify on wanted -> if on then join server errand wanted else leave server errand
+-- | The chore that the job in hand is waiting for, unless somebody has it already.
+take-chore: Server r -> (Option Chore, Server r)
+take-chore server = case server.hand of
+  None -> (None, server)
+  Some hand -> case hand.progress of
+    Waiting chore _ ->
+      if hand.is-given-out then (None, server)
+      else (Some chore, Server { ..server, hand = Some (Hand { ..hand, is-given-out = True }) })
+    _ -> (None, server)
+
+-- | Go on with the job in hand, now that its chore is done.
+carry-on: Server r -> Finding -> [IO, Foreign r] Server r
+carry-on server finding = case server.hand of
+  None -> server
+  Some hand -> case hand.progress of
+    Waiting _ rest -> do
+      progress <- rest finding
+      move-on server hand.work progress
+    _ -> server
+
+move-on: Server r -> Work -> Progress r -> [IO, Foreign r] Server r
+move-on server work progress = case progress of
+  Finished product -> finish-job (Server { ..server, hand = None }) work product
+  _ -> Server { ..server, hand = Some (Hand { work, progress, is-given-out = False }) }
+
+begin: Server r -> Work -> [IO, Foreign r] Server r
+begin server work = case work.job of
+  Sync n -> conclude server work.errand [] (Some ("/synced", [Integer (saturating-i64-to-i32 n)]))
+  Notify on wanted -> if on then join server work.errand wanted else leave server work.errand
   _ -> do
-    product <- library/run server.library job
-    print-each product.notes
-    case product.failure of
-      Some failure -> complain server errand failure.reason [] failure.note
-      None -> do
-        (next, change) <- take-in server product.made
-        let swaps = map (\swap -> hand-over errand swap (Retire change.retired)) (options [product.swap, change.swap])
-        after <- completing errand completion
-        conclude next errand (append swaps after) (done errand job)
+    progress <- library/begin server.library work.job
+    move-on server work progress
+
+finish-job: Server r -> Work -> Product -> [IO, Foreign r] Server r
+finish-job server (Work { errand, job, completion }) product = do
+  print-each product.notes
+  case product.failure of
+    Some failure -> complain server errand failure.reason [] failure.note
+    None -> do
+      (next, change) <- take-in server product.made
+      let swaps = map (\swap -> hand-over errand swap (Retire change.retired)) (options [product.swap, change.swap])
+      after <- completing errand completion
+      conclude next errand (append swaps after) (done errand job)
 
 -- | Add the definitions that a job made.
-take-in: Server -> List library/Definition -> [IO, ..Engine] (Server, Change)
+take-in: Server r -> List library/Definition -> [IO, Foreign r] (Server r, Change)
 take-in server made =
   if is-empty made then (server, Change { swap = None, retired = [] })
   else do
@@ -492,7 +553,7 @@ completing errand completion = case completion of
 
 -- | Send what follows from a job, and then the reply that says that it is finished.
 -- The reply can go at once if nothing has to come before it.
-conclude: Server -> Errand -> List (Errand, Draft) -> Option (String, List Argument) -> [IO, ..Engine] Server
+conclude: Server r -> Errand -> List (Errand, Draft) -> Option (String, List Argument) -> [IO, Foreign r] Server r
 conclude server errand before last = case last of
   None -> send server server.now before
   Some (address, arguments) ->
@@ -513,6 +574,7 @@ done errand job =
     FreeBuffer i -> with-buffer i
     ZeroBuffer i -> with-buffer i
     Generate i _ _ -> with-buffer i
+    Discard _ -> None
     Sync _ -> None
     Notify _ _ -> None
 
@@ -526,7 +588,7 @@ print-each lines = case lines of
 -- Members
 
 -- | A client can ask for an ID, and gets that one if it is free.
-join: Server -> Errand -> Option I64 -> [IO, ..Engine] Server
+join: Server r -> Errand -> Option I64 -> [IO, Foreign r] Server r
 join server errand wanted = case find-member errand.client server.members of
   Some m -> complain server errand "notify: already registered\n" [Integer m.id] (Some "/notify : already registered")
   None -> case choose-id wanted server.free-ids of
@@ -547,7 +609,7 @@ choose-id wanted free = case free of
     Some id -> if any (\other -> other == id) free then Some id else Some first
     None -> Some first
 
-leave: Server -> Errand -> [IO, ..Engine] Server
+leave: Server r -> Errand -> [IO, Foreign r] Server r
 leave server errand = case find-member errand.client server.members of
   None -> complain server errand "not registered\n" [] (Some "not registered")
   Some member -> do
@@ -567,7 +629,7 @@ find-member client members = case filter (\m -> m.client == client) members of
 
 -- | Clients have freed some definitions. The audio thread knows, so no new synth can
 -- use them, but it still needs a table without them before their memory can go.
-clear-up: Server -> Library -> Change -> [IO, ..Engine] Server
+clear-up: Server r -> Library -> Change -> [IO, Foreign r] Server r
 clear-up server library change = do
   let changed = Server { ..server, library, retired = append server.retired change.retired }
   sent <- case change.swap of
@@ -582,7 +644,7 @@ housekeeping = Errand { client = "", name = "", definition = "", quiet = True, d
 -- | Look for retired templates whose last synth has ended. A list of nodes that is on
 -- its way back can still refer to one, so its memory has to wait until everything sent
 -- so far has come back.
-sweep: Server -> [IO, ..Engine] Server
+sweep: Server r -> [IO, Foreign r] Server r
 sweep server =
   if is-empty server.retired then server
   else do
@@ -600,5 +662,5 @@ sort-out versions = case versions of
     (unused, still-used) <- sort-out others
     if used then (unused, v : still-used) else (v : unused, still-used)
 
-tell-removed: Server -> Version -> Server
+tell-removed: Server r -> Version -> Server r
 tell-removed server v = if v.is-announced then tell server (Some ("/d_removed", [Text v.label.name])) else server

@@ -5,10 +5,9 @@ import build as build
 import callbacks as callbacks
 import console as console
 import data/bytes as bytes
-import data/path as path
 import data/string as string
-import effect/fs as fs
 import effect/process as process
+import files as files
 import live as live
 import memory
 import offline as offline
@@ -22,7 +21,7 @@ foreign import ccall "plugins_open" plugins-open: I64 -> I64 -> [IO] I64
 foreign import ccall "plugins_close" plugins-close: [IO] Unit
 foreign import ccall "flush_tiny_numbers" flush-tiny-numbers: [IO] Unit
 
-main: [IO, ..Engine] Int
+main: [Async r, IO r, Cancel r, Channel, Foreign r] Int
 main = do
   arguments <- process/args
   problem <- case arguments of
@@ -38,7 +37,7 @@ main = do
       1
 
 -- | Returns what went wrong, if anything did.
-run: Options -> [IO, ..Engine] Option String
+run: Options -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
 run chosen = case chosen.render of
   Some job -> render chosen job
   None -> case chosen.port of
@@ -52,10 +51,10 @@ usage = "usage: sccinch -u <port> [options]\n       sccinch -N <score> _ <output
 
 render: Options -> Render -> [IO, ..Engine] Option String
 render chosen job = do
-  file <- fs/read (path/from-string job.commands)
+  file <- files/read job.commands
   case file of
-    Err _ -> Some (string/concat "cannot read " job.commands)
-    Ok raw -> case score/decode raw of
+    None -> Some (string/concat "cannot read " job.commands)
+    Some raw -> case score/decode raw of
       Err cause -> Some (string/concat-all [job.commands, ": ", reader/describe cause])
       Ok events ->
         if job.header == "WAV" && job.format == "float" then do
@@ -64,10 +63,8 @@ render chosen job = do
           case result of
             Err reason -> Some reason
             Ok sound -> do
-              written <- fs/write (path/from-string job.output) sound
-              case written of
-                Err _ -> Some (string/concat "cannot write " job.output)
-                Ok _ -> None
+              is-written <- files/write job.output sound
+              if is-written then None else Some (string/concat "cannot write " job.output)
         else Some "it can only write WAV files of float samples so far"
 
 load-plugins: Options -> [IO] Unit

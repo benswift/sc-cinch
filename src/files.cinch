@@ -1,0 +1,204 @@
+-- Finding files of synth definitions, and reading and writing files.
+--
+-- The library's functions for files have loops without a limit, which can't be used
+-- where there are tasks. The loops here all have one.
+
+import abi/entry as entry
+import abi/types
+import console as console
+import data/bytes as bytes
+import data/map as table
+import data/string as string
+import memory
+import parsing as parsing
+import pattern as pattern
+import prim/sys as sys
+import word as word
+
+export matching, below, is-folder, exists, read, write
+
+foreign import ccall "access" c-access: I64 -> I32 -> [IO] I32
+foreign import ccall "opendir" c-opendir: I64 -> [IO] I64
+foreign import ccall "readdir" c-readdir: I64 -> [IO] I64
+foreign import ccall "closedir" c-closedir: I64 -> [IO] I32
+foreign import ccall "strlen" c-strlen: I64 -> [IO] I64
+
+-- | Only files with names like this are read.
+suffix: String
+suffix = ".scsyndef"
+
+-- | The files that there are for a path or a pattern, in order.
+matching: String -> [IO, ..Engine] List String
+matching wanted = do
+  let steps = parsing/split '/' wanted
+  found <- case steps of
+    Cons "" others -> follow ["/"] others
+    _ -> follow [""] steps
+  only-existing (filter (string/has-suffix suffix) found)
+
+only-existing: List String -> [IO] List String
+only-existing names = case names of
+  Nil -> []
+  Cons name others -> do
+    here <- exists name
+    later <- only-existing others
+    if here then name : later else later
+
+-- | Go down from some folders by the steps of a path. Each step can match more than
+-- one name.
+follow: List String -> List String -> [IO, ..Engine] List String
+follow places steps = case steps of
+  Nil -> places
+  Cons step others -> case pattern/only-match step of
+    Some name -> follow (map (\place -> join place name) places) others
+    None -> do
+      found <- names-like step places
+      follow found others
+
+names-like: String -> List String -> [IO, ..Engine] List String
+names-like wanted places = case places of
+  Nil -> []
+  Cons place others -> do
+    listing <- list (if place == "" then "." else place)
+    later <- names-like wanted others
+    case listing of
+      None -> later
+      Some names -> append (map (join place) (filter (pattern/matches wanted) names)) later
+
+join: String -> String -> String
+join place name =
+  if place == "" || string/has-suffix "/" place then string/concat place name
+  else string/concat-all [place, "/", name]
+
+-- | The files in some folders, and the folders in those.
+below: List String -> [IO, ..Engine] (List String, List String)
+below folders = case folders of
+  Nil -> ([], [])
+  Cons folder others -> do
+    listing <- list folder
+    (files, inner) <- case listing of
+      None -> ([], [])
+      Some names -> sort-out (map (join folder) (filter (\s -> s /= "." && s /= "..") names))
+    (later-files, later-inner) <- below others
+    (append files later-files, append inner later-inner)
+
+-- | Separate files of definitions from folders.
+sort-out: List String -> [IO, ..Engine] (List String, List String)
+sort-out names = case names of
+  Nil -> ([], [])
+  Cons name others -> do
+    here <- is-folder name
+    (files, folders) <- sort-out others
+    if here then (files, name : folders)
+      else if string/has-suffix suffix name then (name : files, folders)
+      else (files, folders)
+
+is-folder: String -> [IO] Bool
+is-folder name = do
+  opened <- with-c-string name c-opendir
+  if opened == 0 then False
+    else do
+      _ <- c-closedir opened
+      True
+
+exists: String -> [IO] Bool
+exists name = do
+  found <- with-c-string name (\address -> c-access address 0)
+  found == 0
+
+-- | Call a C function with some text.
+with-c-string: forall a. String -> (I64 -> [IO] a) -> [IO] a
+with-c-string s action = do
+  let raw = sys/cpath s
+  result <- action (bytes/bytes-data raw)
+  console/keep raw
+  result
+
+-- | The names in a folder, in order. `.` and `..` are there too.
+list: String -> [IO, ..Engine] Option (List String)
+list folder = do
+  opened <- with-c-string folder c-opendir
+  if opened == 0 then None
+    else do
+      names <- names-in opened [] most-names
+      _ <- c-closedir opened
+      Some (table/keys (table/from-pairs (map (\name -> (name, ())) names)))
+
+most-names: I64
+most-names = 1000000
+
+#[decreases(count)]
+names-in: I64 -> List String -> I64 -> [IO, ..Engine] List String
+names-in opened found count =
+  if word/gt count 0 then do
+    next <- c-readdir opened
+    if next == 0 then found
+      else do
+        name <- text-at (entry/name (Ptr next))
+        names-in opened (maybe found (\s -> s : found) name) (word/sub count 1)
+  else found
+
+-- | Text that ends with a zero. A name that isn't valid text is no use to anyone.
+text-at: Ptr U8 -> [IO, ..Engine] Option String
+text-at p = do
+  let (Ptr address) = p
+  length <- c-strlen address
+  let room = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 length))
+  copy (Ptr (bytes/bytes-data room)) p length
+  console/keep room
+  string/from-bytes room
+
+-- | The contents of a file.
+read: String -> [IO] Option Bytes
+read name = case sys/open-read name of
+  Err _ -> None
+  Ok file -> do
+    found <- contents file
+    _ <- ignore (sys/close file)
+    found
+
+contents: I64 -> [IO] Option Bytes
+contents file = case sys/lseek file 0 sys/seek-end of
+  Err _ -> None
+  Ok size -> case checked-i64-to-u32 size of
+    None -> None
+    Some small -> case sys/lseek file 0 sys/seek-set of
+      Err _ -> None
+      Ok _ -> fill file (bytes/new (u32-to-nat small)) 0 most-tries
+
+-- | The system can do less than it is asked to, but not this often.
+most-tries: I64
+most-tries = 100000
+
+#[decreases(count)]
+fill: I64 -> Bytes -> I64 -> I64 -> [IO] Option Bytes
+fill file room done count =
+  if word/gt count 0 then do
+    let left = word/sub (bytes/len-i64 room) done
+    if word/gt left 0 then case sys/read file room done left of
+        Err _ -> None
+        Ok more -> if more == 0 then None else fill file room (word/add done more) (word/sub count 1)
+      else Some room
+  else None
+
+-- | Write a whole file. Returns whether that worked.
+write: String -> Bytes -> [IO] Bool
+write name raw = case sys/create name of
+  Err _ -> False
+  Ok file -> do
+    is-written <- empty-into file raw 0 most-tries
+    closed <- sys/close file
+    case closed of
+      Ok _ -> is-written
+      Err _ -> False
+
+#[decreases(count)]
+empty-into: I64 -> Bytes -> I64 -> I64 -> [IO] Bool
+empty-into file raw done count =
+  if word/gt count 0 then do
+    let left = word/sub (bytes/len-i64 raw) done
+    if word/gt left 0 then case sys/write file raw done left of
+        Err _ -> False
+        Ok more -> empty-into file raw (word/add done more) (word/sub count 1)
+      else True
+  else False

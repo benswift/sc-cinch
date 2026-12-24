@@ -10,28 +10,29 @@ import abi/buffer as buffer
 import abi/types
 import abi/world as world
 import allocation as allocation
+import chore (Chore, Finding, Slow, slowly, pause)
+import chore as chore
 import compile as compile
 import console as console
 import data/bytes as bytes
 import data/map as table
 import data/nat as nat
-import data/path as path
 import data/string as string
-import effect/fs as fs
+import files as files
 import memory
 import order (Order, order)
 import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
-  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Sync, Notify)
+  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Discard, Sync, Notify)
 import state as state
 import synthdef (SynthDef)
 import synthdef as synthdef
 import template as template
 import word as word
 
-export Library, Definition, Version (..), Product (..), Failure (..), Change (..)
-export start, run, add, clear-up, clear-up-all, definition-count, versions-of, in-use, free
+export Library, Definition, Version (..), Product (..), Failure (..), Progress (..), Change (..)
+export start, begin, add, clear-up, clear-up-all, definition-count, versions-of, in-use, free
 
 data Library = {
   world: Ptr World,
@@ -105,78 +106,104 @@ definition-count library = size-of (versions-of (table/values library.definition
 size-of: forall a. List a -> I64
 size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
 
-run: Library -> Job -> [IO, ..Engine] Product
+-- | How far a job has got. One that is waiting has the rest of the job in it.
+data Progress (r: Region)
+  | Finished Product
+  | Paused (Unit -> [IO, Foreign r] Progress r)
+  | Waiting Chore (Finding -> [IO, Foreign r] Progress r)
+
+-- | Start a job, and go on until it needs something slow.
+begin: Library -> Job -> [IO, Foreign r] Progress r
+begin library job = handle run library job with Slow
+  return product -> Finished product
+  slowly wanted resume rest -> Waiting wanted rest
+  pause resume rest -> Paused rest
+
+run: Library -> Job -> [IO, Slow, ..Engine] Product
 run library job = case job of
-  DefineSynths file -> define library [file] []
+  DefineSynths file -> case synthdef/decode file of
+    Ok definitions -> define library [definitions] []
+    Err problem -> Product {
+      ..nothing,
+      notes = [string/concat "cannot read a synth definition: " (synthdef/problem-message problem)]
+    }
   LoadSynths name -> do
-    file <- fs/read (path/from-string name)
-    case file of
-      Ok raw -> define library [raw] []
-      Err _ -> Product { ..nothing, failure = Some (Failure {
-        reason = name,
-        note = Some (string/concat-all ["File '", name, "' could not be opened"])
-      }) }
+    names <- files/matching name
+    load library name names (string/concat-all ["File '", name, "' could not be opened"])
   LoadFolder name -> load-folder library name
   AllocateBuffer i frames channels rate -> on-buffer library i (allocate library i frames channels rate)
   FreeBuffer i -> on-buffer library i (clear-buffer library i)
   ZeroBuffer i -> on-buffer library i (zero-buffer library i)
   Generate i name arguments -> on-buffer library i (generate library i name arguments)
+  Discard samples -> do
+    chore/free-samples samples
+    nothing
   -- These are for the server itself.
   Sync _ -> nothing
   Notify _ _ -> nothing
 
 -- Definitions
 
-load-folder: Library -> String -> [IO, ..Engine] Product
+load-folder: Library -> String -> [IO, Slow, ..Engine] Product
 load-folder library name = do
-  let folder = path/from-string name
-  found <- fs/list folder
-  case found of
-    Err _ -> Product { ..nothing, failure = Some (Failure {
-      reason = name,
-      note = Some (string/concat-all ["Could not load synthdefs. Directory '", name, "' does not exist"])
-    }) }
-    Ok files -> do
-      let wanted = filter (string/has-suffix ".scsyndef") files
-      (contents, notes) <- read-each (map (\file -> path/join folder (path/from-string file)) wanted)
-      define library contents notes
+  exists <- files/exists name
+  is-folder <- files/is-folder name
+  if not exists then failed-to-load name (string/concat-all ["Could not load synthdefs. Directory '", name, "' does not exist"])
+    else do
+      names <- if is-folder then files-below [name] most-levels else []
+      load library name names (string/concat-all ["No synthdefs found in directory: '", name, "'"])
 
--- | The contents of the files that can be read, and notes about the others.
-read-each: List Path -> [IO] (List Bytes, List String)
-read-each paths = case paths of
-  Nil -> ([], [])
-  Cons p others -> do
-    file <- fs/read p
-    (contents, notes) <- read-each others
-    case file of
-      Ok raw -> (raw : contents, notes)
-      Err _ -> (contents, string/concat-all ["File '", path/to-string p, "' could not be opened"] : notes)
+-- | Links between folders can go round in circles.
+most-levels: I64
+most-levels = 20
 
-define: Library -> List Bytes -> List String -> [IO, ..Engine] Product
-define library files notes = do
-  (made, problems) <- compile-files library files
-  Product { ..nothing, made, notes = append notes problems }
+#[decreases(levels)]
+files-below: List String -> I64 -> [IO, Slow, ..Engine] List String
+files-below folders levels =
+  if word/gt levels 0 && not (is-empty folders) then do
+    pause
+    (names, inner) <- files/below folders
+    others <- files-below inner (word/sub levels 1)
+    append names others
+  else []
 
-compile-files: Library -> List Bytes -> [IO, ..Engine] (List Definition, List String)
-compile-files library files = case files of
-  Nil -> ([], [])
-  Cons file others -> do
-    (made, problems) <- case synthdef/decode file of
-      Ok defs -> compile-each library defs
-      Err problem -> ([], [string/concat "cannot read a synth definition: " (synthdef/problem-message problem)])
-    (later, others-problems) <- compile-files library others
-    (append made later, append problems others-problems)
+-- | Load some files. If none of them is any use, `trouble` says so.
+load: Library -> String -> List String -> String -> [IO, Slow, ..Engine] Product
+load library wanted names trouble =
+  if is-empty names then failed-to-load wanted trouble
+  else do
+    (contents, notes) <- chore/read-synths names
+    product <- define library contents notes
+    if is-empty product.made then Product { ..failed-to-load wanted trouble, notes = product.notes } else product
 
-compile-each: Library -> List SynthDef -> [IO, ..Engine] (List Definition, List String)
-compile-each library defs = case defs of
-  Nil -> ([], [])
+failed-to-load: String -> String -> Product
+failed-to-load wanted trouble = Product { ..nothing, failure = Some (Failure { reason = wanted, note = Some trouble }) }
+
+-- | Get the definitions from some files ready for use.
+define: Library -> List (List SynthDef) -> List String -> [IO, Slow, ..Engine] Product
+define library contents notes = case contents of
+  Nil -> Product { ..nothing, notes }
+  Cons definitions others -> do
+    result <- compile-file library definitions []
+    later <- define library others notes
+    case result of
+      Ok made -> Product { ..later, made = append made later.made }
+      Err problem -> Product { ..later, notes = problem : later.notes }
+
+-- | A file with a definition that is no use gives none at all.
+compile-file: Library -> List SynthDef -> List Definition -> [IO, Slow, ..Engine] Result String (List Definition)
+compile-file library definitions made = case definitions of
+  Nil -> Ok (reverse made)
   Cons def others -> do
     let name = synthdef/def-name def
-    made <- compile-versions library def ((name, synthdef/def-controls def) : synthdef/def-variants def) []
-    (later, problems) <- compile-each library others
-    case made of
-      Ok versions -> (Definition { name, edition = 0, versions } : later, problems)
-      Err problem -> (later, string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem] : problems)
+    result <- compile-versions library def ((name, synthdef/def-controls def) : synthdef/def-variants def) []
+    case result of
+      Ok versions -> do
+        pause
+        compile-file library others (Definition { name, edition = 0, versions } : made)
+      Err problem -> do
+        free (versions-of made)
+        Err (string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem])
 
 -- | Make a template for a definition and for each of its variants.
 compile-versions: Library -> SynthDef -> List (String, List F32) -> List Version -> [IO, ..Engine] Result compile/Problem (List Version)
@@ -276,7 +303,10 @@ remove library kept gone =
 -- | Make a table of the definitions as they are now for the audio thread.
 change: Library -> Map String Definition -> List Version -> [IO, ..Engine] (Library, Change)
 change library definitions retired = do
-  let versions = sort-by (comparing (\v -> v.number)) (versions-of (table/values definitions))
+  let all = versions-of (table/values definitions)
+  -- This keeps the first of two with the same name, and a definition beats a variant.
+  let ordered = append (filter (\v -> v.is-announced) all) (filter (\v -> not v.is-announced) all)
+  let versions = table/values (table/from-pairs (map (\v -> (v.number, v)) ordered))
   let count = size-of versions
   let edition = word/add library.edition 1
   pairs <- allocation/allocate (word/mul count 16)
@@ -307,11 +337,9 @@ free versions = case versions of
 
 -- Buffers
 
-foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
-foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
 foreign import ccall "plugins_has_generator" plugins-has-generator: I64 -> I64 -> [IO] I64
 
-on-buffer: Library -> I64 -> ([IO, ..Engine] Product) -> [IO, ..Engine] Product
+on-buffer: Library -> I64 -> ([IO, Slow, ..Engine] Product) -> [IO, Slow, ..Engine] Product
 on-buffer library i work = do
   count <- peek (world/buffer-count library.world)
   if i >= 0 && i < word/of-u32 count then work else failed "buffer number out of range"
@@ -322,18 +350,17 @@ mirror-of library i = do
   mirror <- peek (world/buffer-mirror library.world)
   offset mirror (word/mul i buffer/size)
 
-allocate: Library -> I64 -> I64 -> I64 -> F64 -> [IO, ..Engine] Product
+allocate: Library -> I64 -> I64 -> I64 -> F64 -> [IO, Slow, ..Engine] Product
 allocate library i frames channels rate = do
   new <- allocation/allocate buffer/size
   own-rate <- peek (world/sample-rate library.world)
-  let (Ptr address) = new
-  made <- if channels >= 1 && frames >= 1 && frames <= word/div 2147483647 channels then
-      buffer-allocate address channels frames (if fgt-f64 rate 0.0 then rate else own-rate)
-    else 0
-  if word/eq made 0 then do
+  is-enough <- if channels >= 1 && frames >= 1 && frames <= word/div 2147483647 channels then
+      chore/allocate-samples new channels frames (if fgt-f64 rate 0.0 then rate else own-rate)
+    else False
+  if is-enough then replace-buffer library i new
+    else do
       allocation/free new
       failed "memory allocation failed"
-    else replace-buffer library i new
 
 -- | A buffer that has been freed has the server's rate, even if it is freed again. One
 -- that was never allocated has none.
@@ -356,18 +383,19 @@ replace-buffer library i new = do
   copy mirror new buffer/size
   Product { ..nothing, swap = Some (order SwapBuffer i, cast new) }
 
-zero-buffer: Library -> I64 -> [IO, ..Engine] Product
+zero-buffer: Library -> I64 -> [IO, Slow, ..Engine] Product
 zero-buffer library i = do
   mirror <- mirror-of library i
   samples <- peek (buffer/contents mirror)
   count <- peek (buffer/samples mirror)
-  if is-null samples then () else clear samples (word/mul (word/of-i32 count) 4)
+  if is-null samples then () else chore/clear-samples samples (word/of-i32 count)
   nothing
 
-generate: Library -> I64 -> String -> Bytes -> [IO, ..Engine] Product
+generate: Library -> I64 -> String -> Bytes -> [IO, Slow, ..Engine] Product
 generate library i name arguments = do
   let raw = string/to-bytes name
   known <- plugins-has-generator (bytes/bytes-data raw) (bytes/len-i64 raw)
+  console/keep raw
   mirror <- mirror-of library i
   samples <- peek (buffer/samples mirror)
   -- The generators work out sizes in bytes as 32-bit numbers.
@@ -377,13 +405,7 @@ generate library i name arguments = do
       new <- allocation/allocate buffer/size
       copy new mirror buffer/size
       before <- peek (buffer/contents new)
-      let (Ptr world) = library.world
-      let (Ptr address) = new
-      buffer-generate
-        world address
-        (bytes/bytes-data raw) (bytes/len-i64 raw) (bytes/bytes-data arguments) (bytes/len-i64 arguments)
-      console/keep raw
-      console/keep arguments
+      chore/run-generator library.world new (word/of-i32 samples) name arguments
       after <- peek (buffer/contents new)
       -- Most generators fill the buffer that they are given. Then there is nothing to
       -- exchange.
