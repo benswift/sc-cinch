@@ -18,6 +18,7 @@
 #include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
+#include <pmmintrin.h>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -245,6 +246,7 @@ int64_t plugins_open(const char* folders, int64_t length)
     return std::count_if(paths.begin(), paths.end(), load);
 }
 
+// UIUGens aborts the program at exit if this has not stopped it.
 void plugins_close()
 {
     for (void* library : libraries) {
@@ -306,6 +308,14 @@ int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double
     buffer->mask = mask - 1;
     buffer->mask1 = mask - 2;
     return 1;
+}
+
+// Treat numbers too small for full precision as zero, on this thread. Arithmetic on
+// them is slow, and the end of every echo is made of them.
+void flush_tiny_numbers()
+{
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 }
 
 void console_write(const char* text, int64_t length)

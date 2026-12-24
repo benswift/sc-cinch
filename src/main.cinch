@@ -20,6 +20,7 @@ import server as server
 
 foreign import ccall "plugins_open" plugins-open: I64 -> I64 -> [IO] I64
 foreign import ccall "plugins_close" plugins-close: [IO] Unit
+foreign import ccall "flush_tiny_numbers" flush-tiny-numbers: [IO] Unit
 
 main: [IO, ..Engine] Int
 main = do
@@ -73,4 +74,5 @@ render-events chosen job events = do
   if is-null w then Err "there is not enough memory"
     else do
       engine <- server/start w
+      flush-tiny-numbers
       offline/render engine job.rate events chosen.block-size chosen.outputs

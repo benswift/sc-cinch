@@ -258,6 +258,17 @@ def test_local_buses(tmp_path: Path) -> None:
     same(Score(0.2).at(0.0, ("/d_recv", d.encode()), ("/s_new", "local", 1, 0, 0)), tmp_path)
 
 
+def test_tiny_numbers(tmp_path: Path) -> None:
+    """Numbers too small for full precision count as zero, both as inputs and results."""
+    d = SynthDef("tiny")
+    small = d.ar("DC", 1e-41)
+    d.out(0.0, d.op("*", small, 1e20), d.op("*", d.ar("DC", 1e-20), 1e-21))
+    result = same(
+        Score(0.02).at(0.0, ("/d_recv", d.encode()), ("/s_new", "tiny", 1, 0, 0)), tmp_path
+    )
+    assert not result.samples.any()
+
+
 @pytest.mark.parametrize("block", [1, 16, 256])
 def test_block_sizes(tmp_path: Path, block: int) -> None:
     score = Score(0.1).at(0.0, ("/d_recv", tone().encode()))
