@@ -103,6 +103,8 @@ data Errand = {
 -- | What to do when a batch comes back.
 data Duty
   | Follow Next
+  -- | No new synth can use these now.
+  | Retire (List Version)
   -- | Do the last part of a job when its turn comes. The jobs that have arrived by then go
   -- first, and they can come from the completion message of this one or an earlier one.
   | Conclude Last
@@ -116,12 +118,12 @@ data Step
   -- | Do a job, and then what its completion message says.
   | Start Job (Option Bytes)
   | End Last
+  -- | Tell clients that some definitions are gone, and free their memory.
+  | Remove (List Version)
 
 -- | The last part of a job. It comes after the audio thread has given back what the job
 -- sent it.
 data Last
-  -- | Let go of some definitions. No new synth can use them now.
-  | Retire (List Version)
   -- | Send the client a reply.
   | Tell String (List Argument)
   | StopServer
@@ -245,6 +247,7 @@ expect server errand = Server {
 
 parts-of-jobs: Errand -> I64
 parts-of-jobs errand = case errand.duty of
+  Retire _ -> 1
   Conclude _ -> 1
   Follow _ -> 0
   Bury _ -> 0
@@ -345,6 +348,7 @@ finish server errand b = do
         Fine -> follow server errand next b
         Cancelled -> server
         _ -> explain server errand outcome culprit
+    Retire versions -> sweep (Server { ..server, retired = append server.retired versions })
     Conclude last -> enqueue server errand (End last)
     Bury versions -> do
       library/free versions
@@ -516,6 +520,7 @@ move-on server hand progress = case progress of
 begin: Server r -> Work -> [IO, Foreign r] Server r
 begin server (Work { errand, step }) = case step of
   End last -> finish-off server errand last
+  Remove versions -> remove server versions
   Start job completion -> start-job server errand job completion
 
 start-job: Server r -> Errand -> Job -> Option Bytes -> [IO, Foreign r] Server r
@@ -534,7 +539,7 @@ finish-job server hand product = do
     Some failure -> complain server hand.errand failure.reason [] failure.note
     None -> do
       (next, change) <- take-in server product.made
-      let give = \swap -> hand-over hand.errand swap (Conclude (Retire change.retired))
+      let give = \swap -> hand-over hand.errand swap (Retire change.retired)
       after <- completing hand.errand hand.completion
       conclude next hand.errand (append (map give (options [product.swap, change.swap])) after) (done hand.errand hand.job)
 
@@ -573,9 +578,8 @@ conclude server errand before last = case last of
     if is-empty before && server.unfinished == 0 && not (has-work server) then finish-off server errand part
     else send server server.now (append before [(Errand { ..errand, duty = Conclude part }, draft [])])
 
-finish-off: Server r -> Errand -> Last -> [IO, Foreign r] Server r
+finish-off: Server r -> Errand -> Last -> [IO] Server r
 finish-off server errand last = case last of
-  Retire versions -> sweep (Server { ..server, retired = append server.retired versions })
   Tell address arguments -> answer server errand address arguments
   StopServer -> do
     told <- answer server errand "/done" [Text errand.name]
@@ -664,18 +668,14 @@ clear-up server library change = do
 housekeeping: Errand
 housekeeping = Errand { client = "", name = "", definition = "", quiet = True, duty = Follow Nothing }
 
--- | Look for retired templates whose last synth has ended. A list of nodes that is on
--- its way back can still refer to one, so its memory has to wait until everything sent
--- so far has come back.
-sweep: Server r -> [IO, Foreign r] Server r
+-- | Look for retired templates whose last synth has ended.
+sweep: Server r -> [Foreign r] Server r
 sweep server =
   if is-empty server.retired then server
   else do
     (unused, used) <- sort-out server.retired
     if is-empty unused then server
-      else do
-        let next = foldl tell-removed (Server { ..server, retired = used }) unused
-        send next next.now [(Errand { ..housekeeping, duty = Bury unused }, draft [])]
+      else enqueue (Server { ..server, retired = used }) housekeeping (Remove unused)
 
 sort-out: List Version -> Engine (List Version, List Version)
 sort-out versions = case versions of
@@ -684,6 +684,13 @@ sort-out versions = case versions of
     used <- library/in-use v
     (unused, still-used) <- sort-out others
     if used then (unused, v : still-used) else (v : unused, still-used)
+
+-- | A list of nodes that is on its way back can still refer to a template, so its memory
+-- has to wait until everything sent so far has come back.
+remove: Server r -> List Version -> [IO, Foreign r] Server r
+remove server versions = do
+  let next = foldl tell-removed server versions
+  send next next.now [(Errand { ..housekeeping, duty = Bury versions }, draft [])]
 
 tell-removed: Server r -> Version -> Server r
 tell-removed server v = if v.is-announced then tell server (Some ("/d_removed", [Text v.label.name])) else server

@@ -152,6 +152,7 @@ mixes = st.recursive(
         parents,
         message("/sync", st.integers(-99, -1)),
         message("/b_gen", buffers, st.sampled_from(["sine1", "unknown"]), st.just(2), values),
+        message("/d_free", st.sampled_from(["tone", "tone.low", "bare"])),
     ),
     lambda inner: st.tuples(parents, inner).map(lambda two: (*two[0], message_bytes(*two[1]))),
     max_leaves=3,
