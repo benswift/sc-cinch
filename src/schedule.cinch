@@ -1,0 +1,139 @@
+-- Parcels that are waiting for their time.
+--
+-- This is a binary heap in memory of a fixed size, so adding a parcel and taking
+-- the next one out both take a limited time. Parcels with the same time come out in
+-- the order that they went in.
+
+import memory
+import parcel (Parcel, open, seal)
+import word as word
+
+export Schedule, size-for, start, length, add, take-due, take-any
+
+opaque type Schedule: Type
+
+opaque type Entry: Type
+
+length: Ptr Schedule -> Ptr I64
+length q = offset q 0
+
+limit: Ptr Schedule -> Ptr I64
+limit q = offset q 8
+
+-- | How many parcels have ever gone in, which numbers them.
+arrivals: Ptr Schedule -> Ptr I64
+arrivals q = offset q 16
+
+entry-size: I64
+entry-size = 24
+
+entry: Ptr Schedule -> I64 -> Ptr Entry
+entry q i = offset q (word/add 64 (word/mul i entry-size))
+
+time: Ptr Entry -> Ptr I64
+time e = offset e 0
+
+arrival: Ptr Entry -> Ptr I64
+arrival e = offset e 8
+
+contents: Ptr Entry -> Ptr I64
+contents e = offset e 16
+
+size-for: I64 -> I64
+size-for places = word/add 64 (word/mul places entry-size)
+
+-- | Set up a schedule in memory that is cleared.
+start: Ptr Schedule -> I64 -> Engine Unit
+start q places = poke (limit q) places
+
+-- | More levels than a heap can have.
+deepest: I64
+deepest = 64
+
+-- | Add a parcel. If there is no room, the caller gets it back.
+add: Ptr Schedule -> I64 -> Parcel %1 -> Engine (Option Parcel)
+add q due parcel = do
+  count <- peek (length q)
+  places <- peek (limit q)
+  if word/ge count places then Some parcel
+    else do
+      n <- peek (arrivals q)
+      poke (arrivals q) (word/add n 1)
+      poke (length q) (word/add count 1)
+      i <- rise q count due deepest
+      write (entry q i) due n (distance (null ()) (open parcel))
+      None
+
+write: Ptr Entry -> I64 -> I64 -> I64 -> Engine Unit
+write e due n address = do
+  poke (time e) due
+  poke (arrival e) n
+  poke (contents e) address
+
+-- | Find the place for a new entry, starting from the end of the heap and moving
+-- the entries that are due later out of its way.
+#[decreases(levels)]
+rise: Ptr Schedule -> I64 -> I64 -> I64 -> Engine I64
+rise q i due levels =
+  if word/gt levels 0 && word/gt i 0 then do
+    let above = word/shr (word/sub i 1) 1
+    t <- peek (time (entry q above))
+    if word/lt due t then do
+        copy (entry q i) (entry q above) entry-size
+        rise q above due (word/sub levels 1)
+      else i
+  else i
+
+-- | Take out the parcel that is due first, if that is no later than a time.
+take-due: Ptr Schedule -> I64 -> Engine (Option Parcel)
+take-due q now = do
+  count <- peek (length q)
+  due <- peek (time (entry q 0))
+  if word/eq count 0 || word/gt due now then None else take-first q count
+
+-- | Take out the parcel that is due first, whenever that is.
+take-any: Ptr Schedule -> Engine (Option Parcel)
+take-any q = do
+  count <- peek (length q)
+  if word/eq count 0 then None else take-first q count
+
+take-first: Ptr Schedule -> I64 -> Engine (Option Parcel)
+take-first q count = do
+  address <- peek (contents (entry q 0))
+  let left = word/sub count 1
+  let last = entry q left
+  due <- peek (time last)
+  n <- peek (arrival last)
+  held <- peek (contents last)
+  poke (length q) left
+  i <- sink q 0 left due n deepest
+  write (entry q i) due n held
+  Some (seal (Ptr address))
+
+-- | Find the place for an entry, starting from the top of the heap and moving the
+-- entries that come before it up.
+#[decreases(levels)]
+sink: Ptr Schedule -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
+sink q i count due n levels = do
+  let left = word/add (word/mul i 2) 1
+  if word/gt levels 0 && word/lt left count then do
+      right-first <- if word/lt (word/add left 1) count then precedes q (word/add left 1) left else False
+      let child = if right-first then word/add left 1 else left
+      t <- peek (time (entry q child))
+      m <- peek (arrival (entry q child))
+      if comes-before t m due n then do
+          copy (entry q i) (entry q child) entry-size
+          sink q child count due n (word/sub levels 1)
+        else i
+    else i
+
+precedes: Ptr Schedule -> I64 -> I64 -> Engine Bool
+precedes q i j = do
+  t <- peek (time (entry q i))
+  n <- peek (arrival (entry q i))
+  u <- peek (time (entry q j))
+  m <- peek (arrival (entry q j))
+  comes-before t n u m
+
+comes-before: I64 -> I64 -> I64 -> I64 -> Bool
+comes-before t n u m = word/lt t u || (word/eq t u && word/lt n m)

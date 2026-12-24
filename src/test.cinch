@@ -4,11 +4,13 @@ import data/string as string
 import effect/test (render-report, report-ok, run-suite)
 import memory (Engine)
 import test/pool as pool
+import test/queues as queues
 import test/wiring as wiring
 
 main: [IO, ..Engine] Int
 main = do
   pool-cases <- pool/cases
-  report <- run-suite (append wiring/cases pool-cases)
+  queue-cases <- queues/cases
+  report <- run-suite (append wiring/cases (append pool-cases queue-cases))
   ioWrite (string/to-bytes (render-report report))
   if report-ok report then 0 else 1

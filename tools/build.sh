@@ -17,6 +17,8 @@ compile -c native/plugins.cpp -o "$out/plugins.o" &
 plugins=$!
 compile -shared -fPIC tests/native/inspect.cpp -o "$out/inspect/inspect.so" &
 inspect=$!
+compile -c tests/native/threads.cpp -o "$out/threads.o" &
+threads=$!
 
 # The field offsets come first, since the engine is type-checked against them.
 compile native/layout.cpp -o "$out/layout"
@@ -24,9 +26,12 @@ compile native/layout.cpp -o "$out/layout"
 
 wait "$plugins"
 wait "$inspect"
+wait "$threads"
 
-cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" -o "$out/test-cinch" &
+libstdcxx=$(clang++ -print-file-name=libstdc++.so)
+cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/threads.o" \
+    --native-object "$libstdcxx" -o "$out/test-cinch" &
 tests=$!
 cinch build src/main.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/plugins.o" \
-    --native-object "$(clang++ -print-file-name=libstdc++.so)" -o "$out/sc-cinch"
+    --native-object "$libstdcxx" -o "$out/sc-cinch"
 wait "$tests"

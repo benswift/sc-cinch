@@ -1,0 +1,24 @@
+-- Who has a batch of commands.
+--
+-- A parcel holds a batch and those that are to be carried out with it. It is
+-- linear, so whoever gets one has to pass it on exactly once. A batch can't be
+-- lost or carried out twice, and nothing uses it after passing it on.
+
+import memory
+import record (Batch)
+
+export Parcel, seal, open, look
+
+#[repr(unboxed)]
+data %1 Parcel
+  | Parcel I64
+
+seal: Ptr Batch -> Parcel
+seal (Ptr address) = Parcel address
+
+open: Parcel %1 -> Ptr Batch
+open (Parcel address) = Ptr address
+
+-- | The first batch in a parcel, for whoever has it and is going to keep it.
+look: Ref Parcel -> Ptr Batch
+look (Parcel address) = Ptr (copyOut address)

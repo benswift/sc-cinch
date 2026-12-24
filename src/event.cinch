@@ -1,0 +1,260 @@
+-- What the audio thread tells the control side as it happens: nodes that come and
+-- go, messages from synths, and text that plugins print.
+--
+-- Entries go into a queue of bytes with one writer and one reader. The writer never
+-- waits. If there is no room, the entry is dropped and counted.
+
+import data/bytes as bytes
+import data/machine
+import data/string as string
+import memory
+import word as word
+
+export Events, Event (..), Change (..), Position (..)
+export size-for, start
+export node-changed, triggered, replied, printed
+export take-all, take-lost
+
+opaque type Events: Type
+
+opaque type Entry: Type
+
+-- | What happened to a node.
+data Change
+  | Started
+  | Ended
+  | Paused
+  | Woken
+  | Moved
+  -- | Nothing. Somebody asked where it is.
+  | Described
+
+-- | A node and what is around it, by their IDs. An ID of -1 means that there is none.
+data Position = {
+  id: I32,
+  parent: I32,
+  previous: I32,
+  next: I32,
+  is-group: I32,
+  head: I32,
+  tail: I32
+}
+
+-- | An event as the control side reads it.
+data Event
+  | NodeChanged Change Position
+  -- | A node's ID, the trigger's ID and its value.
+  | Triggered I32 I32 F32
+  -- | The address of the reply, a node's ID, the reply's ID and its values.
+  | Replied String I32 I32 (List F32)
+  | Printed String
+
+-- The queue
+
+-- | How many bytes have gone in.
+written: Ptr Events -> Ptr I64
+written q = offset q 0
+
+-- | How many entries there was no room for.
+lost: Ptr Events -> Ptr I64
+lost q = offset q 8
+
+-- | How many bytes have come out.
+taken: Ptr Events -> Ptr I64
+taken q = offset q 64
+
+-- | How many lost entries have been reported.
+reported: Ptr Events -> Ptr I64
+reported q = offset q 72
+
+-- | How many bytes there is room for, a power of two.
+limit: Ptr Events -> Ptr I64
+limit q = offset q 128
+
+bytes-at: Ptr Events -> I64 -> I64 -> Ptr Entry
+bytes-at q room i = offset q (word/add 192 (word/and i (word/sub room 1)))
+
+size-for: I64 -> I64
+size-for room = word/add 192 room
+
+-- | Set up a queue in memory that is cleared.
+start: Ptr Events -> I64 -> Engine Unit
+start q room = poke (limit q) room
+
+-- Entries are multiples of eight bytes, and none of them goes past the end of the
+-- memory. An entry of the kind `padding` fills what is left there.
+
+-- | The size of an entry in bytes, with this and the kind.
+extent: Ptr Entry -> Ptr I32
+extent e = offset e 0
+
+kind: Ptr Entry -> Ptr I32
+kind e = offset e 4
+
+field: Ptr Entry -> I64 -> Ptr I32
+field e i = at (offset e 8) i
+
+level: Ptr Entry -> I64 -> Ptr F32
+level e i = at (offset e 8) i
+
+padding: I64
+padding = 0
+
+-- | Add an entry with room for some bytes, which `fill` writes.
+#[inline(always)]
+add: Ptr Events -> I64 -> I64 -> (Ptr Entry -> Engine Unit) -> Engine Unit
+add q what size fill = do
+  room <- peek (limit q)
+  before <- peek (written q)
+  after <- observe (taken q)
+  let needed = word/align-up (word/add size 8) 8
+  let left = word/sub room (word/and before (word/sub room 1))
+  let skipped = if word/lt left needed then left else 0
+  if word/gt (word/add (word/add (word/sub before after) skipped) needed) room then do
+      n <- peek (lost q)
+      publish (lost q) (word/add n 1)
+    else do
+      if word/gt skipped 0 then head-of (bytes-at q room before) padding skipped else ()
+      let e = bytes-at q room (word/add before skipped)
+      head-of e what needed
+      fill e
+      publish (written q) (word/add (word/add before skipped) needed)
+
+head-of: Ptr Entry -> I64 -> I64 -> Engine Unit
+head-of e what size = do
+  poke (extent e) (word/to-i32 size)
+  poke (kind e) (word/to-i32 what)
+
+-- Writing, on the audio thread
+
+node-changed: Ptr Events -> Change -> I32 -> I32 -> I32 -> I32 -> I32 -> I32 -> I32 -> Engine Unit
+node-changed q change id parent previous next is-group head tail =
+  add q (change-word change) 28 (\e -> do
+    poke (field e 0) id
+    poke (field e 1) parent
+    poke (field e 2) previous
+    poke (field e 3) next
+    poke (field e 4) is-group
+    poke (field e 5) head
+    poke (field e 6) tail)
+
+triggered: Ptr Events -> I32 -> I32 -> F32 -> Engine Unit
+triggered q node id value =
+  add q 7 12 (\e -> do
+    poke (field e 0) node
+    poke (field e 1) id
+    poke (level e 2) value)
+
+-- | A reply from a synth, whose address and values are somewhere in memory.
+replied: Ptr Events -> I32 -> I32 -> Ptr U8 -> I64 -> Ptr F32 -> I64 -> Engine Unit
+replied q node id address size values count =
+  add q 8 (word/add (word/add 16 (word/mul count 4)) size) (\e -> do
+    poke (field e 0) node
+    poke (field e 1) id
+    poke (field e 2) (word/to-i32 count)
+    poke (field e 3) (word/to-i32 size)
+    copy (level e 4) values (word/mul count 4)
+    copy (cast (level e (word/add 4 count))) address size)
+
+printed: Ptr Events -> Ptr U8 -> I64 -> Engine Unit
+printed q text size =
+  add q 9 (word/add size 4) (\e -> do
+    poke (field e 0) (word/to-i32 size)
+    copy (cast (field e 1)) text size)
+
+change-word: Change -> I64
+change-word change = case change of
+  Started -> 1
+  Ended -> 2
+  Paused -> 3
+  Woken -> 4
+  Moved -> 5
+  Described -> 6
+
+change-of: I64 -> Change
+change-of word = case word of
+  1 -> Started
+  2 -> Ended
+  3 -> Paused
+  4 -> Woken
+  5 -> Moved
+  _ -> Described
+
+-- Reading, on the control side
+
+-- | Everything in the queue, oldest first.
+take-all: Ptr Events -> [IO, ..Engine] List Event
+take-all q = do
+  end <- observe (written q)
+  from <- peek (taken q)
+  room <- peek (limit q)
+  -- No entry is smaller than eight bytes.
+  events <- gather q room from end [] (word/shr (word/sub end from) 3)
+  publish (taken q) end
+  reverse events
+
+#[decreases(steps)]
+gather: Ptr Events -> I64 -> I64 -> I64 -> List Event -> I64 -> [IO, ..Engine] List Event
+gather q room from end found steps =
+  if word/gt steps 0 && word/lt from end then do
+    let e = bytes-at q room from
+    size <- peek (extent e)
+    what <- peek (kind e)
+    let next = word/add from (word/of-i32 size)
+    if word/eq (word/of-i32 what) padding then gather q room next end found (word/sub steps 1)
+      else do
+        event <- read-entry e (word/of-i32 what)
+        gather q room next end (event : found) (word/sub steps 1)
+  else found
+
+read-entry: Ptr Entry -> I64 -> [IO, ..Engine] Event
+read-entry e what = case what of
+  7 -> do
+    node <- peek (field e 0)
+    id <- peek (field e 1)
+    value <- peek (level e 2)
+    Triggered node id value
+  8 -> do
+    node <- peek (field e 0)
+    id <- peek (field e 1)
+    count <- peek (field e 2)
+    size <- peek (field e 3)
+    values <- levels (level e 4) (word/of-i32 count) []
+    address <- text-at (cast (level e (word/add 4 (word/of-i32 count)))) (word/of-i32 size)
+    Replied address node id values
+  9 -> do
+    size <- peek (field e 0)
+    text <- text-at (cast (field e 1)) (word/of-i32 size)
+    Printed text
+  _ -> do
+    id <- peek (field e 0)
+    parent <- peek (field e 1)
+    previous <- peek (field e 2)
+    next <- peek (field e 3)
+    is-group <- peek (field e 4)
+    head <- peek (field e 5)
+    tail <- peek (field e 6)
+    NodeChanged (change-of what) (Position { id, parent, previous, next, is-group, head, tail })
+
+#[decreases(count)]
+levels: Ptr F32 -> I64 -> List F32 -> Engine (List F32)
+levels p count later =
+  if word/gt count 0 then do
+    x <- load p (word/sub count 1)
+    levels p (word/sub count 1) (x : later)
+  else later
+
+-- | A copy of some text. If it isn't valid, there is a mark in its place.
+text-at: Ptr U8 -> I64 -> [IO, ..Engine] String
+text-at p size = do
+  let b = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 size))
+  copy (Ptr (bytes/bytes-data b)) p (bytes/len-i64 b)
+  maybe "?" (\text -> text) (string/from-bytes b)
+
+-- | How many entries have been lost since the last time.
+take-lost: Ptr Events -> Engine I64
+take-lost q = do
+  total <- observe (lost q)
+  before <- peek (reported q)
+  poke (reported q) total
+  word/sub total before

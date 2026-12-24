@@ -1,0 +1,58 @@
+-- The queue of parcels from the control side to the audio thread.
+--
+-- One thread puts parcels in and another takes them out. Neither ever waits for the
+-- other. Each of them has a count that only it changes, on a cache line of its own.
+
+import memory
+import parcel (Parcel, open, seal)
+import word as word
+
+export Ring, size-for, start, limit, send, receive
+
+opaque type Ring: Type
+
+-- | How many parcels have gone in.
+sent: Ptr Ring -> Ptr I64
+sent r = offset r 0
+
+-- | How many parcels have come out.
+received: Ptr Ring -> Ptr I64
+received r = offset r 64
+
+-- | How many parcels there is room for, a power of two.
+limit: Ptr Ring -> Ptr I64
+limit r = offset r 128
+
+slot: Ptr Ring -> I64 -> I64 -> Ptr I64
+slot r places i = at (offset r 192) (word/and i (word/sub places 1))
+
+size-for: I64 -> I64
+size-for places = word/add 192 (word/mul places 8)
+
+-- | Set up a ring in memory that is cleared.
+start: Ptr Ring -> I64 -> Engine Unit
+start r places = poke (limit r) places
+
+-- | Put a parcel in the queue. If there is no room, the caller gets it back.
+send: Ptr Ring -> Parcel %1 -> Engine (Option Parcel)
+send r parcel = do
+  places <- peek (limit r)
+  before <- peek (sent r)
+  after <- observe (received r)
+  if word/ge (word/sub before after) places then Some parcel
+    else do
+      poke (slot r places before) (distance (null ()) (open parcel))
+      publish (sent r) (word/add before 1)
+      None
+
+-- | Take the next parcel out of the queue, if there is one.
+receive: Ptr Ring -> Engine (Option Parcel)
+receive r = do
+  before <- observe (sent r)
+  after <- peek (received r)
+  if word/eq before after then None
+    else do
+      places <- peek (limit r)
+      address <- peek (slot r places after)
+      publish (received r) (word/add after 1)
+      Some (seal (Ptr address))
