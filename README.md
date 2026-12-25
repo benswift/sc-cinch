@@ -160,6 +160,9 @@ definition, and `/fail` says what is wrong with an unknown add action or sound f
 where `scsynth` says `failed`. In a path for `/d_load`, a `?` stands for one character, and
 for one byte in `scsynth`.
 
+sccinch ends as soon as everything that came before `/quit` is done. `scsynth` needs some
+ten milliseconds more, and carries out what arrives in that time.
+
 After JACK skips a period, bundles can start up to a millisecond out of place for the
 next few seconds, because JACK's estimate of when each period begins has to settle
 again. `scsynth` is accurate again within a second.
