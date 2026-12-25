@@ -86,7 +86,7 @@ lines-of: String -> List String
 lines-of text = list/sort (list/map same-wording (filter is-about-commands (string-split-on "\n" text)))
 
 is-about-commands: String -> Bool
-is-about-commands line = not (line == "" || string-starts-with "[ \"/sync\"" line || string-starts-with "late " line)
+is-about-commands line = line /= "" && not (any (\start -> string-starts-with start line) ["[ \"/sync\"", "   0   2f 73 79 6e  63 ", "late "])
 
 -- | What the servers have printed, once they agree or enough time has passed.
 both-printed: Pair -> Nat -> (String, String) -> [IO] (List String, List String)

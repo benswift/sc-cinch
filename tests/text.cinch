@@ -15,8 +15,9 @@ import tests/harness/system (each)
 messages-as-text: Unit -> [IO] Check
 messages-as-text () = with-pair "" (\(theirs, ours) -> do
   let pair = (theirs, ours)
-  _ <- same pair [["/dumpOSC 1"], ["/c_set 1 2.5", "/c_get", "/n_set 0 freq [1e-7 c1 2] 123456789.0 <616263>"]]
-  _ <- each [theirs, ours] (\server -> tell-together server ["/c_set 1 1", "/c_get 1"])
+  _ <- each ["1", "2", "3"] (\mode -> do
+    _ <- same pair [[string/concat "/dumpOSC " mode], ["/c_set 1 2.5", "/c_get", "/n_set 0 freq [1e-7 c1 2] 123456789.0 <1f207e7f80ff>"]]
+    each [theirs, ours] (\server -> tell-together server ["/c_set 1 1", "/c_get 1"]))
   _ <- same pair [["/dumpOSC 0"]]
   Pass "the same text")
 

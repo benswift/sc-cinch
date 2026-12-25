@@ -1,13 +1,15 @@
 -- Printing the messages that arrive, for `/dumpOSC`.
 
 import data/bytes as bytes
+import data/char as char
 import data/list as list
+import data/option as option
 import data/string as string
 import decimal as decimal
 import osc (
   Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message, Packet,
   Single, Bundle)
-import word as word
+import text/hex as hex
 
 export packet-text, hex-text
 
@@ -52,42 +54,42 @@ other-text tag content =
   else if tag == 't' && 8 <= bytes/len content then string/from-u64 (swap-bytes-u64 (bytes/load-le64 content 0))
   else
     let name = if tag == 'm' then "MIDI" else char-string tag in
-    string/concat-all [name, "[", string/concat-all (intersperse " " (map (string/concat "0x") (hex-bytes content))), "]"]
-
-hex-bytes: Bytes -> List String
-hex-bytes content = cells content 0 (bytes/len-i64 content)
+    string/concat-all [name, "[", string/concat-all (intersperse " " (map (\x -> string/concat "0x" (digits-of x)) (bytes-from content 0 (bytes/len content)))), "]"]
 
 quoted: String -> String
 quoted s = string/concat-all ["\"", s, "\""]
 
--- | The bytes of a packet, sixteen to a line.
+-- | The bytes of a packet, sixteen to a line, and the characters that they stand for.
 hex-text: Bytes -> String
 hex-text b =
-  let size = bytes/len-i64 b in
-  string/concat-all (string/concat-all ["size ", string/from-i64 size, "\n"] : rows b 0 (word/shr (word/add size 15) 4))
+  let
+    size = bytes/len b
+    lines = map (hex-line b) (iterate ((size + 15) / 16) (\n -> n + 16) 0)
+  in string/concat-all (list/concat [["size ", string/from-nat size, "\n"], lines, ["\n"]])
 
-#[decreases(count - n)]
-rows: Bytes -> I64 -> I64 -> List String
-rows b n count =
-  if word/lt n count then
-    let
-      from = word/shl n 4
-      end = word/min (bytes/len-i64 b) (word/add from 16)
-    in string/concat-all [string/from-i64 from, "\t", string/concat-all (map (\cell -> string/concat cell " ") (cells b from end)), "\n"]
-      : rows b (word/add n 1) count
-  else []
+hex-line: Bytes -> Nat -> String
+hex-line b start =
+  let
+    here = bytes-from b start 16
+    number = string/from-nat start
+    digits = string/concat-all (map (\(i, x) -> string/concat (digits-of x) (if i % 4 == 3 then "  " else " ")) (indexed here))
+    characters = string/pack (map character here)
+  in string/concat-all [spaces 4 number, number, "   ", digits, spaces 53 digits, "|", characters, "|\n"]
 
-#[decreases(end - i)]
-cells: Bytes -> I64 -> I64 -> List String
-cells b i end =
-  if word/lt i end then byte-text (byte-at b i) : cells b (word/add i 1) end else []
+-- | At most so many bytes from a place on.
+bytes-from: Bytes -> Nat -> Nat -> List U8
+bytes-from b start count =
+  concat-map (\n -> if n + 1 <= bytes/len b then [bytes/get-u8 b n] else []) (iterate count (\n -> n + 1) start)
 
-byte-at: Bytes -> I64 -> U8
-byte-at b i = if 0 <= i && i < bytes/len-i64 b then bytes/get-u8-at b i else 0
+-- | A byte as two hexadecimal digits.
+digits-of: U8 -> String
+digits-of x = hex/encode (bytes/from-u8s [x])
 
-byte-text: U8 -> String
-byte-text x =
-  let n = u8-to-nat x in string/concat (digit (n / 16)) (digit (n % 16))
+character: U8 -> Char
+character x =
+  let n = u8-to-nat x
+  in if 32 <= n && n < 127 then option/from '.' (char/from-code n) else '.'
 
-digit: Nat -> String
-digit n = string/slice-bytes "0123456789abcdef" n (n + 1)
+-- | What a text needs to be this wide.
+spaces: Nat -> String -> String
+spaces width text = string/repeat (saturating-sub width (string/length text)) " "
