@@ -23,12 +23,12 @@ per block. Each figure is the median of nine runs, with the range in brackets.
 
 | Synths | Block size | scsynth | sccinch |
 | --- | --- | --- | --- |
-| 40 of 103 units | 64 | 6.38 (6.21 to 7.48) | 5.24 (4.21 to 6.08) |
-| 800 of 8 units, newest first | 64 | 35.04 (34.83 to 35.42) | 34.25 (33.79 to 34.46) |
-| 800 of 8 units, in no order | 64 | 36.58 (36.08 to 36.92) | 36.17 (35.38 to 36.58) |
-| 1,000 of 4 units, newest first | 64 | 18.40 (18.13 to 18.80) | 19.00 (18.27 to 19.67) |
-| 1,000 of 4 units, in no order | 64 | 23.67 (23.27 to 24.20) | 23.47 (22.53 to 24.13) |
-| 200 of 4 units | 1 | 3.91 (3.54 to 4.06) | 3.52 (3.39 to 3.72) |
+| 40 of 103 units | 64 | 6.08 (6.02 to 6.31) | 5.11 (4.79 to 5.31) |
+| 800 of 8 units, newest first | 64 | 34.75 (34.58 to 35.00) | 34.25 (33.71 to 34.46) |
+| 800 of 8 units, in no order | 64 | 36.88 (36.58 to 37.12) | 36.46 (35.96 to 36.83) |
+| 1,000 of 4 units, newest first | 64 | 18.53 (18.27 to 18.73) | 19.00 (18.33 to 20.00) |
+| 1,000 of 4 units, in no order | 64 | 23.87 (23.47 to 24.40) | 23.47 (23.07 to 24.13) |
+| 200 of 4 units | 1 | 3.96 (3.88 to 4.27) | 3.46 (3.39 to 3.96) |
 
 With blocks of 64 the plugins do most of the work, and both engines call the same
 ones.
@@ -39,13 +39,13 @@ the median, the 99.9th percentile and the longest of about 22,500 periods.
 
 | With | scsynth | sccinch |
 | --- | --- | --- |
-| no synths | 59, 62, 74 | 58, 62, 68 |
-| 800 synths | 285, 302, 352 | 276, 295, 331 |
-| 800 synths, and 2,000 more a second | 295, 351, 369 | 286, 345, 369 |
-| 800 synths, and slow jobs | 285, 321, 338 | 277, 300, 326 |
+| no synths | 59, 64, 84 | 58, 62, 66 |
+| 800 synths | 282, 293, 325 | 276, 291, 316 |
+| 800 synths, and 2,000 more a second | 292, 343, 363 | 288, 363, 392 |
+| 800 synths, and slow jobs | 282, 321, 360 | 277, 297, 330 |
 
 JACK reported no dropouts, and neither audio thread ever stopped to wait for something.
-scsynth's had three page faults and sccinch's none. Both had real-time priority, and
+scsynth's had two page faults and sccinch's none. Both had real-time priority, and
 each shared its core with a program that never stops, because an idle core of this
 machine can take a millisecond to wake up. With ordinary priority on the same cores, the
 engines had between 11 and 38 dropouts in six seconds.
@@ -56,17 +56,15 @@ takes until the client hears that it has. These are the median and the longest o
 
 | During | scsynth starts late | scsynth tells | sccinch starts late | sccinch tells |
 | --- | --- | --- | --- | --- |
-| nothing | 0.0 (at most 1.0) | 0.8 (at most 1.3) | 0.0 (at most 0.7) | 2.0 (at most 3.1) |
-| `/b_alloc`, 20 million frames | 0.3 (at most 1.0) | 23.5 (at most 28.9) | 0.0 (at most 0.7) | 2.1 (at most 3.1) |
-| `/b_gen`, 20 million frames | 0.1 (at most 1.0) | 259.3 (at most 264.0) | -0.3 (at most 1.0) | 2.1 (at most 3.1) |
-| `/b_free`, 20 million frames | 0.1 (at most 1.0) | 1.3 (at most 5.3) | 0.0 (at most 0.7) | 2.1 (at most 3.1) |
-| `/d_recv`, 500 definitions | 0.1 (at most 1.0) | 1.3 (at most 3.7) | 0.4 (at most 3.0) | 4.0 (at most 7.1) |
+| nothing | 0.0 (at most 1.0) | 0.9 (at most 1.3) | 0.3 (at most 1.1) | 0.9 (at most 1.3) |
+| `/b_alloc`, 20 million frames | 0.0 (at most 1.0) | 23.1 (at most 29.0) | 0.0 (at most 1.1) | 0.9 (at most 1.4) |
+| `/b_gen`, 20 million frames | 0.3 (at most 1.0) | 261.1 (at most 266.4) | -0.3 (at most 1.0) | 0.8 (at most 1.4) |
+| `/b_free`, 20 million frames | 0.0 (at most 1.0) | 1.3 (at most 5.3) | 0.0 (at most 1.0) | 1.1 (at most 1.4) |
+| `/d_recv`, 200 definitions | 0.0 (at most 1.0) | 1.1 (at most 1.7) | 0.3 (at most 1.7) | 3.0 (at most 3.9) |
 
 The synth starts on time in both engines. scsynth doesn't tell the client until the job
-is done. sccinch tells it during the job, but takes about 1 ms longer than scsynth when
-there is no job, because its control thread looks for news from the audio thread once
-a millisecond. The same thread reads definitions, for a millisecond at a time, and that
-adds 2 ms.
+is done, and sccinch tells it during the job. The thread that does so also reads
+definitions, for a millisecond at a time, and that adds 2 ms.
 
 `cinch build` doesn't optimise by default. Without `--opt-level 3`, the 1,000 synths of 4
 units take 1.6 times as long, and those with blocks of one sample take 4 times as long.
@@ -361,7 +359,8 @@ functions that can reach one with the mark.
 - `clock/monotonic-ns` counts from the start of the program, so its times can't be
   compared with those of C's `CLOCK_MONOTONIC`. `clock/wall-ns` gives the time of day.
 - The functions of `effect/net` wait for one socket at a time, and for a millisecond at
-  least. `src/sockets.cinch` calls the C library's `poll` instead.
+  least. `src/sockets.cinch` calls the C library's `poll` instead, and the audio thread
+  wakes it with an `eventfd`.
 - `cinch check` finds type errors. Errors in inline LLVM only show up in
   `cinch build`.
 

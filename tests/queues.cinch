@@ -121,12 +121,15 @@ run-schedule q held count n seed steps =
 -- What is finished goes back through a mailbox, and plugins' relays through another queue.
 -- What follows from a batch comes before a relay that was asked for later, so no relay can
 -- start while a batch from before it is still on its way.
+--
+-- The control side sleeps until it hears that there is news, so it only looks then.
 
 -- | Finish batches, ask for relays, hand over and collect, at random. `held` has the batches
--- that the control side hasn't seen, oldest first: how many relays came before each.
+-- that the control side hasn't seen, oldest first: how many relays came before each. Returns
+-- what is left of them, and whether there is news, unless a relay was early.
 #[decreases(steps)]
-run-returns: Ptr State -> List I64 -> I64 -> I64 -> [IO, ..Engine] Bool
-run-returns s held seed steps =
+run-returns: Ptr State -> List I64 -> Bool -> I64 -> I64 -> [IO, ..Engine] Option (List I64, Bool)
+run-returns s held has-news seed steps =
   if word/gt steps 0 then do
     let choice = below seed 4
     asked <- peek (state/asked s)
@@ -134,19 +137,31 @@ run-returns s held seed steps =
         batch <- allocation/allocate record/header-size
         poke (record/remaining batch) 1
         returns/add s (seal batch) batch
-        run-returns s (append held [asked]) (advance seed) (word/sub steps 1)
+        run-returns s (append held [asked]) has-news (advance seed) (word/sub steps 1)
       else if word/eq choice 1 then do
         poke (state/asked s) (word/add asked 1)
-        run-returns s held (advance seed) (word/sub steps 1)
+        run-returns s held has-news (advance seed) (word/sub steps 1)
       else if word/eq choice 2 then do
-        returns/hand-over s
-        run-returns s held (advance seed) (word/sub steps 1)
-      else do
+        more <- returns/hand-over s
+        run-returns s held (has-news || more) (advance seed) (word/sub steps 1)
+      else if has-news then do
         (settled, count) <- take-back s
         let left = list/drop (i64-to-nat count) held
-        if any (\before -> word/lt before settled) left then False
-          else run-returns s left (advance seed) (word/sub steps 1)
-  else True
+        if any (\before -> word/lt before settled) left then None
+          else run-returns s left False (advance seed) (word/sub steps 1)
+      else run-returns s held has-news (advance seed) (word/sub steps 1)
+  else Some (held, has-news)
+
+-- | Hand over and collect until there is no more news. Returns how many batches came.
+#[decreases(turns)]
+until-quiet: Ptr State -> Bool -> I64 -> [IO, ..Engine] I64
+until-quiet s has-news turns =
+  if word/gt turns 0 then do
+    (_, count) <- if has-news then take-back s else (0, 0)
+    more <- returns/hand-over s
+    others <- until-quiet s more (word/sub turns 1)
+    word/add count others
+  else 0
 
 -- | How many relays can start, and how many batches came back, as the server finds out.
 take-back: Ptr State -> [IO, ..Engine] (I64, I64)
@@ -177,18 +192,17 @@ relays-wait-for-earlier-batches () = do
   s <- allocation/allocate state/size
   seed <- first-seed
   steps <- trials
-  in-turn <- run-returns s [] seed (word/mul steps 1000)
+  outcome <- run-returns s [] False seed (word/mul steps 1000)
   -- The second time, there is room in the mailbox for whatever was left.
-  _ <- take-back s
-  returns/hand-over s
-  _ <- take-back s
-  returns/hand-over s
+  let (left, has-news) = option/from ([], False) outcome
+  count <- until-quiet s has-news 4
   asked <- peek (state/asked s)
-  (settled, _) <- take-back s
+  settled <- observe (state/settled s)
   allocation/free s
   [
-    assert "no relay is early" in-turn,
-    assert "none waits forever" (word/gt asked 0 && word/eq settled asked)]
+    assert "no relay is early" (is-some outcome),
+    assert-eq "every batch arrives" (list/length-nat left) (i64-to-nat count),
+    assert "no relay waits forever" (word/gt asked 0 && word/eq settled asked)]
 
 #[test]
 traffic-in-a-queue: Unit -> [IO, ..Engine] Check

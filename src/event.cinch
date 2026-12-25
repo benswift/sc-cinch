@@ -15,7 +15,7 @@ import outside as outside
 import word as word
 
 export Events, Event (..), Change (..), Position (..), Relay (..), Trace (..)
-export size-for, start, has-entries
+export size-for, start, has-entries, extent-so-far
 export node-changed, triggered, replied, printed, asked
 export group-traced, node-listed, synth-traced, inputs-traced, outputs-traced
 export take-all, take-lost
@@ -115,6 +115,10 @@ size-for room = word/add 192 room
 -- | Set up a queue in memory that is cleared.
 start: Ptr Events -> I64 -> Engine Unit
 start q room = poke (limit q) room
+
+-- | This changes with every entry. It's for the writer.
+extent-so-far: Ptr Events -> Engine I64
+extent-so-far q = peek (written q)
 
 -- Entries are multiples of eight bytes, and none of them goes past the end of the
 -- memory. An entry of the kind `padding` fills what is left there.

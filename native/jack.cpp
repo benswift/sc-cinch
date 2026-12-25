@@ -15,11 +15,12 @@
 #include <dlfcn.h>
 #include <sstream>
 #include <string>
+#include <sys/eventfd.h>
 #include <vector>
 
-// Exported by src/audio.cinch.
+// Exported by src/audio.cinch. The first returns whether there is news for the control side.
 extern "C" {
-void engine_period(
+int64_t engine_period(
     World* world, float** inputs, float** outputs, int64_t frames, double start, double length);
 void engine_took(World* world, int64_t frames, double seconds);
 }
@@ -63,6 +64,8 @@ World* world = nullptr;
 std::vector<Port*> input_ports, output_ports;
 std::vector<float*> inputs, outputs;
 std::atomic<bool> running { false };
+// What wakes the control side (see src/bell.cinch).
+int bell = -1;
 
 template <class Function> bool find(void* library, const char* name, Function& function)
 {
@@ -133,8 +136,13 @@ int process(Frames frames, void*)
     for (size_t i = 0; i < outputs.size(); ++i) {
         outputs[i] = static_cast<float*>(jack.port_get_buffer(output_ports[i], frames));
     }
-    engine_period(world, inputs.data(), outputs.data(), frames, period.start, period.length);
+    const int64_t news
+        = engine_period(world, inputs.data(), outputs.data(), frames, period.start, period.length);
     engine_took(world, frames, steady_seconds() - began);
+    if (news) {
+        // This never waits.
+        eventfd_write(bell, 1);
+    }
     return 0;
 }
 
@@ -229,11 +237,18 @@ int64_t driver_open(const char* device, int64_t length, int64_t input_count, int
 }
 
 // Start calling the engine. Returns 0 if that fails.
-int64_t driver_start(World* engine)
+int64_t driver_start(World* engine, int32_t its_bell)
 {
     world = engine;
+    bell = its_bell;
     jack.set_process_callback(client, process, nullptr);
-    jack.on_shutdown(client, [](void*) { running = false; }, nullptr);
+    jack.on_shutdown(
+        client,
+        [](void*) {
+            running = false;
+            eventfd_write(bell, 1);
+        },
+        nullptr);
     running = true;
     if (jack.activate(client) != 0) {
         running = false;

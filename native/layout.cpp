@@ -16,6 +16,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <string>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <type_traits>
 
@@ -277,6 +278,7 @@ int main(int count, char** arguments)
         .number("longest-queue", "I32", SOMAXCONN)
         // A client that has gone is an error, and no signal.
         .number("no-waiting", "I32", MSG_DONTWAIT | MSG_NOSIGNAL)
+        .number("bell", "I32", EFD_CLOEXEC | EFD_NONBLOCK)
         .number("can-read", "I64", POLLIN)
         .number("can-write", "I64", POLLOUT);
     return 0;

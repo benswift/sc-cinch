@@ -1,11 +1,13 @@
 -- The live server: it plays through the sound card, and listens to clients.
 --
--- One loop does nearly all of the work on the control side. It hears a packet or waits
--- a millisecond for one, deals with what the audio thread has sent back, does some of
--- the jobs that there are to do, and sends the replies. Whatever would hold it up goes
--- to a helper, which is a task on another thread.
+-- One loop does nearly all of the work on the control side. It hears a packet, deals with
+-- what the audio thread has sent back, does some of the jobs that there are to do, and
+-- sends the replies. Then it sleeps until there is something else. Whatever would hold it
+-- up goes to a helper, which is a task on another thread.
 
 import abi/types
+import bell (Bell)
+import bell as bell
 import build as build
 import chore (Chore, Finding)
 import chore as chore
@@ -34,7 +36,7 @@ import word as word
 export serve
 
 foreign import ccall "driver_open" driver-open: I64 -> I64 -> I64 -> I64 -> [IO] I64
-foreign import ccall "driver_start" driver-start: I64 -> [IO] I64
+foreign import ccall "driver_start" driver-start: I64 -> I32 -> [IO] I64
 foreign import ccall "driver_running" driver-running: [IO] I64
 foreign import ccall "driver_stop" driver-stop: [IO] Unit
 foreign import ccall "start_stamp" start-stamp: [IO] I64
@@ -47,7 +49,8 @@ foreign import ccall "console_by_line" console-by-line: [IO] Unit
 serve: Options -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
 serve chosen = do
   console-by-line
-  opened <- open-sockets chosen
+  bell <- bell/hang
+  opened <- open-sockets chosen bell
   case opened of
     Err reason -> Some reason
     Ok listening -> do
@@ -56,11 +59,11 @@ serve chosen = do
       console/keep device
       w <- if word/eq rate 0 then null () else build/build chosen True (i64-to-f64 rate)
       if is-null w then Some "there is no sound"
-        else play chosen listening w
+        else play chosen bell listening w
 
-open-sockets: Options -> [IO, Foreign r] Result String Sockets
-open-sockets chosen = do
-  none <- sockets/start chosen.logins chosen.password
+open-sockets: Options -> Bell -> [IO, Foreign r] Result String Sockets
+open-sockets chosen bell = do
+  none <- sockets/start bell chosen.logins chosen.password
   first <- case chosen.udp-port of
     None -> Ok none
     Some port -> do
@@ -76,15 +79,15 @@ cannot-listen: String -> I64 -> I64 -> Result String Sockets
 cannot-listen protocol address port =
   Err (string/concat-all ["cannot listen on ", client/describe (client/over-udp address port), " over ", protocol])
 
-play: Options -> Sockets -> Ptr World -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
-play chosen listening w = do
+play: Options -> Bell -> Sockets -> Ptr World -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
+play chosen bell listening w = do
   first <- server/start w chosen
   loaded <- if chosen.load-definitions then load-definitions first else first
-  started <- driver-start (address w)
+  started <- driver-start (address w) (bell/file-of bell)
   if word/eq started 0 then Some "JACK would not start"
     else do
       console/print-line "sccinch is ready"
-      last <- with-helper (Service { sockets = listening, engine = loaded, since = 0.0 })
+      last <- with-helper bell (Service { sockets = listening, engine = loaded, since = 0.0 })
       driver-stop
       -- Nothing else uses the world now.
       after <- server/shut-down last.engine
@@ -124,8 +127,8 @@ data Service (r: Region) = {
 
 -- | Do chores until there will be no more. `loop-thread` is the one that the loop is on.
 #[diverges]
-help: I64 -> Channel Chore -> Channel Finding -> [IO, Cancel r, Channel] Result Unit Unit
-help loop-thread chores findings = case pollCancel () of
+help: I64 -> Bell -> Channel Chore -> Channel Finding -> [IO, Cancel r, Channel] Result Unit Unit
+help loop-thread bell chores findings = case pollCancel () of
   True -> Ok ()
   False -> case channel/recv-or-cancel chores of
     Err _ -> Ok ()
@@ -134,7 +137,9 @@ help loop-thread chores findings = case pollCancel () of
       move-away loop-thread (add-f64 now alone-time) most-turns
       finding <- chore/perform wanted
       case channel/send-or-cancel findings finding of
-        Ok _ -> help loop-thread chores findings
+        Ok _ -> do
+          bell/ring bell
+          help loop-thread bell chores findings
         Err _ -> Ok ()
 
 -- | Wait for a thread other than the loop's. When the loop polls for cancellation, its
@@ -201,6 +206,10 @@ moment = 0.0001
 patience: F64
 patience = 0.005
 
+-- | How many milliseconds the loop can sleep. Some connections end after a while.
+longest-sleep: I32
+longest-sleep = 100
+
 -- | Nothing cancels this loop, but the compiler accepts a loop without an end beside a task
 -- only if it could be cancelled.
 #[diverges]
@@ -215,28 +224,26 @@ listen desk service = case pollCancel () of
 -- | Hear what there is, and catch up with everything else.
 listen-once: Desk -> Service r -> [IO, Channel, Foreign r] Service r
 listen-once desk service = do
-  (first, kept) <- sockets/hear service.sockets 0
-  -- If there was something already, there may be more.
-  let is-behind = not (is-empty first)
-  (heard, sockets) <- if is-behind then (first, kept) else sockets/hear kept 1
+  (heard, sockets) <- sockets/hear service.sockets (if server/has-work service.engine then 0 else longest-sleep)
   now <- steady-seconds
   told <- hear-each service.engine heard
   attended <- server/attend told
   helped <- take-finding desk attended
-  let wait = is-behind && flt-f64 (sub-f64 now service.since) patience
+  -- After one packet there may be more.
+  let wait = not (is-empty heard) && flt-f64 (sub-f64 now service.since) patience
   worked <- if wait then helped else work-until desk (add-f64 now turn) helped most-jobs
   engine <- give-out desk worked
   send-all (Service { sockets, engine, since = if wait then service.since else now })
 
 -- | Run the loop with a helper beside it. The compiler can only tell that both of them
 -- could be cancelled if they come before this in the file.
-with-helper: Service r -> [Async r, IO, Cancel r, Channel, Foreign r] Service r
-with-helper service = do
+with-helper: Bell -> Service r -> [Async r, IO, Cancel r, Channel, Foreign r] Service r
+with-helper bell service = do
   chores <- channel/new 1
   findings <- channel/new 1
   loop-thread <- this-thread
   withScope (\s -> do
-    helper <- spawn s (help loop-thread chores findings)
+    helper <- spawn s (help loop-thread bell chores findings)
     last <- listen (Desk { chores, findings }) service
     channel/close chores
     ended <- joinAllOrCancel s helper

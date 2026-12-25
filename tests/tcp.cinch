@@ -18,7 +18,7 @@ import tests/harness/servers (
   with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, sized, tell,
   tell-together, ask, ask-once, replies, until-printed, quit, name-of, port-text)
 import tests/harness/program (Theirs, Ours)
-import tests/harness/system (all-of, each, now, piece, shell, sleep)
+import tests/harness/system (all-of, each, now, piece, shell, shortest-of, sleep)
 import tests/live (described, pair-of, problem, quits, scripts)
 import text/binary (u32, BigEndian)
 import text/scan (join, string-words)
@@ -88,7 +88,7 @@ random-commands () = with-both (over Tcp "") (\pair -> do
   _ <- same pair [["/notify 1"]]
   count <- trials
   -- Every command has more of these over UDP.
-  for-any-of (word/shr count 2) scripts described (problem pair))
+  for-any-of (word/shr (word/add count 1) 1) scripts described (problem pair))
 
 -- | A length of nought or five is no reason to end the connection, and one below nought is.
 #[test]
@@ -350,14 +350,13 @@ no-reader () = with-one (over Both "") Ours (\ours -> do
 #[test]
 one-after-another: Unit -> [IO] Check
 one-after-another () = with-one (over Tcp "") Ours (\ours -> do
-  times <- each (upto 20) (\_ -> do
+  time <- shortest-of 20 (\_ -> do
     sleep 0.01
     start <- now
     _ <- ask-once ours ["/c_set 0 1"]
     end <- now
     sub-f64 end start)
-  let shortest = foldl (\a b -> if flt-f64 a b then a else b) 1.0 times
-  assert (fill "two messages take % s at best" [real shortest]) (flt-f64 shortest 0.03))
+  assert (fill "two messages take % s at best" [real time]) (flt-f64 time 0.03))
 
 -- | Linux remembers the connections of a server that has just ended.
 #[test]

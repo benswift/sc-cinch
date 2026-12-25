@@ -201,11 +201,11 @@ settling = 6.0
 ping: String
 ping = "def ping(freq = 880)\nOut.ar(0, SinOsc.ar(freq, 0) * Line.kr(0.0001, 0, 0.05, 2))\n"
 
--- | A hundred definitions that differ only in their names.
-hundred: String -> String
-hundred name =
-  let controls = join ", " (list/map (\i -> fill "c% = 0" [int i]) (upto 20))
-  in received (string/concat-all (list/map (\i -> fill "def %%(%)\n\n" [name, int i, controls]) (upto 100)))
+-- | Some definitions that differ only in their names, with 2,000 controls in all.
+definitions: I64 -> String -> String
+definitions count name =
+  let controls = join ", " (list/map (\i -> fill "c% = 0" [int i]) (upto (word/div 2000 count)))
+  in received (string/concat-all (list/map (\i -> fill "def %%(%)\n\n" [name, int i, controls]) (upto count)))
 
 -- | Start 2,000 synths a second, and set a control of another with each.
 #[diverges]
@@ -235,7 +235,7 @@ busy-until work servers latest = do
     Nothing -> sleep (sub-f64 latest time)
     Commands -> send-commands servers (add-f64 time 0.002) latest 100000
     Jobs -> do
-      packets <- each [hundred "other", "/b_alloc 5 2621440 1", "/b_gen 5 sine1 7 1.0 0.5 0.3", "/b_zero 5", "/b_free 5", "/g_queryTree 0 0"] encoded
+      packets <- each [definitions 100 "other", "/b_alloc 5 2621440 1", "/b_gen 5 sine1 7 1.0 0.5 0.3", "/b_zero 5", "/b_free 5", "/g_queryTree 0 0"] encoded
       send-jobs servers packets latest
 
 -- | Put the thread with the highest priority on a core.
@@ -323,7 +323,9 @@ slow-jobs = [
   ("`/b_alloc`, 20 million frames", ["/b_alloc 6 20000000 1"]),
   ("`/b_gen`, 20 million frames", ["/b_gen 5 sine1 7 1.0 0.5 0.3"]),
   ("`/b_free`, 20 million frames", ["/b_free 6"]),
-  ("`/d_recv`, 500 definitions", list/map hundred ["a", "b", "c", "d", "e"])]
+  -- The client gets a message for each one that is replaced. Many more could get lost, since
+  -- there is only so much room for them on the way.
+  ("`/d_recv`, 200 definitions", list/map (definitions 40) ["a", "b", "c", "d", "e"])]
 
 -- | `clock` counts blocks on control bus 0, and `mark` copies that count to bus 1 in the
 -- first block that it runs in.
@@ -342,7 +344,6 @@ clocks = received """
 start-after: List Bytes -> F64 -> Server -> [IO] (F64, F64)
 start-after jobs gap server = do
   _ <- each jobs (\packet -> send server packet)
-  -- There is a message for each definition that is replaced, and they have to be read.
   _ <- heard-within gap server
   sent <- now
   tell server ["/s_new mark 1000 1 0"]

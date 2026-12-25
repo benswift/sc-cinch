@@ -9,8 +9,8 @@ import tests/harness/numbers (from-to, nat-to-i64, number, upto)
 import tests/harness/pair (reset)
 import tests/harness/sound (Sound, frames, sample, sound-file)
 import tests/harness/servers (
-  Server, Pair, Udp, with-exact-card, with-timed-pair, tell-at, ask, replies, hear-until, printed, folder-of, name-of)
-import tests/harness/system (all-of, each, give-up, keeping-up, sleep, today)
+  Server, Pair, Udp, with-exact-card, with-timed-pair, tell, tell-at, ask, replies, hear-until, printed, folder-of, name-of)
+import tests/harness/system (all-of, each, give-up, keeping-up, shortest-of, sleep, today)
 import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
 
@@ -85,6 +85,24 @@ is-late most words = case words of
       [_, digits] -> string/byte-length digits == 9
       _ -> False)
   _ -> False
+
+-- | The server sleeps for up to 100 ms, and wakes for each of these: the answer to a
+-- question, a synth that ends by itself after 50 ms, and the end of a job for its helper.
+#[test]
+news-comes-at-once: Unit -> [IO] List Check
+news-comes-at-once () = with-exact-card 48000 Udp (\ours -> do
+  _ <- ask ours ["/notify 1", "/b_alloc 0 200000 1", received "def short\nLine.kr(0, 0, 0.05, 2)\n"]
+  each [
+    ("/c_get 0", "/c_set 0 ", 0.0),
+    ("/s_new short 100 0 0", "/n_end 100 ", 0.05),
+    ("/b_gen 0 sine1 5 1", "/done /b_gen", 0.0)] (\(command, news, due) -> do
+    time <- shortest-of 10 (\_ -> do
+      start <- today
+      tell ours [command]
+      _ <- hear-until news ours
+      end <- today
+      sub-f64 (sub-f64 end start) due)
+    assert (fill "% is % s late at best" [news, real time]) (flt-f64 time 0.04)))
 
 -- | Each click is at its time to the nearest sample, however late the engine is told to
 -- compute it. In the last half sample of a block it's up to a sample early, as in scsynth.

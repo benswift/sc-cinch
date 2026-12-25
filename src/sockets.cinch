@@ -1,5 +1,5 @@
 -- The live server's sockets: one for clients that send packets over UDP, and one for each TCP
--- connection.
+-- connection. This is where its loop sleeps, so there is a bell too.
 --
 -- The library's functions wait for one socket at a time, and at least a millisecond. These
 -- are the C library's.
@@ -9,6 +9,8 @@ import abi/slot as slot
 import abi/sockets as c
 import abi/types
 import allocation as allocation
+import bell (Bell)
+import bell as bell
 import client (Client, Port, Connected, Nowhere)
 import client as client
 import connection (Connection, Stays, Leaves, Dismissed)
@@ -38,6 +40,7 @@ foreign import ccall "close" c-close: I32 -> [IO] I32
 foreign import ccall "steady_seconds" steady-seconds: [IO] F64
 
 data Sockets = {
+  bell: Bell,
   -- | Where packets arrive over UDP, and where TCP clients connect. These are -1 if the server
   -- doesn't listen there.
   datagrams: I32,
@@ -49,7 +52,7 @@ data Sockets = {
   password: Option String,
   -- | When to look for new connections again, after one couldn't be accepted.
   rested: F64,
-  -- | Memory for what to ask `poll`: the first two are for the sockets above.
+  -- | Memory for what to ask `poll`: about the bell, these two sockets and the connections.
   slots: Ptr Slot,
   -- | Memory for an address, for a number and for what arrives.
   place: Ptr Endpoint,
@@ -67,13 +70,14 @@ room-size: I64
 room-size = 65536
 
 -- | Without any sockets yet.
-start: I64 -> Option String -> [IO, ..Engine] Sockets
-start most-connections password = do
-  slots <- allocation/allocate (word/mul (word/add most-connections 2) slot/size)
+start: Bell -> I64 -> Option String -> [IO, ..Engine] Sockets
+start bell most-connections password = do
+  slots <- allocation/allocate (word/mul (word/add most-connections 3) slot/size)
   place <- allocation/allocate endpoint/size
   cell <- allocation/allocate 4
   room <- allocation/allocate room-size
   Sockets {
+    bell,
     datagrams = -1,
     listener = -1,
     connections = table/empty,
@@ -123,22 +127,25 @@ turn-on sockets file level option = do
 
 -- Hearing
 
--- | What there is to hear, with one packet at most from each client. Waits for some
--- milliseconds if there is nothing.
+-- | What there is to hear, with one packet at most from each client. If there is nothing,
+-- this waits for the bell, or for some milliseconds.
 hear: Sockets -> I32 -> [IO, ..Engine] (List Heard, Sockets)
 hear sockets patience = do
   now <- steady-seconds
   let all = table/values sockets.connections
   let count = wrapping-u64-to-i64 (table/size sockets.connections)
   let accepts = count < sockets.most-connections && fge-f64 now sockets.rested
-  ask-about sockets.slots sockets.datagrams c/can-read
-  ask-about (slot-at sockets.slots 1) (if accepts then sockets.listener else -1) c/can-read
-  ask-about-each (slot-at sockets.slots 2) all
-  _ <- c-poll (address sockets.slots) (word/add count 2) (if any connection/is-ready all then 0 else patience)
-  has-packet <- peek (slot/found sockets.slots)
-  has-caller <- peek (slot/found (slot-at sockets.slots 1))
+  ask-about sockets.slots (bell/file-of sockets.bell) c/can-read
+  ask-about (slot-at sockets.slots 1) sockets.datagrams c/can-read
+  ask-about (slot-at sockets.slots 2) (if accepts then sockets.listener else -1) c/can-read
+  ask-about-each (slot-at sockets.slots 3) all
+  _ <- c-poll (address sockets.slots) (word/add count 3) (if any connection/is-ready all then 0 else patience)
+  is-ringing <- peek (slot/found sockets.slots)
+  has-packet <- peek (slot/found (slot-at sockets.slots 1))
+  has-caller <- peek (slot/found (slot-at sockets.slots 2))
+  if is-ringing == 0 then () else bell/quieten sockets.bell (cast sockets.place)
   packets <- if has-packet == 0 then [] else receive sockets
-  (heard, served) <- serve-each sockets now (slot-at sockets.slots 2) all packets
+  (heard, served) <- serve-each sockets now (slot-at sockets.slots 3) all packets
   accepted <- if has-caller == 0 then served else accept served now
   (reverse heard, accepted)
 

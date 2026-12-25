@@ -1,0 +1,37 @@
+-- The live server's loop sleeps in the C library's `poll` until there is a packet. The audio
+-- thread, JACK and the helper ring this bell when they have something for it.
+
+import abi/sockets as c
+import abi/types
+import memory
+
+export Bell, hang, file-of, ring, quieten
+
+foreign import ccall "eventfd" c-eventfd: I32 -> I32 -> [IO] I32
+foreign import ccall "eventfd_write" c-eventfd-write: I32 -> I64 -> [IO] I32
+foreign import ccall "eventfd_read" c-eventfd-read: I32 -> I64 -> [IO] I32
+
+#[repr(unboxed)]
+data Bell
+  -- | A file that can be read once somebody has written to it.
+  | Bell I32
+
+hang: [IO] Bell
+hang = do
+  file <- c-eventfd 0 c/bell
+  Bell file
+
+file-of: Bell -> I32
+file-of (Bell file) = file
+
+-- | It keeps ringing until it's quietened, so it doesn't matter if the loop isn't asleep yet.
+ring: Bell -> [IO] Unit
+ring (Bell file) = do
+  _ <- c-eventfd-write file 1
+  ()
+
+-- | This needs eight bytes to write to.
+quieten: Bell -> Ptr Anything -> [IO, ..Engine] Unit
+quieten (Bell file) place = do
+  _ <- c-eventfd-read file (address place)
+  ()

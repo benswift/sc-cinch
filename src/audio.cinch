@@ -9,6 +9,7 @@ import abi/world as world
 import block as block
 import data/machine
 import data/option
+import event as event
 import execute as execute
 import memory
 import parcel (Parcel)
@@ -103,10 +104,13 @@ set-offset w elapsed pace =
 -- | Compute a period of sound. The inputs and outputs are arrays of addresses, one
 -- for each channel. Any frames after the last whole block are silent. The driver
 -- says when the period starts and how long it takes, in seconds since the program
--- started, by the clock that clients use for the times of bundles.
-period: Ptr World -> Ptr (Ptr F32) -> Ptr (Ptr F32) -> I64 -> F64 -> F64 -> Engine Unit
+-- started, by the clock that clients use for the times of bundles. Returns whether there
+-- is news for the control side.
+period: Ptr World -> Ptr (Ptr F32) -> Ptr (Ptr F32) -> I64 -> F64 -> F64 -> Engine Bool
 period w inputs outputs frames start length = do
   s <- state/of-world w
+  events <- peek (state/events s)
+  before <- event/extent-so-far events
   size <- peek (world/block-size w)
   poke (state/period s) frames
   poke (state/period-length s) length
@@ -118,7 +122,9 @@ period w inputs outputs frames start length = do
   let left = word/and frames (word/sub block 1)
   outs <- peek (world/outputs w)
   if word/gt left 0 then silence outputs (word/sub frames left) left (word/of-u32 outs) else ()
-  returns/hand-over s
+  has-results <- returns/hand-over s
+  after <- event/extent-so-far events
+  has-results || word/ne before after
 
 #[decreases(count)]
 silence: Ptr (Ptr F32) -> I64 -> I64 -> I64 -> Engine Unit
@@ -167,8 +173,10 @@ write-outputs w outputs from count =
     write-outputs w outputs from channel
   else ()
 
-period-at: I64 -> I64 -> I64 -> I64 -> F64 -> F64 -> Engine Unit
-period-at w inputs outputs frames start length = period (Ptr w) (Ptr inputs) (Ptr outputs) frames start length
+period-at: I64 -> I64 -> I64 -> I64 -> F64 -> F64 -> Engine I64
+period-at w inputs outputs frames start length = do
+  has-news <- period (Ptr w) (Ptr inputs) (Ptr outputs) frames start length
+  if has-news then 1 else 0
 
 -- | How long a period took to compute, in seconds.
 took: I64 -> I64 -> F64 -> Engine Unit
@@ -177,7 +185,7 @@ took w frames seconds = do
   rate <- peek (world/sample-rate (Ptr w: Ptr World))
   note-load s seconds (div-f64 (i64-to-f64 frames) rate)
 
-foreign export ccall "engine_period" period-at: I64 -> I64 -> I64 -> I64 -> F64 -> F64 -> Engine Unit
+foreign export ccall "engine_period" period-at: I64 -> I64 -> I64 -> I64 -> F64 -> F64 -> Engine I64
 foreign export ccall "engine_took" took: I64 -> I64 -> F64 -> Engine Unit
 
 -- | Keep track of how much of its time the thread uses. The average is over about a

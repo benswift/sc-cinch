@@ -26,25 +26,29 @@ add s parcel last = do
   poke (state/finished-last s) last
   poke (state/finished-count s) (word/add count arriving)
 
--- | Give the control side what is finished, if it has taken what it had before.
-hand-over: Ptr State -> Engine Unit
+-- | Give the control side what is finished, if it has taken what it had before. Returns
+-- whether there is anything new for it.
+hand-over: Ptr State -> Engine Bool
 hand-over s = do
   count <- peek (state/finished-count s)
   if word/gt count 0 then do
-      taken <- observe (state/mailbox s)
-      if word/eq taken 0 then do
+      left <- observe (state/mailbox s)
+      if word/eq left 0 then do
           first <- peek (state/finished-first s)
           poke (record/remaining first) count
           poke (state/finished-count s) 0
           publish (state/mailbox s) (address first)
-          settle s
-        else ()
+          _ <- settle s
+          True
+        else False
     else settle s
 
-settle: Ptr State -> Engine Unit
+settle: Ptr State -> Engine Bool
 settle s = do
   asked <- peek (state/asked s)
+  before <- peek (state/settled s)
   publish (state/settled s) asked
+  word/ne asked before
 
 -- | Everything that has come back, as one parcel. For the control side.
 collect: Ptr State -> Engine (Option Parcel)

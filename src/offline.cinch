@@ -158,7 +158,7 @@ settle engine clock start turns = do
   if word/gt turns 0 && (asked || not (server/is-idle engine)) then do
       s <- state/of-world w
       audio/attend w s start (word/add start clock.step) clock.pace
-      returns/hand-over s
+      _ <- returns/hand-over s
       attended <- server/attend engine
       worked <- server/work attended
       let (wanted, waiting) = server/take-chore worked
