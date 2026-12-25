@@ -5,6 +5,7 @@
 //
 //   Inspect.kr(buffer)     prints when it is constructed and when it first runs
 //   InspectTables.ir       prints checksums of the lookup tables
+//   InspectMemory.ir       prints how many bytes the C library has given out
 //
 // There are also two buffer generators. "hold" keeps the host's lock for some seconds, as
 // DiskIO's own thread does, and then prints whether the control side's record of the buffer
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
+#include <malloc.h>
 #include <thread>
 #include <vector>
 
@@ -180,6 +182,13 @@ static void InspectTables_Ctor(Unit* unit)
     OUT0(0) = 0.f;
 }
 
+static void InspectMemory_Ctor(Unit* unit)
+{
+    const struct mallinfo2 memory = mallinfo2();
+    Print("memory: %zu bytes\n", memory.uordblks + memory.hblkhd);
+    OUT0(0) = 0.f;
+}
+
 static void hold(World* world, SndBuf* buffer, sc_msg_iter* arguments)
 {
     const SndBuf* const record = world->mSndBufsNonRealTimeMirror + (buffer - world->mSndBufs);
@@ -254,4 +263,5 @@ PluginLoad(Inspect)
     (*ft->fDefineBufGen)("hold", &hold);
     (*ft->fDefineBufGen)("transform", &transform);
     (*ft->fDefineUnit)("InspectTables", sizeof(Unit), (UnitCtorFunc)&InspectTables_Ctor, 0, 0);
+    (*ft->fDefineUnit)("InspectMemory", sizeof(Unit), (UnitCtorFunc)&InspectMemory_Ctor, 0, 0);
 }

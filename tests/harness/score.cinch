@@ -6,7 +6,9 @@ import data/list as list
 import data/option as option
 import data/string as string
 import effect/test (Check, Pass, Fail)
+import tests/harness/definition (received)
 import tests/harness/message (encoded, fill, int, real)
+import tests/harness/numbers (number, upto)
 import tests/harness/sound (Sound, float-at, sound-file)
 import tests/harness/system (each, give-up, own-folder, read-text, shell, u32-at, write)
 import text/binary (u32, u64, BigEndian)
@@ -14,7 +16,7 @@ import text/scan (join, string-split-on, string-starts-with)
 import word as word
 
 export Score, score, with-options, at-rate, with-variables, looking-inside
-export same, difference, ours, attempt, Ending (..), encoded-score
+export same, difference, growth, ours, attempt, Ending (..), encoded-score
 export lines-in, same-wording, mentions, says, never-says
 
 data Score = {
@@ -147,6 +149,7 @@ is-news line = not (line == "" || string-starts-with "start time " line || strin
 same-wording: String -> String
 same-wording line = case string-split-on " " line of
   ["Warning", "Node", _, "not", "found"] -> "Warning Node not found"
+  ["/b_alloc:", "memory", "allocation", "failed"] -> "FAILURE IN SERVER /b_alloc memory allocation failed"
   _ -> line
 
 -- | What is different about how the engines render a score, if anything is.
@@ -179,10 +182,10 @@ different-samples theirs ours =
     frame = word/div place theirs.channels
     channel = word/sub place (word/mul frame theirs.channels)
   in fill "the samples differ first at frame % (block %) of channel %: % from scsynth, % from sccinch, which made % and % samples"
-    [int frame, int (word/shr frame 6), int channel, number theirs place, number ours place, int count, int (word/shr (bytes/len-i64 ours.samples) 2)]
+    [int frame, int (word/shr frame 6), int channel, sample-at theirs place, sample-at ours place, int count, int (word/shr (bytes/len-i64 ours.samples) 2)]
 
-number: Sound -> I64 -> String
-number sound place = real (f32-to-f64 (float-at sound.samples place))
+sample-at: Sound -> I64 -> String
+sample-at sound place = real (f32-to-f64 (float-at sound.samples place))
 
 #[decreases(count - i)]
 first-different: Bytes -> Bytes -> I64 -> I64 -> I64
@@ -210,6 +213,35 @@ ours s = do
     Played sound -> sound
     Stopped why -> give-up why
     Died why -> give-up why
+
+-- | Whether sccinch takes more and more memory from the C library when it plays some events
+-- over and over, after some messages that it gets once. The times are from the start of a
+-- round, which has some length.
+--
+-- The engine reads the whole score first, and frees each message after playing it. Cinch has
+-- memory of its own for short ones, but those of a kilobyte or more would count here.
+growth: List String -> F64 -> List (F64, List String) -> [IO] Option String
+growth once length events = do
+  let first = (0.0, received "def memory\nInspectMemory.ir()" : once)
+  let rounds = concat-map (\i -> one-round length events (mul-f64 length (number i))) (upto 6)
+  sound <- ours (looking-inside (score 2 (mul-f64 6.0 length) (first : rounds)))
+  let used = lines-with "memory: " sound
+  -- The C library keeps some blocks for later in the first rounds.
+  case list/nub (list/drop 2 used) of
+    [_] -> None
+    _ -> Some (join "\n" used)
+
+-- | Each round starts without nodes or the first eight buffers.
+one-round: F64 -> List (F64, List String) -> F64 -> List (F64, List String)
+one-round length events start =
+  let
+    clean = "/g_freeAll 0" : list/map (\i -> fill "/b_free %" [int i]) (upto 8)
+    later = list/map (\(time, messages) -> (add-f64 start time, messages)) events
+    last = (sub-f64 (add-f64 start length) 0.002, ["/n_run 0 1", "/s_new memory -1 0 0"])
+  in (start, clean) : append later [last]
+
+lines-with: String -> Sound -> List String
+lines-with start sound = filter (string-starts-with start) (string-split-on "\n" sound.log)
 
 -- | Give sccinch a file that could be anything. The score has the options.
 attempt: Bytes -> Score -> [IO] Ending

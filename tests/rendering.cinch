@@ -5,7 +5,7 @@ import data/string as string
 import effect/test (Check, assert)
 import tests/harness/definition (received, in-version, file-of)
 import tests/harness/message (fill, int, real)
-import tests/harness/numbers (upto, number)
+import tests/harness/numbers (from-to, upto, number)
 import tests/harness/score (Score, score, with-options, same)
 import tests/harness/sound (loudest, is-silent)
 import tests/harness/system (each, own-folder, succeed, write)
@@ -33,6 +33,13 @@ notes () = do
     real (sub-f64 (div-f64 (number (word/sub i (word/mul 5 (word/div i 5)))) 2.0) 1.0)]])
   sound <- same (score 2 0.4 ((0.0, [received tone, "/g_new 1 0 0"]) : list/map note (upto 60)))
   assert "it's loud enough" (fgt-f32 (loudest sound) 0.1)
+
+-- | There are never more than four nodes, but there are more over time than there can be at once.
+#[test]
+nodes-that-go: Unit -> [IO] Check
+nodes-that-go () = sounds (with-options ["-n 4"] (score 2 0.1 (
+  (0.0, [received "def quiet\nOut.ar(0, DC.ar(0.01))", "/s_new quiet 1000 0 0", "/s_new quiet 1001 0 0"])
+    : list/map (\i -> (mul-f64 0.002 (number i), [fill "/n_free %" [int (word/add 999 i)], fill "/s_new quiet % 0 0" [int (word/add 1001 i)]])) (from-to 1 40))))
 
 #[test]
 old-definitions: Unit -> [IO] Check

@@ -117,6 +117,12 @@ buffer-numbers () = all-of ["-1", "1024", "5000"] (\number -> do
   [says "FAILURE IN SERVER /b_alloc buffer number out of range" sound])
 
 #[test]
+negative-sizes: Unit -> [IO] Check
+negative-sizes () = do
+  (sound, _) <- play 1 [["/b_alloc 0 -4 -1"]]
+  says "FAILURE IN SERVER /b_alloc memory allocation failed" sound
+
+#[test]
 argument-types: Unit -> [IO] List Check
 argument-types () = do
   (sound, heard) <- play 1 [[one, two], ["/n_free x"]]

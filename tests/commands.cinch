@@ -14,8 +14,6 @@
 --   that is paused twice crashes
 -- - `/n_fill` reads its last value as zero
 
-export scripts, described
-
 import data/list as list
 import data/nat as nat
 import data/string as string
@@ -25,7 +23,7 @@ import tests/harness/definition (received)
 import tests/harness/message (int, real)
 import tests/harness/numbers (nat-to-i64, number)
 import tests/harness/property (for-any, always, both, one-of, integer, quarter, filled, phrase, lists)
-import tests/harness/score (Score, score, looking-inside, difference)
+import tests/harness/score (Score, score, looking-inside, difference, growth)
 import text/scan (join, string-split-on, string-words)
 import word as word
 
@@ -265,12 +263,16 @@ birth node born = case born of
   Nil -> None
   Cons (name, block) others -> if name == node then Some block else birth node others
 
-played: Script -> Score
-played script = looking-inside (score 2 (blocks 64.0) ((0.0, [definitions, "/g_new 100 0 0"]) : list/map (\(step, batch) -> (blocks (add-f64 (number (nat-to-i64 step)) 0.5), batch)) script))
+events: Script -> List (F64, List String)
+events script = (0.0, ["/g_new 100 0 0"]) : list/map (\(step, batch) -> (blocks (add-f64 (number (nat-to-i64 step)) 0.5), batch)) script
 
 described: Script -> String
 described script = join "\n" (list/map (\(step, batch) -> string/concat-all [string/from-nat step, ": ", join "; " batch]) script)
 
 #[test]
 random-commands: Unit -> [IO] Check
-random-commands () = for-any scripts described (\script -> difference (played script))
+random-commands () = for-any scripts described (\script -> difference (looking-inside (score 2 (blocks 64.0) ((0.0, [definitions]) : events script))))
+
+#[test]
+random-commands-leave-nothing: Unit -> [IO] Check
+random-commands-leave-nothing () = for-any scripts described (\script -> growth [definitions] 0.05 (events script))

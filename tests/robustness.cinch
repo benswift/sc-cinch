@@ -11,9 +11,9 @@ import tests/harness/message (fill, int, blob)
 import tests/harness/numbers (from-to)
 import tests/harness/property (for-any, both, lists)
 import tests/harness/score (
-  Score, score, with-options, with-variables, ours, attempt, Played, Stopped, Died, encoded-score,
+  Score, score, with-options, with-variables, growth, ours, attempt, Played, Stopped, Died, encoded-score,
   says)
-import tests/harness/system (each, give-up, piece)
+import tests/harness/system (each, give-up, own-folder, piece, quoted, write)
 import text/scan (join, string-contains, string-split-on, string-words)
 import word as word
 
@@ -61,6 +61,31 @@ no-leaks: Unit -> [IO] Check
 no-leaks () = do
   report <- heap-report 0.1
   assert-eq "live blocks" "live=0" (figure "live" report)
+
+-- | What a buffer or a definition replaces has to go too, and so does what a job brings along
+-- and doesn't use.
+#[test]
+memory-comes-back: Unit -> [IO] List Check
+memory-comes-back () = do
+  folder <- own-folder
+  definition <- file-of drone
+  write (string/concat folder "/drone.scsyndef") definition
+  let sound = quoted (string/concat folder "/sound.wav")
+  each [
+    ["/b_alloc 0 64 1", "/b_alloc 0 64 1"],
+    ["/b_alloc 0 600000 1", "/b_alloc 0 600000 1 {/b_zero 0}"],
+    ["/b_alloc 0 0 1", "/b_alloc -1 64 1", "/b_alloc 0 1073741824 2"],
+    ["/b_alloc 0 512 1", "/b_gen 0 sine1 7 1.0 0.5", "/b_gen 0 missing 7", "/b_setn 0 0 3 0.1 0.2 0.3", "/b_fill 0 0 9 0.5"],
+    ["/b_alloc 0 512 1", fill "/b_write 0 % wav float" [sound], fill "/b_read 0 %" [sound], fill "/b_allocRead 1 %" [sound], fill "/b_allocReadChannel 1 % 0 -1 0" [sound]],
+    ["/b_alloc 0 512 1", fill "/b_write 0 % wav float -1 0 1" [sound], "/b_close 0", fill "/b_read 0 % 0 -1 0 1" [sound], fill "/b_allocRead 1 %" [quoted (string/concat folder "/nothing.wav")]],
+    ["/b_alloc 0 512 1", fill "/b_write 0 % wav float" [sound], fill "/b_allocRead 1 % 600" [sound]],
+    [received drone, received drone, "/s_new drone 1000 0 0", received drone, "/d_free drone", received drone],
+    [fill "/d_load %" [quoted (string/concat folder "/*.scsyndef")], fill "/d_loadDir %" [quoted folder], "/d_recv <5343>", "/d_free drone missing"],
+    ["/s_new missing 1000 0 0", "/g_new 1 0 0 1 0 0", "/n_free 1", "/nonsense 1 two", "/sync 1", "/status", "/dumpOSC 0"]]
+    (\messages -> do
+      found <- growth [] 0.01 [(0.0, messages)]
+      let label = join "; " messages
+      maybe (Pass label) (Fail label) found)
 
 -- | Positions in some data, and new bytes to put there.
 type Changes = List (I64, I64)

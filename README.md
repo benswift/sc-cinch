@@ -108,6 +108,7 @@ shouldn't or loses track of something.
 | `/n_order` | clients don't hear that the first node has moved | `/n_move` for each node |
 | `/g_dumpTree` while the root group is paused, or twice at once | nothing is printed, or only one tree | each tree is printed |
 | `/b_alloc` when there isn't enough memory | no reply | `/fail` |
+| `/b_alloc` with a negative number of frames and of channels | a buffer with a negative size | `/fail` |
 | `/d_loadDir` with a symbolic link to nowhere in the folder | the folder's definitions aren't loaded | the link is skipped |
 | a definition with the same name as a variant of another | the variant is lost | the variant can be used once the definition is freed |
 | `/s_getn` with a negative count | a reply that can't be decoded | error |
