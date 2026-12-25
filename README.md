@@ -148,6 +148,7 @@ shouldn't or loses track of something.
 | an FFT of 8 samples, or with a window of 8 | crashes | works |
 | `/notify` over TCP | all connections count as one client, which stays registered when they end | each connection is a client, and its ID is free again when it ends |
 | a TCP client that doesn't read its replies | nobody gets an answer | its commands wait, and it loses its connection if there is too much for it |
+| a packet of more than 8 MB over TCP | carried out | the connection ends, because the packet could use up the server's stack |
 | a TCP client that hasn't given the password yet (`-p`) | nobody else gets an answer | the others go on |
 | the end of a connection that gave no password or a wrong one | crashes | the others go on |
 | `-P sounds`, for files in `sounds-old` or a pattern that matches `..` | clients can use them | clients can't use them |

@@ -23,8 +23,13 @@ data Stream = {
 data Next
   | Whole Bytes
   | Part
-  -- | The length makes no sense, so there is no telling where the next packet starts.
+  -- | The next packet is too long, or its length makes no sense.
   | Broken
+
+-- | The lists that a longer packet turns into could use up the stack, which would end the
+-- server.
+longest: Nat
+longest = 8388608
 
 empty: Stream
 empty = Stream { input = reader/start (bytes/new 0), later = [], size = 0, needed = 4 }
@@ -47,6 +52,7 @@ next s =
     let input = if is-empty s.later then s.input else reader/start (build/concat (reader/rest s.input : reverse s.later))
     in case reader/count32 input of
       Err _ -> (Broken, empty)
+      Ok (size, _) | size > longest -> (Broken, empty)
       Ok (size, start) -> case reader/take size start of
         Ok (packet, end) -> (Whole packet, Stream { input = end, later = [], size = saturating-sub s.size (4 + size), needed = 4 })
         Err _ -> (Part, Stream { input, later = [], size = s.size, needed = 4 + size })

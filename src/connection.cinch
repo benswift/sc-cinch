@@ -32,9 +32,9 @@ data Stage
   -- | The first packet has to be the password.
   | Locked String
   | Open
-  -- | The password was wrong. The connection keeps its place until some time, so that
-  -- guessing is slow.
-  | Refused F64
+  -- | The server has stopped listening, for some reason, and ends the connection at some
+  -- time. After a wrong password that is a second later, so that guessing is slow.
+  | Refused String F64
   -- | The client has gone. What came before that is still carried out.
   | Ended
 
@@ -61,7 +61,7 @@ start number file password = Connection {
 outlook: Connection -> F64 -> Outlook
 outlook c now = case c.stage of
   Ended -> if is-ready c then Stays else Leaves
-  Refused end -> if fge-f64 now end then Dismissed wrong-password else Stays
+  Refused reason end -> if fge-f64 now end then Dismissed reason else Stays
   -- There is no telling who this is, so not much is kept.
   Locked _ -> if stream/size-of c.incoming > 65536 then Dismissed wrong-password else Stays
   Open -> if c.owed > 16777216 && not (is-taking now c) then Dismissed "doesn't read what it gets" else Stays
@@ -88,16 +88,16 @@ take c now =
       next = Connection { ..c, incoming }
     in case found of
       Part -> (None, next)
-      Broken -> (None, end next)
+      Broken -> (None, Connection { ..next, stage = Refused "sent a packet that is too long" now })
       Whole packet ->
         let asked = if bytes/len packet == 0 then None else Some packet in
         case c.stage of
           Locked password ->
-            let stage = if opens password packet then Open else Refused (add-f64 now 1.0)
+            let stage = if opens password packet then Open else Refused wrong-password (add-f64 now 1.0)
             in (None, Connection { ..next, stage })
           Open -> (asked, next)
           Ended -> (asked, next)
-          Refused _ -> (None, next)
+          Refused _ _ -> (None, next)
 
 -- | Whether a packet is the password. That can have a zero after it, and then anything.
 opens: String -> Bytes -> Bool
@@ -121,7 +121,7 @@ is-shut: Connection -> Bool
 is-shut c = case c.stage of
   Locked _ -> False
   Open -> False
-  Refused _ -> True
+  Refused _ _ -> True
   Ended -> True
 
 -- | A client that doesn't read has to wait, since more commands could mean more replies.
@@ -129,7 +129,7 @@ is-heard: Connection -> Bool
 is-heard c = c.owed <= 1048576 && (case c.stage of
   Locked _ -> True
   Open -> True
-  Refused _ -> False
+  Refused _ _ -> False
   Ended -> True)
 
 -- Going out

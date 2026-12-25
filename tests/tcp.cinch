@@ -18,7 +18,7 @@ import tests/harness/servers (
   with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, tell,
   tell-together, ask, ask-once, replies, until-printed, quit, name-of, port-text)
 import tests/harness/program (Ours)
-import tests/harness/system (all-of, each, now, piece, shell, shortest-of, sleep)
+import tests/harness/system (all-of, doubled, each, now, piece, shell, shortest-of, sleep)
 import tests/live (described, problem, quits, scripts)
 import text/binary (u32, BigEndian)
 import text/scan (join, string-words)
@@ -207,7 +207,7 @@ wrong-passwords () = with-one (over Both "-p secret") Ours (\ours -> do
     tell client ["/g_new 100 0 0", "/sync 1"]
     (password, client))
   long <- another-over-tcp ours
-  send-bytes long (build/concat [u32 BigEndian 1000000000, bytes/new 200000])
+  send-bytes long (build/concat [u32 BigEndian 1000000, bytes/new 200000])
   heard <- ask ours ["/n_query 100"]
   ends <- each wrong (\(password, client) -> do
     end <- packet-within 5.0 client
@@ -218,6 +218,23 @@ wrong-passwords () = with-one (over Both "-p secret") Ours (\ours -> do
     assert-eq "a password that would never end" "closed" (arrival last),
     assert-eq "none of their commands counts" "/fail /n_query 'Node 100 not found'" (join "; " heard),
     assert "guessing takes time" (fge-f64 (sub-f64 end start) 1.0)])
+
+-- | The longest packet can be nothing but arrays inside each other. A longer one ends the
+-- connection, but what came before that is still carried out.
+#[test]
+longest-packets: Unit -> [IO] List Check
+longest-packets () = with-one (over Tcp "") Ours (\ours -> do
+  let arrays = build/concat [string/to-bytes "/c_set\u{0}\u{0},", doubled 23 (string/to-bytes "[")]
+  send ours (build/concat [piece arrays 0 8388604, bytes/new 4])
+  still <- ask ours ["/c_get 0"]
+  other <- another ours
+  tell other ["/c_set 1 2"]
+  send-bytes other (build/concat [u32 BigEndian 8388609, bytes/new 100])
+  end <- packet-within 5.0 other
+  until-printed ours "TCP connection 2 sent a packet that is too long"
+  after <- ask ours ["/c_get 1"]
+  [assert-eq "after 8 MB" "/c_set 0 0.0" (join "; " still), assert-eq "one byte more" "closed" (arrival end),
+    assert-eq "what came before" "/c_set 1 2.0" (join "; " after)])
 
 -- | Each connection is a client of its own, and its ID is free again when it ends.
 #[test]
