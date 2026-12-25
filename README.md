@@ -167,8 +167,9 @@ After JACK skips a period, bundles can start up to a millisecond out of place fo
 next few seconds, because JACK's estimate of when each period begins has to settle
 again. `scsynth` is accurate again within a second.
 
-A definition can still crash a plugin by giving a unit too few inputs, because
-plugins don't say how many they expect.
+A definition can still crash a plugin, as it can in `scsynth`: by giving a unit too few
+inputs, because plugins don't say how many they expect, or when an `FFT` uses a `LocalBuf`
+and there was no memory for `MaxLocalBufs`.
 
 In a score, `DiskOut` can lose samples, as it does in `scsynth`. It writes from a thread
 of its own, which a score doesn't wait for.
