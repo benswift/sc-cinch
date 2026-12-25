@@ -20,7 +20,7 @@ import data/nat as nat
 import data/option as option
 
 export add, sub, mul, and, or, not, eq, ne, lt, le, gt, ge
-export of-i32, of-u32, of-i16, of-u8, of-nat, length-of, to-i32, to-u32, to-i16, to-nat
+export of-i32, of-u32, of-i16, of-u8, of-nat, length-of, to-i32, to-u32, to-i16, to-nat, below
 export shl, shr, div, min, max, align-up, highest-bit, lowest-bit
 
 -- | A count that's too big for a word is as far from any that the engine has as can be.
@@ -34,6 +34,14 @@ length-of xs = of-nat (length-nat xs)
 -- makes no sense, and is taken to be zero.
 to-nat: I64 -> Nat
 to-nat n = maybe 0 u32-to-nat (checked-i64-to-u32 n)
+
+-- | The numbers from zero up to a limit.
+below: I64 -> List I64
+below limit = below-onto limit []
+
+#[decreases(limit)]
+below-onto: I64 -> List I64 -> List I64
+below-onto limit found = if gt limit 0 then below-onto (sub limit 1) (sub limit 1 : found) else found
 
 #[inline(always)]
 shl: I64 -> I64 -> I64

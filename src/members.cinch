@@ -1,0 +1,47 @@
+-- The clients that hear about nodes. Each has an ID, and there are only so many of those.
+
+import client (Client)
+import data/list as list
+import word as word
+
+export Members, Member (..), up-to, find, add, without, present
+
+data Member = {
+  client: Client,
+  id: I64
+}
+
+data Members = {
+  -- | Everybody who is here, in the order that they came.
+  present: List Member,
+  -- | The IDs that nobody has, in the order that they will be given out.
+  free: List I64
+}
+
+-- | Nobody yet, and room for some number of them.
+up-to: I64 -> Members
+up-to most = Members { present = [], free = word/below most }
+
+present: Members -> List Member
+present members = members.present
+
+find: Client -> Members -> Option Member
+find client members = list/find (\m -> m.client == client) members.present
+
+-- | A client can ask for an ID, and gets that one if it is free. If none is left, there is
+-- nothing.
+add: Client -> Option I64 -> Members -> Option (Member, Members)
+add client wanted members = do
+  first <-? head members.free
+  let id = case wanted of
+        Some asked | elem asked members.free -> asked
+        _ -> first
+  let member = Member { client, id }
+  Some (member, Members { present = append members.present [member], free = filter (\other -> other /= id) members.free })
+
+-- | When a member has gone, somebody else can have its ID.
+without: Member -> Members -> Members
+without gone members = Members {
+  present = filter (\m -> m.client /= gone.client) members.present,
+  free = append members.free [gone.id]
+}

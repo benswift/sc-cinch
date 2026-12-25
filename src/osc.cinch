@@ -9,7 +9,7 @@ import reader as reader
 import word as word
 
 export Address (..), Argument (..), Message (..), Packet (..)
-export packet, packets, messages, own-message, address-text, argument-data, truth, encode, encode-arguments
+export packet, packets, messages, own-message, integer, address-text, argument-data, truth, encode, encode-arguments
 
 -- | A command can be given by name or by number.
 data Address
@@ -154,6 +154,9 @@ size-of-other tag =
   else if tag == 'c' || tag == 'r' || tag == 'm' then Ok 4
   else if tag == 'h' || tag == 't' then Ok 8
   else Err (Unsupported (string/concat "the type tag " (char-string tag)))
+
+integer: I64 -> Argument
+integer n = Integer (saturating-i64-to-i32 n)
 
 -- | True is 1, and false and nil are 0.
 truth: Char -> Option I32

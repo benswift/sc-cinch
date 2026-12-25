@@ -9,6 +9,7 @@ import event (
   OutputsTraced, Change, Started, Ended, Paused, Woken, Moved, Described)
 import formats as formats
 import osc (Argument, Integer, Number, Precise, Text)
+import osc as osc
 import record (
   Source, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode, NoSuchGroup, NoSuchTarget,
   NoSuchTemplate, DuplicateId, ReservedId, TooManyNodes, NoMemory, OutOfRange, BesideRoot,
@@ -34,17 +35,17 @@ data Answer = {
 }
 
 -- | Put what was found in the places for it.
-fill: List Part -> List Answer -> I32 -> I32 -> List Argument
+fill: List Part -> List Answer -> (id: I64) -> (definitions: I64) -> List Argument
 fill parts found id definitions = case parts of
   Nil -> []
   Cons (Given argument) others -> argument : fill others found id definitions
-  Cons FoundId others -> Integer id : fill others found id definitions
-  Cons DefinitionCount others -> Integer definitions : fill others found id definitions
+  Cons FoundId others -> osc/integer id : fill others found id definitions
+  Cons DefinitionCount others -> osc/integer definitions : fill others found id definitions
   Cons FoundInteger others -> next-found (\answer -> Integer answer.whole) others found id definitions
   Cons FoundNumber others -> next-found (\answer -> Number answer.number) others found id definitions
   Cons FoundPrecise others -> next-found (\answer -> Precise answer.precise) others found id definitions
 
-next-found: (Answer -> Argument) -> List Part -> List Answer -> I32 -> I32 -> List Argument
+next-found: (Answer -> Argument) -> List Part -> List Answer -> (id: I64) -> (definitions: I64) -> List Argument
 next-found shown parts found id definitions = case found of
   Nil -> []
   Cons answer later -> shown answer : fill parts later id definitions
@@ -87,8 +88,8 @@ node-arguments: (I64 -> Label) -> Bool -> Listed -> List Argument
 node-arguments labels detailed node =
   let
     label = labels node.entry.name
-    start = [Integer (saturating-i64-to-i32 node.entry.index), Integer node.entry.whole]
-    count = if detailed then [Integer (saturating-i64-to-i32 node.entry.extra)] else []
+    start = [osc/integer node.entry.index, Integer node.entry.whole]
+    count = if detailed then [osc/integer node.entry.extra] else []
     controls = concat-map (\c -> [control-name label c.index, control-level c]) node.controls
   in if node.entry.whole >= 0 then start else concat [start, [Text label.name], count, controls]
 
@@ -96,7 +97,7 @@ node-arguments labels detailed node =
 control-name: Label -> I64 -> Argument
 control-name label i = case table/lookup i label.controls of
   Some name -> Text name
-  None -> Integer (saturating-i64-to-i32 i)
+  None -> osc/integer i
 
 control-level: Answer -> Argument
 control-level c = case c.source of

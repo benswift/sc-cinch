@@ -26,7 +26,7 @@ import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
   Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, LoadSound, ReadSound,
-  WriteSound, CloseSound, RunLegs, Leg, Second, Fourth, Discard, Sync, Notify, Quit)
+  WriteSound, CloseSound, RunLegs, Leg, Second, Fourth, Discard)
 import sound (Clip, Saving, Space)
 import sound as sound
 import state as state
@@ -166,10 +166,6 @@ run library job = case job of
   Discard samples -> do
     chore/free-samples samples
     nothing
-  -- These are for the server itself.
-  Sync _ -> nothing
-  Notify _ _ -> nothing
-  Quit -> nothing
 
 -- | The function for a stage, and what it works on.
 stage-of: Leg -> (I64, I64)

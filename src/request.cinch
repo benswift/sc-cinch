@@ -6,7 +6,7 @@ import osc (Argument)
 import reach (Allowed)
 import sound (Clip, Saving)
 
-export Request (..), Next (..), Part (..), Job (..), Leg (..), Setting (..), Refusal (..)
+export Request (..), Next (..), Part (..), Job (..), Leg (..), Matter (..), Setting (..), Refusal (..)
 
 -- | Some orders for the audio thread, and what to do when they have been carried out.
 -- Even a message that has nothing to do with the audio thread goes there and back, so
@@ -33,6 +33,7 @@ data Next
   -- | Do something that the audio thread must not wait for, and then carry out the
   -- completion message, if there is one.
   | Begin Job (Option Bytes)
+  | Await Matter
   | Adjust Setting
   | Refuse Refusal
 
@@ -69,19 +70,27 @@ data Job
   | RunLegs (List Leg)
   -- | Free the samples of buffers that nothing uses any more, given their addresses.
   | Discard (List I64)
-  -- | Nothing but a reply, once everything before it is done.
-  | Sync I64
-  -- | Start or stop telling the client about nodes. It can ask for an ID.
-  | Notify Bool (Option I64)
-  | Quit
 
 -- | A stage of a plugin's relay that isn't for the audio thread.
 data Leg
   | Second Relay
   | Fourth Relay
 
+-- | Something for the server itself, which waits for its turn among the jobs.
+data Matter
+  -- | Nothing but a reply, once everything before it is done.
+  | Sync I64
+  -- | Tell the client about nodes from now on. It can ask for an ID.
+  | Join (Option I64)
+  | Leave
+  | Quit
+
 data Setting
-  | Errors I64
+  -- | Whether to report failures from now on.
+  | Reports Bool
+  -- | The same for the rest of the bundle.
+  | ReportsHere Bool
+  -- | How to print the messages that arrive, if at all.
   | Dumping I64
 
 data Refusal

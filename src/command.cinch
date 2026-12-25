@@ -22,7 +22,7 @@ import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
   Adjust, Refuse, Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Job,
   DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, LoadSound,
-  ReadSound, WriteSound, CloseSound, Sync, Notify, Errors, Dumping, Quit, Refusal, NoSuchCommand,
+  ReadSound, WriteSound, CloseSound, Await, Matter, Sync, Join, Leave, Quit, Reports, ReportsHere, Dumping, Refusal, NoSuchCommand,
   WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
 import parsing as parsing
 import reach (Reach, Allowed)
@@ -30,7 +30,7 @@ import reach as reach
 import sound (Clip, Saving)
 import word as word
 
-export Command (..), read, below, stands-for
+export Command (..), read, stands-for
 
 -- | A command's name, for reports about it, and what it asks for. Each request is
 -- carried out separately.
@@ -142,7 +142,7 @@ requests-of reach name m =
   "/clearSched" -> Ok [Request { orders = [order ClearSchedule 0], next = Nothing }]
   "/sync" -> map (\(n, _) -> [later (Sync n)]) (next-whole arguments)
   "/notify" -> notify arguments
-  "/error" -> map (\(n, _) -> [adjust (Errors n)]) (next-whole arguments)
+  "/error" -> map (\(n, _) -> [reports n]) (next-whole arguments)
   "/dumpOSC" -> map (\(n, _) -> [adjust (Dumping n)]) (next-whole arguments)
   "/quit" -> Ok [later Quit]
   "/status" -> Ok [status]
@@ -159,8 +159,8 @@ stands-for = "3.13.0"
 ordered: List Order -> List Request
 ordered orders = [Request { orders, next = Nothing }]
 
-later: Job -> Request
-later job = Request { orders = [], next = Begin job None }
+later: Matter -> Request
+later matter = Request { orders = [], next = Await matter }
 
 adjust: request/Setting -> Request
 adjust setting = Request { orders = [], next = Adjust setting }
@@ -315,35 +315,26 @@ extent: Span -> I64
 extent span = maybe 1 (\n -> word/max 0 (word/min n 16777216)) span.count
 
 places-in: Span -> List Item
-places-in span = map (\offset -> Item { ..numbered 0 0.0, key = span.key, offset }) (below (extent span))
+places-in span = map (\offset -> Item { ..numbered 0 0.0, key = span.key, offset }) (word/below (extent span))
 
 parts-of: Span -> List Part
 parts-of span =
-  let found = map (\_ -> FoundNumber) (below (extent span)) in
+  let found = map (\_ -> FoundNumber) (word/below (extent span)) in
   case span.count of
     None -> Given span.place : found
-    Some n -> Given span.place : Given (Integer (saturating-i64-to-i32 n)) : found
-
--- | The whole numbers from zero up to a limit.
-below: I64 -> List I64
-below limit = below-onto limit []
-
-#[decreases(limit)]
-below-onto: I64 -> List I64 -> List I64
-below-onto limit found =
-  if word/gt limit 0 then below-onto (word/sub limit 1) (word/sub limit 1 : found) else found
+    Some n -> Given span.place : Given (osc/integer n) : found
 
 -- | A bus or a sample. Text counts as zero.
 numbered-place: Argument -> Option (Argument, Key)
 numbered-place a =
   let n = option/from 0 (whole a) in
-  Some (Integer (saturating-i64-to-i32 n), At n)
+  Some (osc/integer n, At n)
 
 -- | A control, by its name or its index.
 control-place: Argument -> Option (Argument, Key)
 control-place a = case control-key a of
   Some (Called name) -> Some (Text name, Called name)
-  Some (At i) -> Some (Integer (saturating-i64-to-i32 i), At i)
+  Some (At i) -> Some (osc/integer i, At i)
   None -> None
 
 singles: (Argument -> Option (Argument, Key)) -> List Argument -> Result Refusal (List Span)
@@ -378,7 +369,7 @@ ask-buses address found = do
 describe-buffers: List I64 -> List Request
 describe-buffers ids = [Request {
   orders = map (\id -> Order { ..order ReadBuffer id, room = 3 }) ids,
-  next = Reply "/b_info" (concat-map (\id -> [Given (Integer (saturating-i64-to-i32 id)), FoundInteger, FoundInteger, FoundNumber]) ids)
+  next = Reply "/b_info" (concat-map (\id -> [Given (osc/integer id), FoundInteger, FoundInteger, FoundNumber]) ids)
 }]
 
 status: Request
@@ -420,9 +411,16 @@ in-twos arguments = case arguments of
 notify: List Argument -> Result Refusal (List Request)
 notify arguments = do
   (flag, others) <-? next-whole arguments
-  Ok [later (Notify (flag /= 0) (case others of
-    Cons id _ -> whole id
-    Nil -> None))]
+  Ok [later (if flag == 0 then Leave else Join (do
+    id <-? head others
+    whole id))]
+
+-- | Whether the client wants to hear about failures, from now on or in the rest of the bundle.
+reports: I64 -> Request
+reports n =
+  if n == 0 || n == 1 then adjust (Reports (n == 1))
+  else if n == -1 || n == -2 then adjust (ReportsHere (n == -2))
+  else Request { orders = [], next = Nothing }
 
 -- Commands for plugins
 
@@ -648,7 +646,7 @@ run-generator: List Argument -> Result Refusal (List Request)
 run-generator arguments = case arguments of
   Cons buffer (Cons (Text name) others) -> do
     b <-? need (whole buffer)
-    Ok [later (Generate b name (osc/encode-arguments others))]
+    begin (Generate b name (osc/encode-arguments others)) []
   _ -> Err WrongArguments
 
 -- Sound files
