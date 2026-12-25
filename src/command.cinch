@@ -40,7 +40,7 @@ data Command = {
 -- | The commands in order of their numbers.
 verbs: List String
 verbs = [
-  "none", "/notify", "/status", "/quit", "/cmd", "/d_recv", "/d_load", "/d_loadDir", "/d_freeAll",
+  "/none", "/notify", "/status", "/quit", "/cmd", "/d_recv", "/d_load", "/d_loadDir", "/d_freeAll",
   "/s_new", "/n_trace", "/n_free", "/n_run", "/n_cmd", "/n_map", "/n_set", "/n_setn", "/n_fill",
   "/n_before", "/n_after", "/u_cmd", "/g_new", "/g_head", "/g_tail", "/g_freeAll", "/c_set",
   "/c_setn", "/c_fill", "/b_alloc", "/b_allocRead", "/b_read", "/b_write", "/b_free", "/b_close",
@@ -80,6 +80,7 @@ requests-of: Reach -> String -> Message -> Result Refusal (List Request)
 requests-of reach name m =
   let arguments = m.arguments in
   case name of
+  "/none" -> Ok []
   "/d_recv" -> case arguments of
     Cons (Blob file) others -> begin (DefineSynths file) others
     _ -> Err WrongArguments

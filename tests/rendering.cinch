@@ -166,10 +166,12 @@ message-in-a-message () = do
   sound <- same (score 1 0.02 [(0.0, [string/concat frames " {/b_alloc 3 77 1 {/s_new frames 1000 0 0 buffer 3}}"])])
   assert "it plays the number of frames" (feq-f32 (loudest sound) 77.0)
 
--- | An address can be an integer instead of a name.
+-- | An address can be an integer instead of a name. Number 0 does nothing, and `sclang` puts
+-- it at the end of a score.
 #[test]
 numbered-commands: Unit -> [IO] Check
-numbered-commands () = sounds (score 2 0.05 [(0.0, [received tone, "9 tone 1000 0 0"]), (0.02, ["11 1000"])])
+numbered-commands () = sounds (score 2 0.05 [
+  (0.0, [received tone, "9 tone 1000 0 0"]), (0.01, ["none", "/none", "0 5 text"]), (0.02, ["11 1000"]), (0.05, ["0"])])
 
 -- | Seeded noise is the same in both, on any of the generators.
 #[test]
