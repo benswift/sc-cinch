@@ -124,6 +124,11 @@ Audio code doesn't use these, because they allocate:
 - an `Option` returned by a function with a declared effect. With `Foreign` it stays
   in registers.
 
+Allocating on a thread that C started can also corrupt the heap, because the generated
+code uses the main thread's heap ([#379](https://github.com/iand675/cinch/issues/379)).
+The program in that report crashed or hung in all of 60 runs here, and in none of 60
+with `CINCH_HEAP_LIMIT=4G`.
+
 ## Loops and the stack
 
 A loop is a function that calls itself, and the compiler has to prove that it ends.
@@ -316,43 +321,36 @@ functions that can reach one with the mark.
 
 ## Possible compiler bugs
 
-The seed has all of these, in the revision used here and in `c8348fcc`, the newest on
-25 December 2026. Cinch's self-hosted compiler has the first three in `c8348fcc`.
+None of these affects sccinch. The seed has the ones in this list, in the revision used
+here and in `970e0380`, the newest on 25 December 2026. Cinch's self-hosted compiler
+has the first four in `970e0380`.
 
 - `#[no-alloc]` and `#[alloc("bounded(0)")]` accept functions that allocate, as
   described above.
-- A continuation can be resumed twice if it has been stored or passed to a function
-  first. The reference says in chapters 9 and 10 that this is an error. This program
-  compiles, and exits with 32:
+- A handler can resume a continuation twice by passing it to a function first. The
+  reference says in chapters 9 and 10 that this is an error. This program compiles, and
+  exits with 42:
 
   ```cinch
   effect Ask
     ask: [Ask] Int
 
-  data Step
-    | Done Int
-    | Asked (Int -> Step)
-
-  begin: Int -> Step
-  begin n = handle n + ask with Ask
-    return x -> Done x
-    ask resume k -> Asked k
-
-  finish: Step -> Int -> Int
-  finish step answer = case step of
-    Done n -> n
-    Asked k -> case k answer of
-      Done n -> n
-      Asked _ -> 0
+  twice: (Int -> Int) -> Int
+  twice f = f 0 + f 0
 
   main: Int
-  main = let step = begin 1 in finish step 10 + finish step 20
+  main = handle ask + 21 with Ask
+    return x -> x
+    ask resume k -> twice k
   ```
 
 - Two tasks can share a `Bytes` without any protection if it's inside a linear type.
   With `data %1 Packet | Packet Bytes`, a task can send a packet through a channel,
   keep the `Bytes` and write to it while the other task reads it. Without the `%1`
   it's an error, as the reference says.
+- If an operand suspends or throws, the ones to its left run after it, or not at all.
+  The reference says that they run from left to right. `say "first" + throw "stop"`
+  prints nothing if `say` prints its argument. Steps of a `do` block run in order.
 - A program can crash when a `case` matches on an enum that another `case` chose.
   [Podunk's notes](https://github.com/benswift/podunk/blob/main/CINCH.md) have a
   program that shows it. The functions here that decode an enum from a number aren't
@@ -364,3 +362,11 @@ The seed has all of these, in the revision used here and in `c8348fcc`, the newe
 - When a machine fails a check, the steps show an enum as a number.
 - When a liveness check fails, the steps may not go through the state that the property
   starts from.
+
+The self-hosted compiler has three more in `970e0380`, which the seed doesn't:
+
+- An effect in a guard gives a wrong result if the handler does anything after it
+  resumes.
+- If a handler resumes twice, the code after the operation can use a value of an affine
+  type twice.
+- It accepts a loop in a task that can't be cancelled.
