@@ -50,8 +50,7 @@ def reset(pair: Pair) -> None:
         engine.send(("/n_run", 0, 1), ("/g_freeAll", 0), ("/c_fill", 0, 16, 0.0), FORGET)
         engine.send(("/d_recv", DEFINITIONS), *(("/b_free", i) for i in range(3)))
     all_replies(*pair)
-    for engine in pair:
-        engine.printed()
+    printed(pair)
 
 
 def steady(reply: Message) -> Message:
@@ -109,7 +108,7 @@ def same(pair: Pair, *steps: list[Message]) -> list[Message]:
         assert sort_out(ours) == sort_out(theirs), step
         heard += theirs
     theirs_said, ours_said = printed(pair)
-    assert ours_said == theirs_said
+    assert ours_said == theirs_said, f"scsynth: {theirs_said}\nsccinch: {ours_said}"
     return heard
 
 

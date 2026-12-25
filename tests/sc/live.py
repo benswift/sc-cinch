@@ -48,32 +48,38 @@ def alone() -> Generator[None]:
 @contextmanager
 def jack_server(period: int = PERIOD, priority: int = 0) -> Generator[str]:
     """A JACK server that keeps time without any hardware. Gives its name. With a priority,
-    its thread and the audio threads of its clients are real-time threads."""
+    its thread and the audio threads of its clients are real-time threads.
+
+    JACK has places for eight servers on a computer. One that was killed keeps its place
+    until somebody deletes /dev/shm/jack-shm-registry."""
     name = f"sccinch-test-{os.getpid()}-{period}"
     environment = jack_environment(name)
     real_time = ["-R", "-P", str(priority)] if priority else ["-r"]
     # A client gets five seconds to answer, in case the machine is busy.
     command = [JACK_ROOT / "bin/jackd", "-n", name, *real_time, "-t", "5000", "-d", "dummy"]
-    quiet = subprocess.DEVNULL
     check = [JACK_ROOT / "bin/jack_wait", "-s", name, "-c"]
-    # A server that starts disturbs others that are starting too.
+    log = Path(tempfile.gettempdir()) / f"{name}.log"
+    # A server that starts disturbs others that are starting too, and their clients.
     with alone():
-        server = subprocess.Popen(
-            [*command, "-r", str(RATE), "-p", str(period)],
-            env=environment,
-            stdout=quiet,
-            stderr=quiet,
-        )
+        with log.open("wb") as output:
+            server = subprocess.Popen(
+                [*command, "-r", str(RATE), "-p", str(period)],
+                env=environment,
+                stdout=output,
+                stderr=output,
+            )
         end = time.monotonic() + ANSWER_TIME
         while subprocess.run(check, env=environment, capture_output=True).stdout != b"running\n":
-            assert server.poll() is None, "JACK stopped"
-            assert time.monotonic() < end, "JACK did not start"
+            assert server.poll() is None, f"JACK stopped\n{log.read_text()}"
+            assert time.monotonic() < end, f"JACK did not start\n{log.read_text()}"
             time.sleep(0.01)
     try:
         yield name
     finally:
-        server.terminate()
-        server.wait(10)
+        with alone():
+            server.terminate()
+            server.wait(10)
+        log.unlink()
 
 
 class Engine:
@@ -218,7 +224,8 @@ def running(
     if libraries:
         variables["LD_LIBRARY_PATH"] = f"{libraries}:{variables['LD_LIBRARY_PATH']}"
     log = folder / f"{program.name}-{time.time_ns()}.log"
-    engine = Engine(program, log, variables, *options)
+    with alone():
+        engine = Engine(program, log, variables, *options)
     try:
         yield engine
     finally:
