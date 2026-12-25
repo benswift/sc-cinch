@@ -368,7 +368,8 @@ def test_loud_samples_from_a_table(ours: Engine, samples: str) -> None:
     files = []
     for loud, quiet in (1.0, -1.0), (1.5, -2.0), (40000.0, -1e30), (np.inf, -np.inf):
         fill = message_bytes("/b_setn", 0, 0, 3, loud, quiet, 0.25)
-        ours.ask(("/b_alloc", 0, 3, 1, fill), ("/b_write", 0, "out", "wav", samples))
+        ours.ask(("/b_alloc", 0, 3, 1, fill))
+        ours.ask(("/b_write", 0, "out", "wav", samples))
         files.append(written(ours)["out"])
     assert len(set(files)) == 1
 
