@@ -7,7 +7,7 @@ import formats as formats
 import parsing as parsing
 import word as word
 
-export Options (..), Render (..), default-options, parse, with-inputs
+export Options (..), Render (..), parse, with-inputs
 
 -- | A score to render, and how.
 data Render = {

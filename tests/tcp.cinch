@@ -246,7 +246,7 @@ members () = with-one (over Both "-l 4") Ours (\ours -> do
 
 -- | The ID in the reply to `/notify 1`.
 its-id: List String -> String
-its-id heard = join "" (list/take 1 (list/drop 2 (string-words (join " " heard))))
+its-id heard = string/concat-all (list/take 1 (list/drop 2 (string-words (join " " heard))))
 
 -- | Clients that don't read what they get. Sending something to one that has left can end a
 -- program with a signal. JACK's library blocks that signal, but the card's doesn't.
@@ -275,7 +275,7 @@ waiting ours = do
   steady <- until-steady ours ""
   count <- long-ones slow
   last <- eventually ours "/c_get 0" "/c_set 0 400.0"
-  let room = whole (join "" (list/drop 2 (string-words steady)))
+  let room = whole (string/concat-all (list/drop 2 (string-words steady)))
   (room, [
     assert "its commands wait" (word/lt room 400),
     assert-eq "everything for the slow one" "400" (int count),

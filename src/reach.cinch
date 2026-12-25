@@ -38,7 +38,7 @@ allow reach wanted = case reach of
   Only folder ->
     let
       steps = parsing/split '/' wanted
-      inside = maybe (without-root steps) (\rest -> rest) (after folder steps)
+      inside = maybe (without-root steps) identity (after folder steps)
     in Allowed { path = string/join (append folder (without-parents inside)) "/", reach }
 
 path: Allowed -> String

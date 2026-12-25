@@ -78,7 +78,7 @@ paths-with-patterns () = with-pair "" (\pair -> do
   chosen <- each ["a", "*", "*/*", "[ab]*", "[!a]", "[]a]", "in/deep/../a", "in\\/\\a", ".*/a", "nonsense", "none", "bad"] (\pattern -> do
     problem <- differs pattern
     checked pattern problem)
-  random <- for-any patterns (\pattern -> pattern) differs
+  random <- for-any patterns identity differs
   random : chosen)
 
 -- | Definitions come from every folder inside the one that was named.
@@ -155,7 +155,7 @@ clients-stay-in-one-folder () = do
     chosen <- each ["TOP/../in/a.wav", "TOP/in/../a.wav", "..//a.wav"] (\path -> do
       problem <- differs path
       checked path problem)
-    random <- for-any (paths []) (\path -> path) differs
+    random <- for-any (paths []) identity differs
     random : chosen)
 
 reads-the-same: Pair -> String -> [IO] Option String
@@ -191,7 +191,7 @@ no-way-out () = do
     chosen <- each ["TOP/in-side", "TOP/in/.*/other", ""] (\path -> do
       problem <- way-out ours top (in-place top path)
       checked path problem)
-    random <- for-any (paths ["in-side", ".*", ".?", "[.].", "\\.."]) (\path -> path) (\path -> way-out ours top (in-place top path))
+    random <- for-any (paths ["in-side", ".*", ".?", "[.].", "\\.."]) identity (\path -> way-out ours top (in-place top path))
     empty <- all-of ["", "..", "TOP/in/.."] (\path -> nothing-at-the-end ours top (in-place top path))
     random : append chosen empty)
 

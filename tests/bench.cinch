@@ -3,11 +3,12 @@
 
 import data/bytes as bytes
 import data/list as list
+import data/option as option
 import data/string as string
 import decimal as decimal
 import tests/harness/definition (received)
 import tests/harness/message (encoded, fill, int, real)
-import tests/harness/numbers (from-to, number, upto)
+import tests/harness/numbers (from-to, i64-to-nat, number, upto)
 import tests/harness/program (Theirs, Ours, libraries, title)
 import tests/harness/random (advance)
 import tests/harness/score (Score, encoded-score, processor-time, score, with-options)
@@ -36,14 +37,7 @@ in-order xs = list/sort-by (\a b -> if flt-f64 a b then LT else if flt-f64 b a t
 quantile: F64 -> List F64 -> F64
 quantile part xs =
   let place = saturating-f64-to-i64 (add-f64 0.5 (mul-f64 part (number (word/sub (size xs) 1))))
-  in case drop-from place xs of
-    Cons x _ -> x
-    Nil -> 0.0
-
-drop-from: I64 -> List F64 -> List F64
-drop-from n xs = case xs of
-  Cons _ others | word/gt n 0 -> drop-from (word/sub n 1) others
-  _ -> xs
+  in option/from 0.0 (list/nth (i64-to-nat place) xs)
 
 size: List F64 -> I64
 size xs = foldl (\n _ -> word/add n 1) 0 xs
