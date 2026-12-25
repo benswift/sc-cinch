@@ -96,19 +96,23 @@ destroy-units units count =
     destroy-units (at units 1) (word/sub count 1)
   else ()
 
--- | In a synth's first block, construct its units, and then carry out the commands for
--- them that have come already.
+-- | In a synth's first block, get it ready.
 prepare: Ptr State -> Ptr Graph -> Engine Unit
 prepare s g = do
   constructed <- peek (tree/constructed (cast g))
-  if word/eq (word/of-i16 constructed) 0 then do
-      poke (tree/constructed (cast g)) 1
-      units <- peek (graph/units g)
-      count <- peek (graph/unit-count g)
-      construct-units units (word/of-u32 count)
-      memory <- peek (state/pool s)
-      held/carry-out memory g
-    else ()
+  if word/eq (word/of-i16 constructed) 0 then construct s g else ()
+
+-- | Construct a synth's units, and then carry out the commands for them that have come
+-- already. If this were inlined, every synth would save more registers in every block.
+#[inline(never)]
+construct: Ptr State -> Ptr Graph -> Engine Unit
+construct s g = do
+  poke (tree/constructed (cast g)) 1
+  units <- peek (graph/units g)
+  count <- peek (graph/unit-count g)
+  construct-units units (word/of-u32 count)
+  memory <- peek (state/pool s)
+  held/carry-out memory g
 
 -- | Compute one block.
 run: Ptr State -> Ptr Graph -> Engine Unit
