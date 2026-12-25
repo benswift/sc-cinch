@@ -50,7 +50,8 @@ def reset(pair: Pair) -> None:
         engine.send(("/n_run", 0, 1), ("/g_freeAll", 0), ("/c_fill", 0, 16, 0.0), FORGET)
         engine.send(("/d_recv", DEFINITIONS), *(("/b_free", i) for i in range(3)))
     all_replies(*pair)
-    printed(pair)
+    for engine in pair:
+        engine.skip_printed()
 
 
 def steady(reply: Message) -> Message:

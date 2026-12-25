@@ -179,6 +179,17 @@ class Engine:
         """What the server has printed since the last time."""
         return self.output.read().decode(errors="replace")
 
+    def skip_printed(self) -> None:
+        """Forget what the server prints about anything that it was sent before this. It
+        prints from more than one thread, so one message makes each of them print a mark."""
+        mark = 900000 + self.syncs
+        self.ask(("/error", 1), ("/n_free", mark), ("/b_allocRead", 0, f"mark {mark}"))
+        text, end = "", time.monotonic() + ANSWER_TIME
+        while text.count(str(mark)) < 2:
+            assert time.monotonic() < end, f"{self.name} did not print its marks\n{text}"
+            text += self.printed()
+            time.sleep(0.001)
+
     def quit(self, *before: Message) -> list[Message]:
         """Tell the server to stop, straight after some other messages, and return its
         last words."""
