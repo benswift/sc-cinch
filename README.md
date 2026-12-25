@@ -38,30 +38,41 @@ of the two.
 
 ## Build and run
 
-On x86-64 Ubuntu 26.04, install Git and [mise](https://mise.jdx.dev/).
+On x86-64 Ubuntu 26.04, install [mise](https://mise.jdx.dev/) and these packages:
 
 ```sh
+sudo apt install git build-essential clang-21 supercollider-server supercollider-dev \
+    jackd2 jack-example-tools
+```
+
+Then build the Cinch compiler and sccinch, and run the tests:
+
+```sh
+export SC_ROOT=/usr
 mise trust
 mise install
 mise run setup
 mise run test
 ```
 
-`mise run setup` builds the Cinch compiler and unpacks SuperCollider 3.13 in
-`.work/`, without root. To use an installed copy, set `SC_ROOT=/usr`.
+Without root, leave out the packages and `SC_ROOT`, and `mise run setup` unpacks
+Clang, SuperCollider and JACK in `.work/`. The libraries that they use have to be on
+the computer already: libdbus, libedit, libjack, libsndfile, libX11 and libxml2.
 
 The command line is the same as `scsynth`'s. This starts a server on UDP port 57110,
 which needs a JACK server to be running:
 
 ```sh
-.work/sccinch -u 57110 -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
+.work/sccinch -u 57110 -o 2
 ```
 
 And this renders a score:
 
 ```sh
-.work/sccinch -N score.osc _ out.wav 48000 WAV float -o 2 -U .work/sc/usr/lib/SuperCollider/plugins
+.work/sccinch -N score.osc _ out.wav 48000 WAV float -o 2
 ```
+
+If SuperCollider is in `.work/`, add `-U .work/sc/usr/lib/SuperCollider/plugins`.
 
 The outputs are connected to the sound card unless `SC_JACK_DEFAULT_OUTPUTS` says
 otherwise, and the inputs unless `SC_JACK_DEFAULT_INPUTS` does.

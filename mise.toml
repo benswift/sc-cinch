@@ -8,7 +8,7 @@ shellcheck = "latest"
 [env]
 # Set SC_ROOT=/usr to use an installed SuperCollider 3.13 with its headers.
 SC_ROOT = "{{ get_env(name='SC_ROOT', default=config_root ~ '/.work/sc/usr') }}"
-_.path = [".work/llvm/usr/lib/llvm-21/bin", ".work/cinch/seed/target/release"]
+_.path = ["/usr/lib/llvm-21/bin", ".work/llvm/usr/lib/llvm-21/bin", ".work/cinch/seed/target/release"]
 
 [tasks.setup]
 description = "Fetch and build the compiler and the reference SuperCollider"
