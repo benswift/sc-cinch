@@ -65,8 +65,8 @@ else
     printf '%s\n' "$wanted" >"$stamp"
 fi
 
-# The self-hosted compiler, which has `cinch test`. It's the nightly build of the same
-# revision.
+# The self-hosted compiler, which has `cinch test`. It comes from a nightly build, which can
+# be older than the revision that builds the engine.
 hosted=.work/self-hosted/cinch
 read -r nightly digest <tools/cinch-nightly
 if ! printf '%s  %s\n' "$digest" "$hosted" | sha256sum --check --status 2>/dev/null; then

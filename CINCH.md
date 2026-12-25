@@ -295,8 +295,8 @@ it has to call `poll-cancel` or something like it each time round. This affects 
 rest of the program too:
 
 - A task can't use a function that is marked `#[diverges]` and doesn't check for
-  cancellation. The standard library has 1,621 functions with that mark. `sort-by` is
-  one, and `fs/read` calls one.
+  cancellation. The standard library has about 1,600 functions with that mark. `sort-by`
+  is one, and `fs/read` calls one.
 - If a program starts a task and can reach such a function from anywhere, the
   compiler follows every value to see what the task could call. For sccinch that ran
   for more than six minutes without finishing, or stopped with an error about a
@@ -359,8 +359,8 @@ functions that can reach one with the mark.
 ## Possible compiler bugs
 
 None of these affects sccinch. The seed has the ones in this list, in the revision used
-here and in `970e0380`, the newest on 25 December 2026. Cinch's self-hosted compiler
-has the first four in `970e0380`.
+here, which was the newest on 25 December 2026. Cinch's self-hosted compiler has the
+first four in `970e0380`, from the same day.
 
 - `#[no-alloc]` and `#[alloc("bounded(0)")]` accept functions that allocate, as
   described above.
