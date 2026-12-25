@@ -2,11 +2,13 @@
 -- numbers. Nothing in a queue looks at what is in a parcel.
 
 import allocation as allocation
+import data/bytes as bytes
 import data/machine
 import data/option
+import data/string as string
 import effect/test (assert)
 import effect/test as test
-import event (Events, Event, NodeChanged, Triggered, Replied, Printed)
+import event (Events, Event, NodeChanged, Triggered, Replied, Printed, Asked)
 import event as event
 import memory
 import parcel (Parcel, open, seal)
@@ -170,7 +172,8 @@ receive-all r before idle =
 write-all-at: I64 -> I64 -> Engine Unit
 write-all-at q values = write-all (Ptr q) (Ptr values) total
 
--- | Write events of many sizes. What is in each one follows from its number.
+-- | Write events of many sizes. What is in each one follows from its number. After the
+-- values come some letters, and then room for the five words of a relay.
 #[decreases(left)]
 write-all: Ptr Events -> Ptr F32 -> I64 -> Engine Unit
 write-all q values left =
@@ -178,7 +181,16 @@ write-all q values left =
     let n = word/add (word/sub total left) 1
     let id = word/to-i32 n
     let size = word/and n 15
-    if word/eq (word/and n 1) 0 then event/triggered q id id (i64-to-f32 size)
+    let kind = word/and n 3
+    if word/eq kind 0 then event/triggered q id id (i64-to-f32 size)
+      else if word/eq kind 1 then do
+        let letters = offset values 64
+        let words = offset values 80
+        store words 0 n
+        store words 1 size
+        store words 4 (word/sub 0 n)
+        _ <- event/asked q words letters size letters (if word/gt size 8 then -1 else size) letters (word/shr size 1)
+        ()
       else event/replied q id id (cast values) 0 values size
     write-all q values (word/sub left 1)
   else ()
@@ -212,16 +224,28 @@ in-turn before arrived =
     Replied address node id values ->
       let right = foldl (\n x -> if feq-f32 x (i64-to-f32 n) then word/add n 1 else -1000) 0 values
       in accept node (node == id && address == "" && word/eq right (word/and (word/of-i32 id) 15))
+    Asked relay ->
+      let
+        size = word/and relay.second 15
+        is-named = maybe (word/gt size 8) (\name -> not (word/gt size 8) && letters-in name == size) relay.name
+        has-words = word/eq relay.third size && word/eq relay.subject (word/sub 0 relay.second)
+        completes = word/eq (maybe 0 bytes/len-i64 relay.completion) (word/shr size 1)
+      in accept (word/to-i32 relay.second) (has-words && is-named && completes && letters-in relay.client == size)
     NodeChanged _ _ -> -1
     Printed _ -> -1
 
+-- | How many bytes there are in some text, if they are all the same letter, or -1.
+letters-in: String -> I64
+letters-in text = if all (\c -> c == 'a') (string/unpack text) then string/byte-length-i64 text else -1
+
 #[decreases(count)]
-count-up: Ptr F32 -> I64 -> Engine Unit
-count-up values count =
+count-up: Ptr F32 -> Ptr U8 -> I64 -> Engine Unit
+count-up values letters count =
   if word/gt count 0 then do
     let i = word/sub count 1
     store values i (i64-to-f32 i)
-    count-up values i
+    store letters i 97
+    count-up values letters i
   else ()
 
 two-threads: [IO, ..Engine] (I64, I64)
@@ -230,8 +254,8 @@ two-threads = do
   ring/start r 64
   q <- allocation/allocate (event/size-for 65536)
   event/start q 65536
-  values <- allocation/allocate 64
-  count-up values 16
+  values <- allocation/allocate 120
+  count-up values (offset values 64) 16
   stop <- allocation/allocate 8
   let (Ptr ring-address) = r
   let (Ptr events-address) = q

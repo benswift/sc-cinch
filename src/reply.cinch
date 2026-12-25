@@ -4,12 +4,13 @@ import data/list (concat)
 import data/map as table
 import data/string as string
 import decimal as decimal
-import event (Event, NodeChanged, Triggered, Replied, Printed, Change, Started, Ended, Paused, Woken, Moved, Described)
+import event (Event, NodeChanged, Triggered, Replied, Printed, Asked, Change, Started, Ended, Paused, Woken, Moved, Described)
 import osc (Argument, Integer, Number, Precise, Text)
 import record (
   Source, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode, NoSuchGroup, NoSuchTarget,
   NoSuchTemplate, DuplicateId, ReservedId, TooManyNodes, NoMemory, OutOfRange, BesideRoot,
-  InsideItself, TooLong, NotScheduled, Cancelled)
+  InsideItself, TooLong, NotScheduled, Cancelled, Declined)
+import record as record
 import request (
   Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Refusal, NoSuchCommand,
   WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
@@ -162,6 +163,7 @@ event-message event = case event of
   Triggered node id value -> Some ("/tr", [Integer node, Integer id, Number value])
   Replied address node id values -> Some (address, Integer node : Integer id : map Number values)
   Printed _ -> None
+  Asked _ -> None
 
 change-address: Change -> String
 change-address change = case change of
@@ -184,6 +186,7 @@ outcome-text outcome id =
     NoSuchGroup -> named "Group"
     NoSuchTarget -> named "target Node"
     NoSuchTemplate -> "SynthDef not found"
+    record/NoSuchCommand -> "failed"
     DuplicateId -> "duplicate node ID"
     ReservedId -> "negative node IDs are reserved"
     TooManyNodes -> "too many nodes"
@@ -194,6 +197,7 @@ outcome-text outcome id =
     TooLong -> "buffer overflow"
     NotScheduled -> "too many bundles are waiting for their time"
     Cancelled -> "cancelled"
+    Declined -> "cancelled"
 
 refusal-text: Refusal -> String
 refusal-text refusal = case refusal of

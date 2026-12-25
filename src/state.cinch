@@ -19,7 +19,8 @@ export last-node, next-id, current, scratch, scratch-count
 export templates, template-count, edition, last-forgotten
 export outcome, culprit
 export commands, waiting, finished-first, finished-last, finished-count, mailbox
-export events, period, period-length, average-load, peak-load
+export events, requests, asked, plugin-commands, plugin-command-count
+export period, period-length, average-load, peak-load
 
 size: I64
 size = 512
@@ -107,9 +108,25 @@ finished-last s = offset s 136
 finished-count: Ptr State -> Ptr I64
 finished-count s = offset s 144
 
--- | What there is to tell clients.
+-- | What there is to tell clients, and relays for the control side.
 events: Ptr State -> Ptr (Ptr Events)
 events s = offset s 152
+
+-- | The same from other threads, which take turns to write to this queue.
+requests: Ptr State -> Ptr (Ptr Events)
+requests s = offset s 216
+
+-- | How many relays plugins have asked for on the audio thread.
+asked: Ptr State -> Ptr I64
+asked s = offset s 240
+
+-- | The commands that plugins have defined: pairs of a name, as a number, and an address,
+-- in order of the numbers.
+plugin-commands: Ptr State -> Ptr (Ptr I64)
+plugin-commands s = offset s 224
+
+plugin-command-count: Ptr State -> Ptr I64
+plugin-command-count s = offset s 232
 
 -- | How many frames the sound card asks for at a time.
 period: Ptr State -> Ptr I64

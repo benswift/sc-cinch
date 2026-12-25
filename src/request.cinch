@@ -1,11 +1,12 @@
 -- What a client's message asks for.
 
+import event (Relay)
 import order (Order)
 import osc (Argument)
 import reach (Allowed)
 import sound (Clip, Saving)
 
-export Request (..), Next (..), Part (..), Job (..), Setting (..), Refusal (..)
+export Request (..), Next (..), Part (..), Job (..), Leg (..), Setting (..), Refusal (..)
 
 -- | Some orders for the audio thread, and what to do when they have been carried out.
 -- Even a message that has nothing to do with the audio thread goes there and back, so
@@ -65,6 +66,7 @@ data Job
   -- | Write a buffer to a sound file, which can stay open for a plugin to write more.
   | WriteSound I64 Saving Bool
   | CloseSound I64
+  | RunLegs (List Leg)
   -- | Free the samples of buffers that nothing uses any more, given their addresses.
   | Discard (List I64)
   -- | Nothing but a reply, once everything before it is done.
@@ -72,6 +74,11 @@ data Job
   -- | Start or stop telling the client about nodes. It can ask for an ID.
   | Notify Bool (Option I64)
   | Quit
+
+-- | A stage of a plugin's relay that isn't for the audio thread.
+data Leg
+  | Second Relay
+  | Fourth Relay
 
 data Setting
   | Errors I64

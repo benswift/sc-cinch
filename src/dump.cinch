@@ -4,7 +4,8 @@ import data/bytes as bytes
 import data/list (concat)
 import data/string as string
 import decimal as decimal
-import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Message, Packet, Single, Bundle)
+import osc (
+  Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message, Packet, Single, Bundle)
 import word as word
 
 export packet-text, hex-text
@@ -39,6 +40,21 @@ argument-text a = case a of
   Text s -> quoted s
   Blob b -> string/concat-all ["DATA[", string/from-i64 (bytes/len-i64 b), "]"]
   Array items -> string/concat-all (concat [["[ "], concat-map (\item -> [argument-text item, ", "]) items, ["]"]])
+  Other tag content -> other-text tag content
+
+other-text: Char -> Bytes -> String
+other-text tag content =
+  if tag == 'T' then "true"
+  else if tag == 'F' then "false"
+  else if tag == 'N' then "nil"
+  else if tag == 'I' then "infinitum"
+  else if tag == 't' && 8 <= bytes/len content then string/from-u64 (swap-bytes-u64 (bytes/load-le64 content 0))
+  else
+    let name = if tag == 'm' then "MIDI" else char-string tag in
+    string/concat-all [name, "[", string/concat-all (intersperse " " (map (string/concat "0x") (hex-bytes content))), "]"]
+
+hex-bytes: Bytes -> List String
+hex-bytes content = cells content 0 (bytes/len-i64 content)
 
 quoted: String -> String
 quoted s = string/concat-all ["\"", s, "\""]
@@ -56,7 +72,7 @@ rows b n count =
     let
       from = word/shl n 4
       end = word/min (bytes/len-i64 b) (word/add from 16)
-    in string/concat-all [string/from-i64 from, "\t", string/concat-all (cells b from end), "\n"]
+    in string/concat-all [string/from-i64 from, "\t", string/concat-all (map (\cell -> string/concat cell " ") (cells b from end)), "\n"]
       : rows b (word/add n 1) count
   else []
 
@@ -70,7 +86,7 @@ byte-at b i = if 0 <= i && i < bytes/len-i64 b then bytes/get-u8-at b i else 0
 
 byte-text: U8 -> String
 byte-text x =
-  let n = u8-to-nat x in string/concat-all [digit (n / 16), digit (n % 16), " "]
+  let n = u8-to-nat x in string/concat (digit (n / 16)) (digit (n % 16))
 
 digit: Nat -> String
 digit n = string/slice-bytes "0123456789abcdef" n (n + 1)

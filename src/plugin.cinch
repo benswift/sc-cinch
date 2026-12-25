@@ -7,8 +7,9 @@
 
 import abi/types
 import memory
+import word as word
 
-export construct, calculate, destroy
+export construct, calculate, destroy, run-command, run-unit-command, run-stage, clean-up
 
 prim call-construct: I64 -> Engine Unit
   unsafe llvm {
@@ -28,6 +29,30 @@ prim call-destroy: I64 -> Engine Unit
     ret void
   } uses (unit_destroy: I64 -> ())
 
+prim call-command: I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
+  unsafe llvm {
+    call void @plugin_command(i64 %0, i64 %1, i64 %2, i64 %3, i64 %4)
+    ret void
+  } uses (plugin_command: I64 -> I64 -> I64 -> I64 -> I64 -> ())
+
+prim call-unit-command: I64 -> I64 -> I64 -> I64 -> Engine Unit
+  unsafe llvm {
+    call void @unit_command(i64 %0, i64 %1, i64 %2, i64 %3)
+    ret void
+  } uses (unit_command: I64 -> I64 -> I64 -> I64 -> ())
+
+prim call-stage: I64 -> I64 -> I64 -> Engine I64
+  unsafe llvm {
+    %agreed = call i64 @stage_run(i64 %0, i64 %1, i64 %2)
+    ret i64 %agreed
+  } uses (stage_run: I64 -> I64 -> I64 -> I64)
+
+prim call-clean-up: I64 -> I64 -> I64 -> Engine Unit
+  unsafe llvm {
+    call void @stage_clean_up(i64 %0, i64 %1, i64 %2)
+    ret void
+  } uses (stage_clean_up: I64 -> I64 -> I64 -> ())
+
 -- | Set a unit generator up. It also computes one sample of its output.
 #[inline(always)]
 construct: Ptr Ugen -> Engine Unit
@@ -42,3 +67,22 @@ calculate (Ptr u) = call-calculate u
 #[inline(always)]
 destroy: Ptr Ugen -> Engine Unit
 destroy (Ptr u) = call-destroy u
+
+-- | Run a command that a plugin has defined, given its address. The arguments are those of
+-- the whole message, as OSC data of some size. The client is an address that the plugin
+-- gives back if there is something to tell it.
+run-command: I64 -> Ptr World -> Ptr U8 -> I64 -> Ptr Anything -> Engine Unit
+run-command command (Ptr w) (Ptr arguments) size (Ptr client) = call-command command w arguments size client
+
+-- | Run a command of a unit generator, given the address of its function.
+run-unit-command: Ptr Ugen -> I64 -> Ptr U8 -> I64 -> Engine Unit
+run-unit-command (Ptr u) function (Ptr arguments) size = call-unit-command u function arguments size
+
+-- | Do one stage of a plugin's relay. Returns whether to go on.
+run-stage: I64 -> Ptr World -> I64 -> Engine Bool
+run-stage function (Ptr w) subject = do
+  agreed <- call-stage function w subject
+  word/ne agreed 0
+
+clean-up: I64 -> Ptr World -> I64 -> Engine Unit
+clean-up function (Ptr w) subject = call-clean-up function w subject

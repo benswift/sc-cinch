@@ -1,18 +1,17 @@
 -- What the audio thread tells the control side as it happens: nodes that come and
--- go, messages from synths, and text that plugins print.
+-- go, messages from synths, text that plugins print, and relays that they ask for.
 --
 -- Entries go into a queue of bytes with one writer and one reader. The writer never
 -- waits. If there is no room, the entry is dropped and counted.
 
-import data/bytes as bytes
 import data/machine
-import data/string as string
 import memory
+import outside as outside
 import word as word
 
-export Events, Event (..), Change (..), Position (..)
-export size-for, start
-export node-changed, triggered, replied, printed
+export Events, Event (..), Change (..), Position (..), Relay (..)
+export size-for, start, has-entries
+export node-changed, triggered, replied, printed, asked
 export take-all, take-lost
 
 opaque type Events: Type
@@ -40,6 +39,22 @@ data Position = {
   tail: I32
 }
 
+-- | Something that a plugin wants done in stages, which take turns off the audio thread and
+-- on it. The stages are the addresses of functions, or zero, and they all get the same
+-- address of whatever it is that the plugin works on.
+data Relay = {
+  second: I64,
+  third: I64,
+  fourth: I64,
+  clean-up: I64,
+  subject: I64,
+  -- | Who to tell when it's done, and what to call it.
+  client: String,
+  name: Option String,
+  -- | OSC data with commands to carry out after the third stage.
+  completion: Option Bytes
+}
+
 -- | An event as the control side reads it.
 data Event
   | NodeChanged Change Position
@@ -48,6 +63,7 @@ data Event
   -- | The address of the reply, a node's ID, the reply's ID and its values.
   | Replied String I32 I32 (List F32)
   | Printed String
+  | Asked Relay
 
 -- The queue
 
@@ -100,9 +116,10 @@ level e i = at (offset e 8) i
 padding: I64
 padding = 0
 
--- | Add an entry with room for some bytes, which `fill` writes.
+-- | Add an entry with room for some bytes, which `fill` writes. Returns whether there was
+-- any for it.
 #[inline(always)]
-add: Ptr Events -> I64 -> I64 -> (Ptr Entry -> Engine Unit) -> Engine Unit
+add: Ptr Events -> I64 -> I64 -> (Ptr Entry -> Engine Unit) -> Engine Bool
 add q what size fill = do
   room <- peek (limit q)
   before <- peek (written q)
@@ -113,12 +130,14 @@ add q what size fill = do
   if word/gt (word/add (word/add (word/sub before after) skipped) needed) room then do
       n <- peek (lost q)
       publish (lost q) (word/add n 1)
+      False
     else do
       if word/gt skipped 0 then head-of (bytes-at q room before) padding skipped else ()
       let e = bytes-at q room (word/add before skipped)
       head-of e what needed
       fill e
       publish (written q) (word/add (word/add before skipped) needed)
+      True
 
 head-of: Ptr Entry -> I64 -> I64 -> Engine Unit
 head-of e what size = do
@@ -128,8 +147,8 @@ head-of e what size = do
 -- Writing, on the audio thread
 
 node-changed: Ptr Events -> Change -> I32 -> I32 -> I32 -> I32 -> I32 -> I32 -> I32 -> Engine Unit
-node-changed q change id parent previous next is-group head tail =
-  add q (change-word change) 28 (\e -> do
+node-changed q change id parent previous next is-group head tail = do
+  _ <- add q (change-word change) 28 (\e -> do
     poke (field e 0) id
     poke (field e 1) parent
     poke (field e 2) previous
@@ -137,30 +156,54 @@ node-changed q change id parent previous next is-group head tail =
     poke (field e 4) is-group
     poke (field e 5) head
     poke (field e 6) tail)
+  ()
 
 triggered: Ptr Events -> I32 -> I32 -> F32 -> Engine Unit
-triggered q node id value =
-  add q 7 12 (\e -> do
+triggered q node id value = do
+  _ <- add q 7 12 (\e -> do
     poke (field e 0) node
     poke (field e 1) id
     poke (level e 2) value)
+  ()
 
 -- | A reply from a synth, whose address and values are somewhere in memory.
 replied: Ptr Events -> I32 -> I32 -> Ptr U8 -> I64 -> Ptr F32 -> I64 -> Engine Unit
-replied q node id address size values count =
-  add q 8 (word/add (word/add 16 (word/mul count 4)) size) (\e -> do
+replied q node id address size values count = do
+  _ <- add q 8 (word/add (word/add 16 (word/mul count 4)) size) (\e -> do
     poke (field e 0) node
     poke (field e 1) id
     poke (field e 2) (word/to-i32 count)
     poke (field e 3) (word/to-i32 size)
     copy (level e 4) values (word/mul count 4)
     copy (cast (level e (word/add 4 count))) address size)
+  ()
 
 printed: Ptr Events -> Ptr U8 -> I64 -> Engine Unit
-printed q text size =
-  add q 9 (word/add size 4) (\e -> do
+printed q text size = do
+  _ <- add q 9 (word/add size 4) (\e -> do
     poke (field e 0) (word/to-i32 size)
     copy (cast (field e 1)) text size)
+  ()
+
+-- | A relay: five words, and where the client, the name and the completion message are and
+-- how long each is. The length is negative for one that isn't there. Returns whether there
+-- was room.
+asked: Ptr Events -> Ptr I64 -> Ptr U8 -> I64 -> Ptr U8 -> I64 -> Ptr U8 -> I64 -> Engine Bool
+asked q words client client-size name name-size completion completion-size = do
+  let named = word/max client-size 0
+  let completes = word/add named (word/max name-size 0)
+  let size = word/add completes (word/max completion-size 0)
+  add q 10 (word/add 52 size) (\e -> do
+    copy (cast (field e 0)) words 40
+    poke (field e 10) (word/to-i32 client-size)
+    poke (field e 11) (word/to-i32 name-size)
+    poke (field e 12) (word/to-i32 completion-size)
+    copy (text-of e 0) client named
+    copy (text-of e named) name (word/sub completes named)
+    copy (text-of e completes) completion (word/sub size completes))
+
+text-of: Ptr Entry -> I64 -> Ptr U8
+text-of e i = at (cast (field e 13)) i
 
 change-word: Change -> I64
 change-word change = case change of
@@ -181,6 +224,13 @@ change-of word = case word of
   _ -> Described
 
 -- Reading, on the control side
+
+-- | Whether there is anything to read.
+has-entries: Ptr Events -> Engine Bool
+has-entries q = do
+  end <- observe (written q)
+  from <- peek (taken q)
+  word/ne end from
 
 -- | Everything in the queue, oldest first.
 take-all: Ptr Events -> [IO, ..Engine] List Event
@@ -226,6 +276,31 @@ read-entry e what = case what of
     size <- peek (field e 0)
     text <- text-at (cast (field e 1)) (word/of-i32 size)
     Printed text
+  10 -> do
+    let words = (cast (field e 0): Ptr I64)
+    second <- load words 0
+    third <- load words 1
+    fourth <- load words 2
+    clean-up <- load words 3
+    subject <- load words 4
+    client-size <- peek (field e 10)
+    name-size <- peek (field e 11)
+    completion-size <- peek (field e 12)
+    let named = word/max (word/of-i32 client-size) 0
+    let completes = word/add named (word/max (word/of-i32 name-size) 0)
+    client <- text-at (text-of e 0) named
+    name <- text-at (text-of e named) (word/of-i32 name-size)
+    completion <- outside/bytes-at (text-of e completes) (word/of-i32 completion-size)
+    Asked (Relay {
+      second,
+      third,
+      fourth,
+      clean-up,
+      subject,
+      client,
+      name = if name-size < 0 then None else Some name,
+      completion = if completion-size > 0 then Some completion else None
+    })
   _ -> do
     id <- peek (field e 0)
     parent <- peek (field e 1)
@@ -247,9 +322,8 @@ levels p count later =
 -- | A copy of some text. If it isn't valid, there is a mark in its place.
 text-at: Ptr U8 -> I64 -> [IO, ..Engine] String
 text-at p size = do
-  let b = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 size))
-  copy (Ptr (bytes/bytes-data b)) p (bytes/len-i64 b)
-  maybe "?" (\text -> text) (string/from-bytes b)
+  found <- outside/string-at p size
+  maybe "?" (\valid -> valid) found
 
 -- | How many entries have been lost since the last time.
 take-lost: Ptr Events -> Engine I64

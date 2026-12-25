@@ -1,0 +1,106 @@
+-- Commands for the units of a synth that hasn't started.
+--
+-- Its units are only constructed in its first block, and they can't take commands before
+-- that. Until then the commands wait in a list that belongs to the synth, newest first.
+
+import abi/graph as graph
+import abi/types
+import data/option
+import memory
+import plugin as plugin
+import pool (Pool, adopt, reclaim)
+import pool as pool
+import word as word
+
+export hold, carry-out, drop
+
+opaque type Held: Type
+
+-- | The command before this one.
+next: Ptr Held -> Ptr (Ptr Held)
+next h = offset h 0
+
+-- | How many commands there are up to this one.
+count: Ptr Held -> Ptr I64
+count h = offset h 8
+
+unit: Ptr Held -> Ptr (Ptr Ugen)
+unit h = offset h 16
+
+function: Ptr Held -> Ptr I64
+function h = offset h 24
+
+size: Ptr Held -> Ptr I64
+size h = offset h 32
+
+arguments: Ptr Held -> Ptr U8
+arguments h = offset h 40
+
+newest: Ptr Graph -> Ptr (Ptr Held)
+newest g = cast (graph/held-commands g)
+
+-- | Add a command. Returns whether there was memory for it.
+hold: Ptr Pool -> Ptr Graph -> Ptr Ugen -> I64 -> Ptr U8 -> I64 -> Engine Bool
+hold memory g u f from bytes = do
+  last <- peek (newest g)
+  before <- if is-null last then 0 else peek (count last)
+  grant <- pool/take memory (word/add 40 bytes)
+  case grant of
+    None -> False
+    Some block -> do
+      let h = adopt block
+      poke (next h) last
+      poke (count h) (word/add before 1)
+      poke (unit h) u
+      poke (function h) f
+      poke (size h) bytes
+      copy (arguments h) from bytes
+      poke (newest g) h
+      True
+
+-- | Carry out the commands in the order that they came.
+carry-out: Ptr Pool -> Ptr Graph -> Engine Unit
+carry-out memory g = do
+  last <- peek (newest g)
+  if is-null last then ()
+    else do
+      total <- peek (count last)
+      poke (newest g) (null ())
+      first <- turn-round last (null ()) total
+      each memory first True total
+
+-- | Free the commands of a synth that is going away.
+drop: Ptr Pool -> Ptr Graph -> Engine Unit
+drop memory g = do
+  last <- peek (newest g)
+  if is-null last then ()
+    else do
+      total <- peek (count last)
+      each memory last False total
+
+-- | Make a list go the other way. Returns its new start.
+#[decreases(steps)]
+turn-round: Ptr Held -> Ptr Held -> I64 -> Engine (Ptr Held)
+turn-round h done steps =
+  if word/gt steps 0 then do
+    others <- peek (next h)
+    poke (next h) done
+    turn-round others h (word/sub steps 1)
+  else done
+
+#[decreases(steps)]
+each: Ptr Pool -> Ptr Held -> Bool -> I64 -> Engine Unit
+each memory h runs steps =
+  if word/gt steps 0 then do
+    if runs then run h else ()
+    others <- peek (next h)
+    pool/give memory (reclaim h)
+    each memory others runs (word/sub steps 1)
+  else ()
+
+run: Ptr Held -> Engine Unit
+run h = do
+  u <- peek (unit h)
+  f <- peek (function h)
+  bytes <- peek (size h)
+  plugin/run-unit-command u f (arguments h) bytes

@@ -6,6 +6,7 @@ import abi/types
 import abi/world as world
 import data/machine
 import data/option
+import held as held
 import lookup as lookup
 import memory
 import plugin as plugin
@@ -18,7 +19,7 @@ import template as template
 import tree as tree
 import word as word
 
-export make, prepare, run, unmake
+export make, prepare, run, unmake, command
 export find-control, set-control, map-to-control-bus, map-to-audio-bus
 export control-value, describe-control
 
@@ -92,24 +93,40 @@ destroy-units units count =
     destroy-units (at units 1) (word/sub count 1)
   else ()
 
--- | In a synth's first block, construct its units.
-prepare: Ptr Graph -> Engine Unit
-prepare g = do
+-- | In a synth's first block, construct its units, and then carry out the commands for
+-- them that have come already.
+prepare: Ptr State -> Ptr Graph -> Engine Unit
+prepare s g = do
   constructed <- peek (tree/constructed (cast g))
   if word/eq (word/of-i32 constructed) 0 then do
       poke (tree/constructed (cast g)) 1
       units <- peek (graph/units g)
       count <- peek (graph/unit-count g)
       construct-units units (word/of-u32 count)
+      memory <- peek (state/pool s)
+      held/carry-out memory g
     else ()
 
 -- | Compute one block.
-run: Ptr Graph -> Engine Unit
-run g = do
-  prepare g
+run: Ptr State -> Ptr Graph -> Engine Unit
+run s g = do
+  prepare s g
   active <- peek (graph/active-units g)
   active-count <- peek (graph/active-count g)
   calculate-units active (word/of-u32 active-count)
+
+-- | Run a command for one of a synth's units, or keep it until they are constructed. The
+-- function is an address, and the arguments are OSC data of some size. Returns whether
+-- there was memory for it.
+command: Ptr State -> Ptr Graph -> Ptr Ugen -> I64 -> Ptr U8 -> I64 -> Engine Bool
+command s g u function arguments size = do
+  constructed <- peek (tree/constructed (cast g))
+  if word/eq (word/of-i32 constructed) 0 then do
+      memory <- peek (state/pool s)
+      held/hold memory g u function arguments size
+    else do
+      plugin/run-unit-command u function arguments size
+      True
 
 -- | Destroy a synth's unit generators and return its memory. A synth that never had a
 -- block has nothing constructed.
@@ -125,6 +142,7 @@ unmake w s g = do
   poke (world/graph-count w) (wrapping-sub-u32 graphs 1)
   t <- peek (node/template (cast g))
   memory <- peek (state/pool s)
+  held/drop memory g
   pool/give memory (reclaim (cast g))
   -- The control side can free the template as soon as it sees this.
   users <- peek (template/users t)

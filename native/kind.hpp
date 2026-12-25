@@ -9,4 +9,8 @@ struct UnitDef {
     UnitDtorFunc destroy;
     int64_t size;
     int64_t flags;
+    // Pairs of a number that stands for a command's name and the command's function, in
+    // order of the numbers.
+    int64_t* commands;
+    int64_t command_count;
 };

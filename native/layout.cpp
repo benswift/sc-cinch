@@ -185,7 +185,8 @@ int main(int count, char** arguments)
         .FIELD(Graph, mSampleOffset, "sample-offset")
         .FIELD(Graph, mRGen, "random")
         .FIELD(Graph, mSubsampleOffset, "subsample-offset")
-        .FIELD(Graph, mLocalSndBufs, "local-buffers");
+        .FIELD(Graph, mLocalSndBufs, "local-buffers")
+        .FIELD(Graph, mPrivate, "held-commands");
     Module(folder, "ugen", "Ugen", sizeof(Unit))
         .FIELD(Unit, mWorld, "world")
         .FIELD(Unit, mUnitDef, "kind")
@@ -221,7 +222,9 @@ int main(int count, char** arguments)
     Module(folder, "random", "Random", sizeof(RGen));
     Module(folder, "kind", "Kind", sizeof(UnitDef))
         .FIELD(UnitDef, size, "unit-size")
-        .FIELD(UnitDef, flags, "flags");
+        .FIELD(UnitDef, flags, "flags")
+        .FIELD(UnitDef, commands, "commands")
+        .FIELD(UnitDef, command_count, "command-count");
     Module(folder, "entry", "Entry", sizeof(dirent)).FIELD(dirent, d_name, "name");
     return 0;
 }

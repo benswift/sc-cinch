@@ -2,8 +2,10 @@
 
 import abi/buffer as buffer
 import abi/graph as graph
+import abi/kind as kind
 import abi/node as node
 import abi/types
+import abi/ugen as ugen
 import abi/world as world
 import event (Started, Moved, Described)
 import index as index
@@ -12,14 +14,15 @@ import memory
 import nodes as nodes
 import parcel (Parcel)
 import parcel as parcel
+import plugin as plugin
 import record (
   Batch, Record, Assign, MakeSynth, MakeGroup, FreeNode, PauseNode, WakeNode, SetControls,
   MoveInto, MoveBeside, OrderNodes, EmptyGroup, DeepFreeGroup, ForgetId, SetBuses, FillBuses,
   SetSamples, FillSamples, SwapBuffer, SwapTemplates, ForgetTemplate, ForgetTemplates, ClearSchedule, DescribeNode, ReadControls,
-  ReadBuses, ReadSamples, ReadBuffer, ReadStatus, ListTree, Place, First, Last, Before, After, Replace,
-  Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode, NoSuchGroup, NoSuchTarget, NoSuchTemplate,
-  DuplicateId, ReservedId, TooManyNodes, NoMemory, OutOfRange, BesideRoot, InsideItself, TooLong,
-  Cancelled)
+  ReadBuses, ReadSamples, ReadBuffer, ReadStatus, ListTree, RunCommand, RunUnitCommand, RunStage, CleanUp,
+  Place, First, Last, Before, After, Replace, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode,
+  NoSuchGroup, NoSuchTarget, NoSuchTemplate, NoSuchCommand, DuplicateId, ReservedId, TooManyNodes, NoMemory,
+  OutOfRange, BesideRoot, InsideItself, TooLong, Cancelled, Declined)
 import record as record
 import returns as returns
 import schedule (Schedule)
@@ -43,14 +46,13 @@ execute w s arrived = do
 -- | Returns the last batch.
 #[decreases(count)]
 each-batch: Ptr World -> Ptr State -> Ptr Batch -> I64 -> Engine (Ptr Batch)
-each-batch w s b count =
+each-batch w s b count = do
+  goes-on <- carry-out-batch w s b
   if word/gt count 1 then do
-    carry-out-batch w s b
-    next <- peek (record/next b)
-    each-batch w s next (word/sub count 1)
-  else do
-    carry-out-batch w s b
-    b
+      next <- peek (record/next b)
+      let others = word/sub count 1
+      if goes-on then each-batch w s next others else mark-each next Cancelled others
+    else b
 
 -- | Give back a parcel without carrying out anything in it.
 refuse-all: Ptr State -> Parcel %1 -> Outcome -> Engine Unit
@@ -71,16 +73,22 @@ mark-each b reason count =
     poke (record/outcome b) reason
     b
 
--- | Carry out a batch, up to the first record that fails, and note how it went.
-carry-out-batch: Ptr World -> Ptr State -> Ptr Batch -> Engine Unit
+-- | Carry out a batch, up to the first record that fails, and note how it went. Returns
+-- whether to go on with the parcel.
+carry-out-batch: Ptr World -> Ptr State -> Ptr Batch -> Engine Bool
 carry-out-batch w s b = do
   poke (state/outcome s) Fine
   count <- peek (record/length b)
   each w s (record/records b) count
   outcome <- peek (state/outcome s)
   culprit <- peek (state/culprit s)
+  asked <- peek (state/asked s)
   poke (record/outcome b) outcome
   poke (record/culprit b) culprit
+  poke (record/asked b) asked
+  case outcome of
+    Declined -> False
+    _ -> True
 
 #[decreases(count)]
 each: Ptr World -> Ptr State -> Ptr Record -> I64 -> Engine Unit
@@ -124,6 +132,10 @@ carry-out w s r = do
     ReadBuffer -> read-buffer w r
     ReadStatus -> read-status w s r
     ListTree -> list-tree w s r
+    RunCommand -> run-command w s r
+    RunUnitCommand -> run-unit-command s r
+    RunStage -> run-stage w s r
+    CleanUp -> clean-up w r
 
 -- | Note what went wrong, and stop the batch. If more than one thing did, the first
 -- is what counts.
@@ -787,3 +799,65 @@ list-controls w g a i count =
     synth/describe-control w g i a
     list-controls w g (offset a record/assign-size) (word/add i 1) count
   else ()
+
+-- What plugins do
+
+run-command: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
+run-command w s r = do
+  name <- peek (record/label r)
+  table <- peek (state/plugin-commands s)
+  count <- peek (state/plugin-command-count s)
+  command <- lookup/find table count name
+  if word/lt command 0 then fail s NoSuchCommand 0
+    else do
+      size <- peek (record/used r)
+      client <- peek (record/pointer r)
+      plugin/run-command command w (record/arguments r) size client
+      True
+
+-- | The record's ID is that of a synth, and its target is the index of a unit.
+run-unit-command: Ptr State -> Ptr Record -> Engine Bool
+run-unit-command s r = do
+  id <- peek (record/id r)
+  n <- nodes/find s id
+  group <- if is-null n then True else tree/is-group n
+  if group then fail s NoSuchNode id
+    else do
+      let g = (cast n: Ptr Graph)
+      i <- peek (record/target r)
+      count <- peek (graph/unit-count g)
+      if word/lt i 0 || word/ge i (word/of-u32 count) then fail s OutOfRange i
+        else do
+          units <- peek (graph/units g)
+          u <- load units i
+          function <- find-unit-command u r
+          size <- peek (record/used r)
+          if word/lt function 0 then fail s NoSuchCommand id
+            else do
+              has-memory <- synth/command s g u function (record/arguments r) size
+              if has-memory then True else fail s NoMemory id
+
+-- | The address of a function for the command that a record names, or -1.
+find-unit-command: Ptr Ugen -> Ptr Record -> Engine I64
+find-unit-command u r = do
+  name <- peek (record/label r)
+  class <- peek (ugen/kind u)
+  table <- peek (kind/commands class)
+  count <- peek (kind/command-count class)
+  lookup/find table count name
+
+-- | The record's ID is the address of a function, or zero for a stage that a relay doesn't
+-- have. Its target is what the function is for.
+run-stage: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
+run-stage w s r = do
+  function <- peek (record/id r)
+  subject <- peek (record/target r)
+  agreed <- if word/eq function 0 then True else plugin/run-stage function w subject
+  if agreed then True else fail s Declined 0
+
+clean-up: Ptr World -> Ptr Record -> Engine Bool
+clean-up w r = do
+  function <- peek (record/id r)
+  subject <- peek (record/target r)
+  plugin/clean-up function w subject
+  True

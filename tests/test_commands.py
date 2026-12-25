@@ -11,6 +11,8 @@ else there on purpose:
 - replacing a node by one with an ID that is taken makes the first node impossible
   to find
 - a synth in the root group that frees its group takes the root group away
+- a synth that is paused before its first block doesn't wake again in that block, and one
+  that is paused twice crashes
 - `/n_fill` reads its last value as zero
 """
 
@@ -22,7 +24,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from sc.compare import same
-from sc.osc import Message, Score
+from sc.osc import Arg, Message, Score
+from sc.osc import message as message_bytes
+from sc.render import INSPECT
 from sc.synthdef import SynthDef, synthdef_file
 
 BLOCK = 64 / 48000
@@ -52,7 +56,11 @@ def definitions() -> bytes:
     early = pauser.op("<", pauser.kr("Line", 0.0, 1.0, 0.01, 0.0), pauser["time"])
     mark(pauser)
     pauser.kr("Pause", early, pauser["node"])
-    return synthdef_file([plain, ending, remote, pauser])
+    # Unit 1 has commands. It's from the plugin in tests/native/commands.cpp.
+    commanded = SynthDef("commanded", k=1.0, extra=0.0)
+    commanded.kr("Commanded", commanded["k"], 0.0, 0.0)
+    mark(commanded)
+    return synthdef_file([plain, ending, remote, pauser, commanded])
 
 
 DEFINITIONS = definitions()
@@ -94,7 +102,8 @@ def places(draw: st.DrawFn, node: int) -> tuple[int, int, int]:
 
 @st.composite
 def new_synths(draw: st.DrawFn) -> Message:
-    name = draw(st.sampled_from(["plain", "ending", "remote", "pauser", "unknown"]))
+    names = ["plain", "ending", "remote", "pauser", "commanded", "commanded", "unknown"]
+    name = draw(st.sampled_from(names))
     action = draw(st.integers(0, 16))
     if name == "ending" and action == 14:
         node = draw(st.sampled_from(FREEING_GROUPS))
@@ -125,6 +134,25 @@ def orders(draw: st.DrawFn) -> Message:
     return ("/n_order", action, draw(st.sampled_from(targets)), *nodes)
 
 
+# The ones for a plugin print what they get. "act" does a done action, but not the one that
+# frees the group, since that could be the root group.
+for_units = st.one_of(
+    message("/u_cmd", anything, st.sampled_from([1, 1, 1, 0, -1, 99]), st.just("show"), values),
+    message("/u_cmd", synths, st.just(1), st.just("act"), st.sampled_from([*range(14), 15])),
+    message("/u_cmd", anything, st.just(1), st.just("missing")),
+)
+inner = st.one_of(
+    for_units, message("/n_free", anything), message("/n_set", anything, controls, values)
+)
+for_plugins = st.one_of(
+    message("/cmd", st.sampled_from(["show", "missing"]), values),
+    message("/cmd", st.just("relay"), st.just("a"), st.integers(0, 7), st.integers(0, 7)),
+    message(
+        "/cmd", st.just("relay"), st.just("a"), st.sampled_from([3, 7, 7]), st.just(0), st.just(0),
+        inner.map(lambda m: message_bytes(*m)),
+    ),
+)  # fmt: skip
+
 commands = st.one_of(
     new_synths(),
     new_synths(),
@@ -147,6 +175,8 @@ commands = st.one_of(
     message("/g_freeAll", anything),
     message("/g_deepFree", anything),
     message("/c_set", st.integers(0, 2), values),
+    for_units,
+    for_plugins,
 )  # fmt: skip
 
 scripts = st.lists(
@@ -154,7 +184,10 @@ scripts = st.lists(
 )
 
 
-def number(script: list[tuple[int, list[Message]]]) -> list[tuple[int, list[Message]]]:
+type Events = list[tuple[int, list[Message]]]
+
+
+def number(script: Events) -> Events:
     """Give each new node that needs one an ID that nothing else has."""
     ids = itertools.count(5000)
 
@@ -166,10 +199,38 @@ def number(script: list[tuple[int, list[Message]]]) -> list[tuple[int, list[Mess
     return [(step, [fill_in(m) for m in batch]) for step, batch in ordered]
 
 
+def pause_once(events: Events) -> Events:
+    """Leave out what would wake or pause a synth that has been paused before its first
+    block. That comes later than usual if a group is paused."""
+    born: dict[Arg, int] = {}
+    paused: set[Arg] = set()
+    last: Arg = 0
+    is_group_paused = False
+    kept: Events = []
+    for step, batch in events:
+        messages: list[Message] = []
+        for m in batch:
+            node = last if m[1] == -1 else m[1]
+            if m[0] == "/s_new":
+                last = m[2]
+                born[last] = step // 2
+                paused.discard(last)
+            elif m[0] == "/n_run":
+                if node in paused and (born[node] == step // 2 or is_group_paused):
+                    continue
+                if m[2] == 0 and node in born:
+                    paused.add(node)
+                elif m[2] == 0:
+                    is_group_paused = True
+            messages.append(m)
+        kept.append((step, messages))
+    return kept
+
+
 @given(scripts)
-def test_commands(script: list[tuple[int, list[Message]]]) -> None:
+def test_commands(script: Events) -> None:
     score = Score(32 * BLOCK).at(0.0, ("/d_recv", DEFINITIONS), ("/g_new", 100, 0, 0))
-    for step, batch in number(script):
+    for step, batch in pause_once(number(script)):
         score.at((step + 0.5) * BLOCK / 2, *batch)
     with tempfile.TemporaryDirectory() as folder:
-        same(score, Path(folder))
+        same(score, Path(folder), 2, "-U", INSPECT)

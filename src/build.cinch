@@ -21,6 +21,8 @@ import word as word
 export build
 
 foreign import ccall "plugins_table" plugins-table: [IO] I64
+foreign import ccall "plugins_commands" plugins-commands: [IO] I64
+foreign import ccall "plugins_command_count" plugins-command-count: [IO] I64
 foreign import ccall "random_start" random-start: I64 -> I64 -> [IO] Unit
 
 -- | How many parcels can be on their way to the audio thread.
@@ -57,9 +59,10 @@ build o real-time sample-rate = do
   commands <- allocation/allocate (ring/size-for command-limit)
   waiting <- allocation/allocate (schedule/size-for schedule-limit)
   events <- allocation/allocate (event/size-for event-room)
+  requests <- allocation/allocate (event/size-for event-room)
   let missing = is-null w || is-null s || is-null audio || is-null control || is-null audio-touched || is-null control-touched
   let missing-more = is-null buffers || is-null mirror || is-null generators || is-null index || is-null memory || is-null scratch
-  let missing-queue = is-null commands || is-null waiting || is-null events
+  let missing-queue = is-null commands || is-null waiting || is-null events || is-null requests
   if missing || missing-more || missing-queue then null ()
     else do
       poke (world/state w) s
@@ -104,6 +107,12 @@ build o real-time sample-rate = do
       poke (state/waiting s) waiting
       event/start events event-room
       poke (state/events s) events
+      event/start requests event-room
+      poke (state/requests s) requests
+      table-of-commands <- plugins-commands
+      poke (state/plugin-commands s) (Ptr table-of-commands)
+      command-count <- plugins-command-count
+      poke (state/plugin-command-count s) command-count
       root <- nodes/make-group w s
       if is-null root then null ()
         else do

@@ -12,6 +12,7 @@ from hypothesis import HealthCheck, settings
 
 from sc.live import Engine, both, jack_server
 from sc.pair import Pair, reset
+from sc.render import INSPECT
 
 settings.register_profile("same", max_examples=60, deadline=None, derandomize=True)
 settings.register_profile(
@@ -28,7 +29,7 @@ def jack() -> Iterator[str]:
 
 @pytest.fixture(scope="session")
 def pair(jack: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pair]:
-    with both(jack, tmp_path_factory.mktemp("live")) as engines:
+    with both(jack, tmp_path_factory.mktemp("live"), "-U", INSPECT) as engines:
         for engine in engines:
             engine.ask(("/notify", 1))
         yield engines

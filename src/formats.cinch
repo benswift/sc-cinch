@@ -2,6 +2,8 @@
 
 import data/char as char
 import data/string as string
+import memory
+import outside as outside
 import word as word
 
 export number, has-table
@@ -13,6 +15,15 @@ number header samples = do
   h <-? header-number (small header)
   s <-? sample-number (small samples)
   Some (word/or (word/shl h 16) s)
+
+-- | The same for a plugin, or zero if there is no such format.
+number-at: I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] I64
+number-at header header-size samples samples-size = do
+  file <- outside/string-at (Ptr header) header-size
+  kind <- outside/string-at (Ptr samples) samples-size
+  maybe 0 (\n -> n) (number (maybe "" (\name -> name) file) (maybe "" (\name -> name) kind))
+
+foreign export ccall "sound_file_format" number-at: I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] I64
 
 -- | Whether the samples are µ-law or A-law.
 has-table: I64 -> Bool

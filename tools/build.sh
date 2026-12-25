@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the engine as .work/sccinch, its own tests as .work/test-cinch, and the
-# plugin that the comparison tests use to look at an engine from the inside. Set
+# plugins that the comparison tests use to look at an engine from the inside. Set
 # OPT_LEVEL=0 for a quicker build.
 set -eu
 
@@ -19,6 +19,8 @@ compile -c native/jack.cpp -o "$out/jack.o" &
 driver=$!
 compile -shared -fPIC tests/native/inspect.cpp -o "$out/inspect/inspect.so" &
 inspect=$!
+compile -shared -fPIC tests/native/commands.cpp -o "$out/inspect/commands.so" &
+commands=$!
 compile -c tests/native/threads.cpp -o "$out/threads.o" &
 threads=$!
 
@@ -29,6 +31,7 @@ compile native/layout.cpp -o "$out/layout"
 wait "$plugins"
 wait "$driver"
 wait "$inspect"
+wait "$commands"
 wait "$threads"
 
 libstdcxx=$(clang++ -print-file-name=libstdc++.so)

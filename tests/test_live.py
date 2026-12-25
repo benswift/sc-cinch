@@ -107,6 +107,8 @@ commands = st.one_of(
     message("/c_fill", buses, small, values),
     message("/b_set", buffers, st.integers(0, 9), values),
     message("/b_setn", buffers, st.integers(0, 6), st.just(2), values, values),
+    message("/u_cmd", anything, st.sampled_from([0, 1, -1, 99]), st.just("missing")),
+    message("/cmd", st.sampled_from(["show", "missing"]), values),
     questions,
     questions,
 )
@@ -145,6 +147,11 @@ parents = st.one_of(
     st.just(("/d_recv", OTHER)),
     st.just(("/d_load", "/nowhere/tone.scsyndef")),
     st.just(("/d_loadDir", "/nowhere")),
+    # From the plugin in tests/native/commands.cpp. The first number says which of its stages
+    # are to go on.
+    message(
+        "/cmd", st.just("relay"), st.just("a"), st.integers(0, 7), st.integers(0, 7), st.just(0)
+    ),
 )
 # The numbers are below those that the tests use to find out when a server has finished.
 mixes = st.recursive(

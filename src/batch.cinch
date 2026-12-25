@@ -4,12 +4,15 @@ import abi/buffer as buffer
 import abi/types
 import allocation as allocation
 import compile (name-number)
+import console as console
+import data/bytes as bytes
 import data/nat as nat
+import data/string as string
 import memory
 import order (Order, Item, At, Called)
 import parcel (Parcel)
 import parcel as parcel
-import record (Batch, Record, Assign, SwapBuffer, SwapTemplates, ListTree)
+import record (Batch, Record, Assign, SwapBuffer, SwapTemplates, ListTree, RunCommand)
 import record as record
 import reply (Answer)
 import word as word
@@ -18,13 +21,17 @@ export Draft (..), draft, pack, answers, first-id, ids, dispose, abandon
 
 -- | A batch before it is written down.
 data Draft = {
+  -- | Who it is from.
+  client: String,
   orders: List Order,
   -- | Memory that goes to the audio thread with the orders that need it.
   brings: Option (Ptr Anything)
 }
 
 draft: List Order -> Draft
-draft orders = Draft { orders, brings = None }
+draft orders = Draft { client = "", orders, brings = None }
+
+foreign import ccall "client_address" client-address: I64 -> I64 -> [IO] I64
 
 size-of: forall a. List a -> I64
 size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
@@ -56,17 +63,19 @@ write ticket one = do
   b <- allocation/allocate bytes
   poke (record/ticket b) ticket
   poke (record/length b) (size-of one.orders)
-  write-records (record/records b) one.orders one.brings
+  write-records (record/records b) one.orders one
   b
 
 entries: Order -> I64
-entries o = word/add (size-of o.items) o.room
+entries o =
+  let bytes = maybe 0 bytes/len-i64 o.arguments in
+  word/add (size-of o.items) (word/add (record/assigns-for bytes) o.room)
 
 record-size: Order -> I64
 record-size o = word/add record/header-size (word/mul (entries o) record/assign-size)
 
-write-records: Ptr Record -> List Order -> Option (Ptr Anything) -> Engine Unit
-write-records r orders brings = case orders of
+write-records: Ptr Record -> List Order -> Draft -> [IO, ..Engine] Unit
+write-records r orders one = case orders of
   Nil -> ()
   Cons o others -> do
     poke (record/operation r) o.operation
@@ -75,12 +84,35 @@ write-records r orders brings = case orders of
     poke (record/target r) o.target
     poke (record/count r) (entries o)
     poke (record/label r) (name-number o.definition)
-    case brings of
+    case one.brings of
       None -> ()
       Some p -> poke (record/pointer r) p
+    case o.operation of
+      RunCommand -> do
+        client <- address-for one.client
+        poke (record/pointer r) client
+      _ -> ()
     write-items (record/assigns r) o.items
+    case o.arguments of
+      None -> ()
+      Some raw -> write-arguments r raw
     next <- record/following r
-    write-records next others brings
+    write-records next others one
+
+-- | What plugins know a client by. They can keep it, so it has to stay valid.
+address-for: String -> [IO, ..Engine] Ptr Anything
+address-for client = do
+  let raw = string/to-bytes client
+  address <- client-address (bytes/bytes-data raw) (bytes/len-i64 raw)
+  console/keep raw
+  Ptr address
+
+write-arguments: Ptr Record -> Bytes -> [IO, ..Engine] Unit
+write-arguments r raw = do
+  let size = bytes/len-i64 raw
+  poke (record/used r) size
+  copy (record/arguments r) (Ptr (bytes/bytes-data raw)) size
+  console/keep raw
 
 write-items: Ptr Assign -> List Item -> Engine Unit
 write-items a items = case items of

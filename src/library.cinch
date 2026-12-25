@@ -27,7 +27,7 @@ import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
   Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, LoadSound, ReadSound,
-  WriteSound, CloseSound, Discard, Sync, Notify, Quit)
+  WriteSound, CloseSound, RunLegs, Leg, Second, Fourth, Discard, Sync, Notify, Quit)
 import sound (Clip, Saving, Space)
 import sound as sound
 import state as state
@@ -77,7 +77,9 @@ data Product = {
   made: List Definition,
   -- | What to print.
   notes: List String,
-  failure: Option Failure
+  failure: Option Failure,
+  -- | Whether to go on with each relay whose stage has been done.
+  agreed: List Bool
 }
 
 -- | What came of a change to the library: an order for the audio thread and the memory
@@ -98,7 +100,7 @@ data Failure = {
 }
 
 nothing: Product
-nothing = Product { swap = None, made = [], notes = [], failure = None }
+nothing = Product { swap = None, made = [], notes = [], failure = None, agreed = [] }
 
 failed: String -> Product
 failed reason = Product { ..nothing, failure = Some (Failure { reason, note = None, buffer = None, can-mute = True }) }
@@ -162,6 +164,9 @@ run library job = case job of
   ReadSound i clip frame stays-open -> on-buffer library i (read-sound library i clip frame stays-open)
   WriteSound i saving stays-open -> on-buffer library i (write-sound library i saving stays-open)
   CloseSound i -> on-buffer library i (close-sound library i)
+  RunLegs legs -> do
+    agreed <- chore/do-stages library.world (map stage-of legs)
+    Product { ..nothing, agreed }
   Discard samples -> do
     chore/free-samples samples
     nothing
@@ -169,6 +174,12 @@ run library job = case job of
   Sync _ -> nothing
   Notify _ _ -> nothing
   Quit -> nothing
+
+-- | The function for a stage, and what it works on.
+stage-of: Leg -> (I64, I64)
+stage-of leg = case leg of
+  Second relay -> (relay.second, relay.subject)
+  Fourth relay -> (relay.fourth, relay.subject)
 
 -- Definitions
 

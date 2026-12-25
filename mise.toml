@@ -18,7 +18,7 @@ run = "sh tools/setup.sh"
 description = "Build the engine and its tests in .work"
 run = "sh tools/build.sh"
 sources = ["src/**/*.cinch", "native/*", "tests/native/*", "tools/build.sh", "tools/cinch-revision"]
-outputs = [".work/sccinch", ".work/test-cinch", ".work/inspect/inspect.so"]
+outputs = [".work/sccinch", ".work/test-cinch", ".work/inspect/inspect.so", ".work/inspect/commands.so"]
 
 [tasks.test]
 description = "Run the Cinch tests and compare the engine with scsynth"

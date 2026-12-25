@@ -7,14 +7,14 @@ import data/bytes as bytes
 import data/string as string
 import formats as formats
 import order (Order, Item, Key, At, Called, order, numbered)
-import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Message)
+import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message)
 import osc as osc
 import record (
   Operation, MakeSynth, MakeGroup, FreeNode, PauseNode, WakeNode, SetControls, MoveInto,
   MoveBeside, OrderNodes, EmptyGroup, DeepFreeGroup, ForgetId, SetBuses, FillBuses, SetSamples,
   FillSamples, ForgetTemplate, ForgetTemplates, ClearSchedule, DescribeNode, ReadControls, ReadBuses,
-  ReadSamples, ReadBuffer, ReadStatus, ListTree, Place, First, Last, Before, After, Replace, Source,
-  Value, ControlBus, AudioBus)
+  ReadSamples, ReadBuffer, ReadStatus, ListTree, RunCommand, RunUnitCommand, Place, First, Last, Before,
+  After, Replace, Source, Value, ControlBus, AudioBus)
 import request as request
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
@@ -58,7 +58,7 @@ verb-name n = do
 read: Reach -> Message -> Command
 read reach m = case identify m.address of
   Err unknown -> Command { name = unknown, requests = [refused (NoSuchCommand unknown)] }
-  Ok (name, verb) -> case requests-of reach verb m.arguments of
+  Ok (name, verb) -> case requests-of reach verb m of
     Err refusal -> Command { name, requests = [refused refusal] }
     Ok requests -> Command { name, requests }
 
@@ -76,8 +76,10 @@ identify address = case address of
     let full = if string/has-prefix "/" name then name else string/concat "/" name in
     if any (\verb -> verb == full) verbs then Ok (name, full) else Err name
 
-requests-of: Reach -> String -> List Argument -> Result Refusal (List Request)
-requests-of reach name arguments = case name of
+requests-of: Reach -> String -> Message -> Result Refusal (List Request)
+requests-of reach name m =
+  let arguments = m.arguments in
+  case name of
   "/d_recv" -> case arguments of
     Cons (Blob file) others -> begin (DefineSynths file) others
     _ -> Err WrongArguments
@@ -131,6 +133,8 @@ requests-of reach name arguments = case name of
   "/b_readChannel" -> read-sound reach leading-numbers arguments
   "/b_write" -> write-sound reach arguments
   "/b_close" -> on-buffer CloseSound arguments
+  "/cmd" -> Ok (ordered [for-plugin (order RunCommand 0) (command-name arguments) m])
+  "/u_cmd" -> unit-command m
   "/clearSched" -> Ok [Request { orders = [order ClearSchedule 0], next = Nothing }]
   "/sync" -> map (\(n, _) -> [later (Sync n)]) (next-whole arguments)
   "/notify" -> notify arguments
@@ -173,6 +177,7 @@ whole a = case a of
   Text _ -> None
   Blob _ -> None
   Array _ -> None
+  Other tag _ -> map i32-to-i64 (osc/truth tag)
 
 real: Argument -> Option F32
 real a = case a of
@@ -182,6 +187,7 @@ real a = case a of
   Text _ -> None
   Blob _ -> None
   Array _ -> None
+  Other tag _ -> map i32-to-f32 (osc/truth tag)
 
 text: Argument -> Option String
 text a = case a of
@@ -420,6 +426,24 @@ notify arguments = do
   Ok [later (Notify (flag /= 0) (case others of
     Cons id _ -> whole id
     Nil -> None))]
+
+-- Commands for plugins
+
+-- | An order with a plugin's command and all of the message's arguments.
+for-plugin: Order -> String -> Message -> Order
+for-plugin what definition m = Order { ..what, definition, arguments = Some (osc/argument-data m) }
+
+-- | The name of a command, or one that no command has.
+command-name: List Argument -> String
+command-name arguments = case arguments of
+  Cons (Text name) _ -> name
+  _ -> ""
+
+unit-command: Message -> Result Refusal (List Request)
+unit-command m = do
+  (node, others) <-? next-whole m.arguments
+  (unit, named) <-? next-whole others
+  Ok (ordered [for-plugin (Order { ..order RunUnitCommand node, target = unit }) (command-name named) m])
 
 -- Synths and groups
 

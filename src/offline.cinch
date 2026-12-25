@@ -9,6 +9,7 @@ import audio as audio
 import block as block
 import chore as chore
 import data/bytes as bytes
+import event as event
 import memory
 import osc (Message)
 import returns as returns
@@ -76,20 +77,34 @@ run-blocks: Server r -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I
 run-blocks engine clock events out block-bytes channels n blocks =
   if word/lt n blocks then do
     let start = word/mul n clock.step
+    let after = word/add start clock.step
+    let following = offset out block-bytes
     if is-due clock start events then do
         (now, later) <- perform-due engine clock start events
-        run-block (server/world-of now) out channels
-        run-blocks now clock later (offset out block-bytes) block-bytes channels (word/add n 1) blocks
+        next <- run-block now clock after out channels
+        run-blocks next clock later following block-bytes channels (word/add n 1) blocks
       else do
-        run-block (server/world-of engine) out channels
-        run-blocks engine clock events (offset out block-bytes) block-bytes channels (word/add n 1) blocks
+        next <- run-block engine clock after out channels
+        run-blocks next clock events following block-bytes channels (word/add n 1) blocks
   else engine
 
-run-block: Ptr World -> Ptr F32 -> I64 -> Engine Unit
-run-block w out channels = do
+-- | Compute one block, and then do what plugins have asked for in it. `after` is when the
+-- next one starts.
+run-block: Server r -> Clock -> I64 -> Ptr F32 -> I64 -> [IO, Foreign r] Server r
+run-block engine clock after out channels = do
+  let w = server/world-of engine
   block/run w
   write-outputs w out channels channels
   block/finish w
+  asked <- has-asked w
+  if asked then settle (server/at-time engine after) clock after most-turns else engine
+
+-- | Whether plugins have asked for something that is still to be done.
+has-asked: Ptr World -> Engine Bool
+has-asked w = do
+  s <- state/of-world w
+  queue <- peek (state/events s)
+  event/has-entries queue
 
 #[decreases(count)]
 write-outputs: Ptr World -> Ptr F32 -> I64 -> I64 -> Engine Unit
@@ -133,19 +148,20 @@ most-turns = 1000000
 
 #[decreases(turns)]
 settle: Server r -> Clock -> I64 -> I64 -> [IO, Foreign r] Server r
-settle engine clock start turns =
-  if word/gt turns 0 && not (server/is-idle engine) then do
-    let w = server/world-of engine
-    s <- state/of-world w
-    audio/attend w s start (word/add start clock.step) clock.pace
-    returns/hand-over s
-    attended <- server/attend engine
-    worked <- server/work attended
-    let (wanted, waiting) = server/take-chore worked
-    next <- case wanted of
-      None -> waiting
-      Some chore -> do
-        finding <- chore/perform chore
-        server/carry-on waiting finding
-    settle next clock start (word/sub turns 1)
-  else engine
+settle engine clock start turns = do
+  let w = server/world-of engine
+  asked <- has-asked w
+  if word/gt turns 0 && (asked || not (server/is-idle engine)) then do
+      s <- state/of-world w
+      audio/attend w s start (word/add start clock.step) clock.pace
+      returns/hand-over s
+      attended <- server/attend engine
+      worked <- server/work attended
+      let (wanted, waiting) = server/take-chore worked
+      next <- case wanted of
+        None -> waiting
+        Some chore -> do
+          finding <- chore/perform chore
+          server/carry-on waiting finding
+      settle next clock start (word/sub turns 1)
+    else engine

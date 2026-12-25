@@ -20,6 +20,7 @@ import data/map as table
 import data/nat as nat
 import data/string as string
 import memory
+import outside as outside
 import state as state
 import synthdef (SynthDef, UnitSpec, Source, Audio, Scalar, Control, Demand)
 import synthdef as synthdef
@@ -48,10 +49,21 @@ foreign import ccall "plugins_unit" plugins-unit: I64 -> I64 -> [IO] I64
 -- | The number that stands for a control's name in commands and templates. It is a
 -- hash, so that the control side does not have to keep a table of names.
 name-number: String -> I64
-name-number name =
-  let digest = bytes/sha256-bytes (string/to-bytes name) in
+name-number name = number-of (string/to-bytes name)
+
+number-of: Bytes -> I64
+number-of name =
+  let digest = bytes/sha256-bytes name in
   if 8 <= bytes/len digest then word/and (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903
   else 0
+
+-- | The same for the name of a plugin's command.
+number-at: I64 -> I64 -> [IO, ..Engine] I64
+number-at address size = do
+  name <- outside/bytes-at (Ptr address) size
+  number-of name
+
+foreign export ccall "name_number" number-at: I64 -> I64 -> [IO, ..Engine] I64
 
 -- | A count or a position as a machine word. None of them come near the limit.
 to-word: Nat -> I64

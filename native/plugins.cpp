@@ -15,6 +15,7 @@
 #include "sc_msg_iter.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -22,13 +23,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <dlfcn.h>
 #include <filesystem>
 #include <mutex>
+#include <new>
 #include <pmmintrin.h>
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -47,6 +51,8 @@ void engine_trigger(Node* node, int64_t id, float value);
 void engine_reply(
     Node* node, int64_t id, const char* address, int64_t length, const float* values, int64_t count);
 void engine_print(World* world, const char* text, int64_t length);
+int64_t engine_ask(World* world, int64_t runs_world, const void* relay, const char* client,
+    int64_t client_length, const char* name, int64_t name_length, const void* message, int64_t size);
 int64_t engine_transform_size(
     const void* plans, int64_t length, int64_t window, int64_t shape, const float* output);
 void engine_start_transform(scfft* transform, const void* plans, int64_t length, int64_t window,
@@ -55,16 +61,54 @@ void engine_transform_forward(scfft* transform);
 void engine_transform_inverse(scfft* transform);
 }
 
-// Exported by src/fourier.cinch, and not for the audio thread.
-extern "C" void plan_transform(void* plans, int64_t length);
+// Exported by other parts of src/, and not for the audio thread.
+extern "C" {
+void plan_transform(void* plans, int64_t length);
+int64_t name_number(const char* name, int64_t length);
+int64_t sound_file_format(
+    const char* header, int64_t header_length, const char* samples, int64_t samples_length);
+}
 
 extern "C" int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate);
 
 namespace {
 
+// Values by the numbers that stand for their names, for src/lookup.cinch to search.
+class Lookup {
+public:
+    // The first value for a name is the one that stays.
+    void add(const char* name, int64_t value)
+    {
+        const int64_t number = name_number(name, static_cast<int64_t>(std::strlen(name)));
+        const auto place = std::lower_bound(
+            pairs.begin(), pairs.end(), number, [](const auto& pair, int64_t key) { return pair[0] < key; });
+        if (place == pairs.end() || (*place)[0] != number) {
+            pairs.insert(place, { number, value });
+        }
+    }
+
+    int64_t* start() { return pairs.empty() ? nullptr : pairs.front().data(); }
+
+    int64_t count() const { return static_cast<int64_t>(pairs.size()); }
+
+private:
+    std::vector<std::array<int64_t, 2>> pairs;
+};
+
+struct UnitClass : UnitDef {
+    Lookup lookup;
+};
+
+struct Command {
+    PlugInCmdFunc function;
+    void* data;
+};
+
 std::vector<void*> libraries;
-std::unordered_map<std::string, UnitDef> units;
+std::unordered_map<std::string, UnitClass> units;
 std::unordered_map<std::string, BufGenFunc> generators;
+std::deque<Command> commands;
+Lookup command_lookup;
 std::mutex non_real_time;
 InterfaceTable table;
 
@@ -114,23 +158,39 @@ void fill_tables()
     }
 }
 
-// Entries that plugins call while they load
+// Entries that plugins call while they load. The first definition of anything is the one
+// that counts, and what they return is the same as in scsynth.
 
 bool define_unit(const char* name, size_t size, UnitCtorFunc construct, UnitDtorFunc destroy, uint32 flags)
 {
-    units[name] = UnitDef { construct, destroy, static_cast<int64_t>(size), flags };
-    return true;
+    const UnitDef definition { construct, destroy, static_cast<int64_t>(size), flags, nullptr, 0 };
+    return units.try_emplace(name, UnitClass { definition, { } }).second;
 }
 
 bool define_generator(const char* name, BufGenFunc function)
 {
-    generators[name] = function;
+    return generators.try_emplace(name, function).second;
+}
+
+bool define_plugin_command(const char* name, PlugInCmdFunc function, void* data)
+{
+    commands.push_back({ function, data });
+    command_lookup.add(name, reinterpret_cast<int64_t>(&commands.back()));
     return true;
 }
 
-bool define_plugin_command(const char*, PlugInCmdFunc, void*) { return true; }
-
-bool define_unit_command(const char*, const char*, UnitCmdFunc) { return true; }
+bool define_unit_command(const char* unit, const char* name, UnitCmdFunc function)
+{
+    const auto found = units.find(unit);
+    if (found == units.end()) {
+        return false;
+    }
+    UnitClass& defined = found->second;
+    defined.lookup.add(name, reinterpret_cast<int64_t>(function));
+    defined.commands = defined.lookup.start();
+    defined.command_count = defined.lookup.count();
+    return true;
+}
 
 // Entries for any time
 
@@ -169,14 +229,128 @@ void clear_outputs(Unit* unit, int count)
 static_assert(sizeof(SF_INFO) == 32 && offsetof(SF_INFO, frames) == 0 && offsetof(SF_INFO, samplerate) == 8
     && offsetof(SF_INFO, channels) == 12 && offsetof(SF_INFO, format) == 16);
 
-int no_sound_file(SF_INFO*, const char*, const char*) { return 1; }
-
-bool no_message(World*, FifoMsg&) { return false; }
-
-int no_asynchronous_command(
-    World*, void*, const char*, void*, AsyncStageFn, AsyncStageFn, AsyncStageFn, AsyncFreeFn, int, void*)
+// Fill in the format for a name like "wav" and one like "int16". Returns whether there is
+// no such format.
+int choose_format(SF_INFO* info, const char* header, const char* samples)
 {
+    const std::string file = header ? header : "aiff";
+    const std::string sample = samples ? samples : "int16";
+    const int64_t format = sound_file_format(
+        file.data(), static_cast<int64_t>(file.size()), sample.data(), static_cast<int64_t>(sample.size()));
+    if (format) {
+        info->format = static_cast<int>(format);
+    }
+    return format ? 0 : 1;
+}
+
+// Relays
+
+// A relay is work that goes from one thread to another and back. The command that starts it
+// counts as the first stage. The second and fourth stages are not for the audio thread, and
+// the third stage and cleaning up are. A stage can say not to go on, and then there is only
+// cleaning up.
+struct Relay {
+    AsyncStageFn second;
+    AsyncStageFn third;
+    AsyncStageFn fourth;
+    AsyncFreeFn clean_up;
+    void* data;
+};
+
+// Only one of the threads that don't run the world can ask for something at a time.
+std::mutex asking;
+
+// A score has only one thread.
+bool runs(const World* world) { return running_world || !world->mRealTime; }
+
+int64_t length_of(const char* text) { return text ? static_cast<int64_t>(std::strlen(text)) : -1; }
+
+// Ask src/server.cinch to see to a relay, and to carry out a message after the third stage.
+// Returns whether there was room for it. A score doesn't go on until the relay is done, so
+// that happens here.
+bool ask(World* world, Relay relay, const char* client, const char* name, const void* message, int64_t size)
+{
+    if (!world->mRealTime) {
+        const bool goes_on = (!relay.second || relay.second(world, relay.data))
+            && (!relay.third || relay.third(world, relay.data));
+        if (!goes_on || size <= 0) {
+            if (goes_on && relay.fourth) {
+                relay.fourth(world, relay.data);
+            }
+            if (relay.clean_up) {
+                relay.clean_up(world, relay.data);
+            }
+            return true;
+        }
+        // The rest comes after the message.
+        relay.second = nullptr;
+        relay.third = nullptr;
+    }
+    std::unique_lock<std::mutex> guard(asking, std::defer_lock);
+    if (!runs(world)) {
+        guard.lock();
+    }
+    return engine_ask(
+        world, runs(world), &relay, client, length_of(client), name, length_of(name), message, size);
+}
+
+int do_asynchronous_command(World* world, void* client, const char* name, void* data, AsyncStageFn second,
+    AsyncStageFn third, AsyncStageFn fourth, AsyncFreeFn clean_up, int size, void* message)
+{
+    const Relay relay { second, third, fourth, clean_up, data };
+    if (ask(world, relay, static_cast<const char*>(client), name, message, size)) {
+        return 0;
+    }
+    if (runs(world) && clean_up) {
+        clean_up(world, data);
+    }
     return 1;
+}
+
+// A message between the threads is a relay with only some of the stages. What one function
+// changes in the message has to reach the next, so they all get the same copy.
+
+bool perform_message(World*, void* message)
+{
+    static_cast<FifoMsg*>(message)->Perform();
+    return true;
+}
+
+bool send_from_audio_thread(World* world, FifoMsg& message)
+{
+    void* const room = runs(world) ? table.fRTAlloc(world, sizeof message) : nullptr;
+    if (!room) {
+        return false;
+    }
+    const auto clean_up = [](World* owner, void* copy) {
+        static_cast<FifoMsg*>(copy)->Free();
+        table.fRTFree(owner, copy);
+    };
+    const Relay relay { perform_message, nullptr, nullptr, clean_up, new (room) FifoMsg(message) };
+    if (ask(world, relay, nullptr, nullptr, nullptr, 0)) {
+        return true;
+    }
+    table.fRTFree(world, room);
+    return false;
+}
+
+bool send_to_audio_thread(World* world, FifoMsg& message)
+{
+    if (running_world) {
+        return false;
+    }
+    const auto finish = [](World*, void* data) {
+        auto* const copy = static_cast<FifoMsg*>(data);
+        copy->Free();
+        delete copy;
+        return true;
+    };
+    auto* const copy = new FifoMsg(message);
+    if (ask(world, { nullptr, perform_message, finish, nullptr, copy }, nullptr, nullptr, nullptr, 0)) {
+        return true;
+    }
+    delete copy;
+    return false;
 }
 
 bool no_scope(World*, int, int, int, ScopeBufferHnd&) { return false; }
@@ -245,10 +419,10 @@ void fill_interface()
         engine_reply(node, id, address, static_cast<int64_t>(std::strlen(address)), values, count);
     };
 
-    table.fSendMsgFromRT = no_message;
-    table.fSendMsgToRT = no_message;
-    table.fSndFileFormatInfoFromStrings = no_sound_file;
-    table.fDoAsynchronousCommand = no_asynchronous_command;
+    table.fSendMsgFromRT = send_from_audio_thread;
+    table.fSendMsgToRT = send_to_audio_thread;
+    table.fSndFileFormatInfoFromStrings = choose_format;
+    table.fDoAsynchronousCommand = do_asynchronous_command;
     table.fBufAlloc = [](SndBuf* buffer, int channels, int frames, double rate) -> int {
         return buffer_allocate(buffer, channels, frames, rate) ? 0 : 1;
     };
@@ -348,6 +522,17 @@ int64_t plugins_has_generator(const char* name, int64_t length)
     return generators.count(std::string(name, static_cast<size_t>(length)));
 }
 
+const int64_t* plugins_commands() { return command_lookup.start(); }
+
+int64_t plugins_command_count() { return command_lookup.count(); }
+
+// The name of a client, at an address that plugins can hold on to and give back.
+const char* client_address(const char* name, int64_t length)
+{
+    static std::unordered_set<std::string> clients;
+    return clients.emplace(name, static_cast<size_t>(length)).first->c_str();
+}
+
 // Calls through the pointers that plugins supply
 
 void unit_construct(Unit* unit) { unit->mUnitDef->construct(unit); }
@@ -360,6 +545,35 @@ void unit_destroy(Unit* unit)
         destroy(unit);
     }
 }
+
+// Commands get all of the arguments of the message, as OSC data with its type tags, and read
+// on from after their own name.
+
+void plugin_command(
+    const Command* command, World* world, const char* arguments, int64_t size, const char* client)
+{
+    sc_msg_iter reader(static_cast<int>(size), arguments);
+    reader.gets();
+    command->function(world, command->data, &reader, const_cast<char*>(client));
+}
+
+void unit_command(Unit* unit, UnitCmdFunc function, const char* arguments, int64_t size)
+{
+    sc_msg_iter reader(static_cast<int>(size), arguments);
+    reader.geti();
+    reader.geti();
+    reader.gets();
+    function(unit, &reader);
+}
+
+int64_t stage_run(AsyncStageFn stage, World* world, void* data)
+{
+    // This can be on any thread.
+    flush_tiny_numbers();
+    return stage(world, data);
+}
+
+void stage_clean_up(AsyncFreeFn clean_up, World* world, void* data) { clean_up(world, data); }
 
 void random_start(RGen* generator, int64_t seed) { generator->init(static_cast<uint32>(seed)); }
 

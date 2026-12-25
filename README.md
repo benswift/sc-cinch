@@ -24,8 +24,10 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
   disk.
 - The FFT units work. Their Fourier transforms come from [FFTW](https://www.fftw.org/),
   as they do in `scsynth`.
-- Commands that go to a plugin (`/u_cmd`, `/cmd`) don't work yet. Neither does
-  `/n_trace`.
+- Plugins can have commands of their own (`/u_cmd`, `/cmd`), do slow work on another
+  thread and send messages between threads.
+- `/n_trace` doesn't work yet. Neither do the scopes of a graphical client, which read
+  buses and buffers from shared memory.
 - It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
@@ -92,6 +94,10 @@ shouldn't or loses track of something.
 | done action 14 in the root group | the root group stops | the root group is emptied |
 | pausing a synth and waking it again before its first block | the synth stays paused | the synth runs |
 | pausing a synth twice before its first block | crashes when the synth wakes | the synth wakes |
+| a synth that ends or pauses itself while its units are set up | the synth goes on | it ends or pauses after its first block |
+| an asynchronous command from a plugin that gives no function to clean up with | crashes | works |
+| a plugin that sends a message between threads, in a score | crashes | the message arrives at once |
+| the completion message of a plugin's asynchronous command, in a score | carried out while the plugin's function waits | carried out when the function has returned, and before the next block if a synth started the command |
 | `/n_fill` | the last value is read as zero | the last value is read |
 | a buffer number that is out of range | acts on buffer 0 | error |
 | an argument of the wrong type | read as zero | error |

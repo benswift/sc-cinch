@@ -1,0 +1,20 @@
+-- Copies of text and other bytes from memory that isn't Cinch's own.
+
+import abi/types
+import data/bytes as bytes
+import data/string as string
+import memory
+
+export bytes-at, string-at
+
+bytes-at: Ptr U8 -> I64 -> [IO, ..Engine] Bytes
+bytes-at p size = do
+  let b = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 size))
+  copy (Ptr (bytes/bytes-data b)) p (bytes/len-i64 b)
+  b
+
+-- | If the bytes aren't valid text, there is nothing.
+string-at: Ptr U8 -> I64 -> [IO, ..Engine] Option String
+string-at p size = do
+  b <- bytes-at p size
+  string/from-bytes b

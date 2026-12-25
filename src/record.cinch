@@ -11,8 +11,8 @@ import word as word
 
 export Batch, Record, Assign, Operation (..), Place (..), Source (..), Outcome (..)
 export batch-size, header-size, assign-size
-export time, length, next, remaining, ticket, outcome, culprit, lateness, records, following
-export operation, used, id, place, target, pointer, count, label, assigns
+export time, length, next, remaining, ticket, outcome, culprit, lateness, asked, records, following
+export operation, used, id, place, target, pointer, count, label, assigns, arguments, assigns-for
 export source, extra, name, precise, index, number, bus, missing
 
 opaque type Batch: Type
@@ -52,6 +52,11 @@ data Operation
   | ReadBuffer
   | ReadStatus
   | ListTree
+  | RunCommand
+  | RunUnitCommand
+  -- | Do the third stage of a plugin's relay, or clean up after one.
+  | RunStage
+  | CleanUp
 
 -- | Where to put a node, relative to a target. These are the add actions of the
 -- server's commands, in order.
@@ -75,6 +80,8 @@ data Outcome
   | NoSuchGroup
   | NoSuchTarget
   | NoSuchTemplate
+  -- | No plugin has defined the command.
+  | NoSuchCommand
   | DuplicateId
   | ReservedId
   | TooManyNodes
@@ -86,11 +93,13 @@ data Outcome
   | TooLong
   -- | There were too many batches waiting for their time.
   | NotScheduled
-  -- | It was taken off the schedule before its time.
+  -- | It was taken off the schedule before its time, or came after one that `Declined`.
   | Cancelled
+  -- | A plugin said not to go on. What comes after this in its parcel isn't carried out.
+  | Declined
 
 batch-size: I64
-batch-size = 64
+batch-size = 72
 
 header-size: I64
 header-size = 64
@@ -131,6 +140,11 @@ culprit b = offset b 48
 lateness: Ptr Batch -> Ptr I64
 lateness b = offset b 56
 
+-- | How many relays plugins had asked for by the end of the batch, if it was carried out.
+-- They come before anything that follows from it.
+asked: Ptr Batch -> Ptr I64
+asked b = offset b 64
+
 records: Ptr Batch -> Ptr Record
 records b = offset b batch-size
 
@@ -145,7 +159,8 @@ following r = do
 operation: Ptr Record -> Ptr Operation
 operation r = offset r 0
 
--- | How many of the assigns an answer took up.
+-- | How much of the space after the record is used: how many assigns an answer took up, or
+-- how many bytes there are of a command's arguments.
 used: Ptr Record -> Ptr I64
 used r = offset r 8
 
@@ -158,19 +173,27 @@ place r = offset r 24
 target: Ptr Record -> Ptr I64
 target r = offset r 32
 
--- | A buffer or a table to swap in.
+-- | A buffer or a table to swap in, or the client that a plugin's command is from.
 pointer: forall a. Ptr Record -> Ptr (Ptr a)
 pointer r = offset r 40
 
 count: Ptr Record -> Ptr I64
 count r = offset r 48
 
--- | The name of the definition to use, as a number.
+-- | The name of the definition or the plugin's command to use, as a number.
 label: Ptr Record -> Ptr I64
 label r = offset r 56
 
 assigns: Ptr Record -> Ptr Assign
 assigns r = offset r header-size
+
+-- | The arguments of a plugin's command are there instead, as OSC data.
+arguments: Ptr Record -> Ptr U8
+arguments r = offset r header-size
+
+-- | How many assigns take up as much space as some bytes.
+assigns-for: I64 -> I64
+assigns-for bytes = word/shr (word/add bytes (word/sub assign-size 1)) 5
 
 -- What a record assigns
 
@@ -233,7 +256,11 @@ operation-of word = case word of
   24 -> ReadSamples
   25 -> ReadBuffer
   26 -> ReadStatus
-  _ -> ListTree
+  27 -> ListTree
+  28 -> RunCommand
+  29 -> RunUnitCommand
+  30 -> RunStage
+  _ -> CleanUp
 
 operation-word: Operation -> I64
 operation-word o = case o of
@@ -265,6 +292,10 @@ operation-word o = case o of
   ReadBuffer -> 25
   ReadStatus -> 26
   ListTree -> 27
+  RunCommand -> 28
+  RunUnitCommand -> 29
+  RunStage -> 30
+  CleanUp -> 31
 
 instance Stored Operation
   peek p = do
@@ -331,7 +362,9 @@ outcome-of word = case word of
   11 -> InsideItself
   12 -> TooLong
   13 -> NotScheduled
-  _ -> Cancelled
+  14 -> Cancelled
+  15 -> Declined
+  _ -> NoSuchCommand
 
 outcome-word: Outcome -> I64
 outcome-word o = case o of
@@ -350,6 +383,8 @@ outcome-word o = case o of
   TooLong -> 12
   NotScheduled -> 13
   Cancelled -> 14
+  Declined -> 15
+  NoSuchCommand -> 16
 
 instance Stored Outcome
   peek p = do

@@ -26,7 +26,7 @@ import word as word
 
 export Chore (..), Finding, Slow, slowly, pause, perform
 export read-synths, allocate-samples, clear-samples, run-generator, free-samples
-export load-sound, read-sound, write-sound, change-record
+export load-sound, read-sound, write-sound, change-record, do-stages
 
 data Chore
   -- | Read files of synth definitions.
@@ -51,6 +51,9 @@ data Chore
   -- This has its address, that of a record to copy, and whether to close the sound file
   -- that it has open.
   | ChangeRecord I64 I64 Bool
+  -- | Do stages of plugins' relays, in order. This has the address of the world, and those
+  -- of each stage's function and what it works on.
+  | DoStages I64 (List (I64, I64))
   -- | Free some memory, given its addresses.
   | FreeMemory (List I64)
 
@@ -63,6 +66,8 @@ data Finding
   -- | The address of a sound file, or zero if it isn't open any more, and its sample rate.
   | HasRead (Option (I64, F64))
   | HasWritten I64
+  -- | Whether plugins said to go on, for each stage that has been done.
+  | Agreed (List Bool)
   -- | Why a sound file is no use.
   | Trouble String
   | Done
@@ -75,6 +80,8 @@ effect Slow
 foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
 foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
 foreign import ccall "buffer_change" buffer-change: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "stage_run" stage-run: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "steady_seconds" steady-seconds: [IO] F64
 foreign import ccall "memset" c-memset: I64 -> I32 -> I64 -> [IO] I64
 
 -- Asking
@@ -150,6 +157,21 @@ change-record record changed = do
   is-changed <- if closes-file then 0 else buffer-change (address record) (address changed) 0
   if is-changed == 0 then ignore (slowly (ChangeRecord (address record) (address changed) closes-file)) else ()
 
+-- | Do stages of plugins' relays, given the address of each one's function, which is zero
+-- if the relay doesn't have that stage, and of what it works on. Returns whether the
+-- plugins said to go on. If the stages take long, that is only for the first of them, and
+-- the others haven't been done.
+do-stages: Ptr World -> List (I64, I64) -> [Slow] List Bool
+do-stages w stages = do
+  found <- slowly (DoStages (address w) stages)
+  case found of
+    Agreed answers -> answers
+    _ -> []
+
+-- | How many seconds to go on with stages before saying how they went.
+spell: F64
+spell = 0.001
+
 address: forall a. Ptr a -> I64
 address (Ptr p) = p
 
@@ -197,9 +219,22 @@ perform chore = case chore of
     if closes-file then sound/close-file-of record else ()
     _ <- buffer-change record changed 1
     Done
+  DoStages w stages -> do
+    now <- steady-seconds
+    answers <- do-each w (add-f64 now spell) stages []
+    Agreed (reverse answers)
   FreeMemory addresses -> do
     free-each addresses
     Done
+
+do-each: I64 -> F64 -> List (I64, I64) -> List Bool -> [IO] List Bool
+do-each w end stages answers = case stages of
+  Nil -> answers
+  Cons (function, subject) others -> do
+    agreed <- if function == 0 then 1 else stage-run function w subject
+    now <- steady-seconds
+    let found = (agreed /= 0) : answers
+    if flt-f64 now end then do-each w end others found else found
 
 free-each: List I64 -> [IO] Unit
 free-each addresses = case addresses of

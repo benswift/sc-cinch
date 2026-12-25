@@ -20,30 +20,30 @@ import data/bytes as bytes
 import data/map as table
 import data/string as string
 import decimal as decimal
-import event (Event, Printed)
+import event (Event, Printed, Asked, Relay)
 import event as event
 import library (Library, Version, Change, Product, Progress, Finished, Paused, Waiting)
 import library as library
 import memory
 import nodes as nodes
 import options (Options)
-import order (Order)
-import osc (Argument, Integer, Text, Named, Message)
+import order (Order, order)
+import osc (Argument, Integer, Text, Message)
 import osc as osc
 import parcel (Parcel)
 import parcel as parcel
 import reader as reader
 import reach (Reach)
 import reach as reach
-import record (Batch, Fine, Cancelled, NoSuchTemplate, Outcome)
+import record (Batch, Fine, Cancelled, NoSuchTemplate, Outcome, RunStage, CleanUp)
 import record as record
 import reply (Label)
 import reply as reply
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
   Adjust, Refuse, Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer,
-  Generate, LoadSound, ReadSound, WriteSound, CloseSound, Discard, Sync, Notify, Quit, Errors, Dumping,
-  NoSuchCommand)
+  Generate, LoadSound, ReadSound, WriteSound, CloseSound, RunLegs, Leg, Second, Fourth, Discard, Sync, Notify,
+  Quit, Errors, Dumping, NoSuchCommand)
 import returns as returns
 import ring as ring
 import state as state
@@ -65,6 +65,10 @@ data Server (r: Region) = {
   -- | What to do next, oldest first, and then what arrived later, newest first.
   waiting: List Work,
   arrived: List Work,
+  -- | What plugins have asked for on the audio thread, oldest first, until its turn comes
+  -- to go with what arrived. Those that have had their turn are only counted.
+  relays: List Relay,
+  relays-started: I64,
   hand: Option (Hand r),
   -- | What to call the synths of each template, by its address.
   labels: Map I64 Label,
@@ -113,6 +117,8 @@ data Duty
   -- | Do the last part of a job when its turn comes. The jobs that have arrived by then go
   -- first, and they can come from the completion message of this one or an earlier one.
   | Conclude Last
+  -- | A plugin's relay has had its third stage, and may go on to the fourth.
+  | Proceed Relay
   -- | Nothing refers to these any more.
   | Bury (List Version)
 
@@ -123,6 +129,7 @@ data Step
   -- | Do a job, and then what its completion message says.
   | Start Job (Option Bytes)
   | End Last
+  | Run Leg
   -- | Tell clients that some definitions are gone, and free their memory.
   | Remove (List Version)
 
@@ -156,6 +163,8 @@ start w o = do
     unfinished = 0,
     waiting = [],
     arrived = [],
+    relays = [],
+    relays-started = 0,
     hand = None,
     labels = table/empty,
     retired = [],
@@ -185,7 +194,7 @@ is-finished server = server.finished
 -- is done.
 is-idle: Server r -> Bool
 is-idle server =
-  is-empty (table/keys server.errands) && not (has-work server) && maybe True (\_ -> False) server.hand
+  is-empty (table/keys server.errands) && not (has-work server) && is-none server.hand
 
 -- | Set the time for what follows from a job.
 at-time: Server r -> I64 -> Server r
@@ -205,7 +214,7 @@ submit server client time messages = send server time (plan server.reach client 
 -- | Load the definitions in some folders. Clients don't have to be able to reach those.
 load-folders: Server r -> List String -> [IO, Foreign r] Server r
 load-folders server folders = do
-  let load = \folder -> Message { address = Named "/d_loadDir", arguments = [Text folder] }
+  let load = \folder -> osc/own-message "/d_loadDir" [Text folder]
   next <- submit (Server { ..server, reach = reach/everywhere }) "" 0 (map load folders)
   Server { ..next, reach = server.reach }
 
@@ -216,7 +225,7 @@ plan reach client quiet messages = case messages of
   Cons m others ->
     let
       asked = command/read reach m
-      drafts = map (\r -> (errand-for client asked.name quiet r, draft r.orders)) asked.requests
+      drafts = map (\r -> (errand-for client asked.name quiet r, Draft { ..draft r.orders, client })) asked.requests
     in append drafts (plan reach client (foldl quieter quiet asked.requests) others)
 
 errand-for: String -> String -> Bool -> Request -> Errand
@@ -262,6 +271,7 @@ parts-of-jobs: Errand -> I64
 parts-of-jobs errand = case errand.duty of
   Retire _ -> 1
   Conclude _ -> 1
+  Proceed _ -> 1
   Follow _ -> 0
   Bury _ -> 0
 
@@ -301,9 +311,9 @@ attend server = do
   queue <- peek (state/events server.state)
   events <- event/take-all queue
   lost <- event/take-lost queue
-  told <- tell-all server events
+  told <- tell-all (Server { ..server, relays = relays-in events }) events
   if lost > 0 then
-      console/print-line (string/concat-all ["sccinch: ", string/from-i64 lost, " notifications were dropped"])
+      console/print-line (string/concat-all ["sccinch: ", string/from-i64 lost, " events were dropped, because too much happened at once"])
     else ()
   next <- case back of
     None -> told
@@ -311,7 +321,8 @@ attend server = do
       let first = parcel/open returned
       count <- peek (record/remaining first)
       finish-each told first count
-  sweep next
+  heard <- take-requests (start-relays next 9223372036854775807)
+  sweep heard
 
 -- | Free every node and tell the clients, and close the sound files. The audio thread has
 -- to have stopped.
@@ -330,7 +341,8 @@ finish-each server b count =
   if word/gt count 0 then do
     following <- peek (record/next b)
     ticket <- peek (record/ticket b)
-    let others = Server { ..server, errands = table/delete ticket server.errands }
+    asked <- peek (record/asked b)
+    let others = start-relays (Server { ..server, errands = table/delete ticket server.errands }) asked
     next <- case table/lookup ticket server.errands of
       Some errand -> finish (Server { ..others, unfinished = word/sub server.unfinished (parts-of-jobs errand) }) errand b
       None -> others
@@ -360,9 +372,13 @@ finish server errand b = do
       case outcome of
         Fine -> follow server errand next b
         Cancelled -> server
+        Declined -> server
         _ -> explain server errand outcome culprit
     Retire versions -> sweep (Server { ..server, retired = append server.retired versions })
     Conclude last -> enqueue server errand (End last)
+    Proceed relay -> case outcome of
+      Fine -> enqueue server housekeeping (Run (Fourth relay))
+      _ -> clean-up server relay
     Bury versions -> do
       library/free versions
       Server { ..server, labels = foldl (\labels v -> table/delete (address-of v) labels) server.labels versions }
@@ -516,15 +532,18 @@ take-chore server = case server.hand of
       else (Some chore, Server { ..server, hand = Some (Hand { ..hand, is-given-out = True }) })
     _ -> (None, server)
 
--- | Go on with the job in hand, now that its chore is done.
+-- | Go on with the job in hand, now that its chore is done. What the chore has asked for
+-- comes first.
 carry-on: Server r -> Finding -> [IO, Foreign r] Server r
-carry-on server finding = case server.hand of
-  None -> server
-  Some hand -> case hand.progress of
-    Waiting _ rest -> do
-      progress <- rest finding
-      move-on server hand progress
-    _ -> server
+carry-on server finding = do
+  heard <- take-requests server
+  case heard.hand of
+    None -> heard
+    Some hand -> case hand.progress of
+      Waiting _ rest -> do
+        progress <- rest finding
+        move-on heard hand progress
+      _ -> heard
 
 move-on: Server r -> Hand r -> Progress r -> [IO, Foreign r] Server r
 move-on server hand progress = case progress of
@@ -534,6 +553,9 @@ move-on server hand progress = case progress of
 begin: Server r -> Work -> [IO, Foreign r] Server r
 begin server (Work { errand, step }) = case step of
   End last -> finish-off server errand last
+  Run leg -> do
+    let (others, rest) = first-legs server.waiting most-legs
+    start-job (Server { ..server, waiting = rest }) errand (RunLegs (leg : others)) None
   Remove versions -> remove server versions
   Start job completion -> start-job server errand job completion
 
@@ -547,7 +569,12 @@ start-job server errand job completion = case job of
     move-on server (Hand { errand, job, completion, progress, is-given-out = False }) progress
 
 finish-job: Server r -> Hand r -> Product -> [IO, Foreign r] Server r
-finish-job server hand product = do
+finish-job server hand product = case hand.job of
+  RunLegs legs -> after-legs server legs product.agreed
+  _ -> take-product server hand product
+
+take-product: Server r -> Hand r -> Product -> [IO, Foreign r] Server r
+take-product server hand product = do
   print-each product.notes
   case product.failure of
     Some failure -> do
@@ -574,7 +601,7 @@ options found = filter-map (\x -> x) found
 
 -- | Give the audio thread something that it has to swap for what it has.
 hand-over: Errand -> (Order, Ptr Anything) -> Duty -> (Errand, Draft)
-hand-over errand (what, memory) duty = (Errand { ..errand, duty }, Draft { orders = [what], brings = Some memory })
+hand-over errand (what, memory) duty = (Errand { ..errand, duty }, Draft { ..draft [what], brings = Some memory })
 
 -- | The batches for a completion message.
 completing: Reach -> Errand -> Option Bytes -> [IO] List (Errand, Draft)
@@ -620,6 +647,7 @@ done errand job =
     ReadSound i _ _ _ -> with-buffer i
     WriteSound i _ _ -> with-buffer i
     CloseSound i -> with-buffer i
+    RunLegs _ -> None
     Discard _ -> None
     Sync _ -> None
     Notify _ _ -> None
@@ -631,6 +659,123 @@ print-each lines = case lines of
   Cons line others -> do
     console/print-line line
     print-each others
+
+-- Relays
+
+-- | The client that a relay is for gets the replies to its completion message.
+errand-of: Relay -> Errand
+errand-of relay = Errand {
+  client = relay.client,
+  name = maybe "" (\name -> name) relay.name,
+  definition = "",
+  quiet = False,
+  duty = Follow Nothing
+}
+
+relays-in: List Event -> List Relay
+relays-in events = filter-map relay-in events
+
+relay-in: Event -> Option Relay
+relay-in event = case event of
+  Asked relay -> Some relay
+  _ -> None
+
+-- | Put relays among the jobs, until some number of them have been started.
+start-relays: Server r -> I64 -> Server r
+start-relays server count = if is-empty server.relays then server else start-up-to count server server.relays
+
+start-up-to: I64 -> Server r -> List Relay -> Server r
+start-up-to count server relays = case relays of
+  Nil -> Server { ..server, relays }
+  Cons relay others ->
+    if server.relays-started >= count then Server { ..server, relays }
+    else
+      let counted = Server { ..server, relays-started = word/add server.relays-started 1 }
+      in start-up-to count (start-relay counted relay) others
+
+start-relay: Server r -> Relay -> Server r
+start-relay server relay = enqueue server housekeeping (Run (Second relay))
+
+-- | Take in what plugins have asked for on other threads. If the audio thread has the next
+-- turn, that doesn't wait for the jobs that there are.
+take-requests: Server r -> [IO, Foreign r] Server r
+take-requests server = do
+  queue <- peek (state/requests server.state)
+  events <- event/take-all queue
+  take-each server (relays-in events)
+
+take-each: Server r -> List Relay -> [IO, Foreign r] Server r
+take-each server relays = case relays of
+  Nil -> server
+  Cons relay others -> do
+    next <- if relay.second == 0 then third-stage server relay else start-relay server relay
+    take-each next others
+
+-- | More legs than a job needs to have.
+most-legs: I64
+most-legs = 1000
+
+-- | The legs that come first in some work, and what comes after them.
+#[decreases(count)]
+first-legs: List Work -> I64 -> (List Leg, List Work)
+first-legs works count = case works of
+  Nil -> ([], [])
+  Cons next others -> case next.step of
+    Run leg ->
+      if word/gt count 0 then
+        let (legs, rest) = first-legs others (word/sub count 1) in (leg : legs, rest)
+      else ([], works)
+    _ -> ([], works)
+
+-- | What comes after some legs. Each has an answer, unless there wasn't time for it. Then
+-- it goes back to the front.
+after-legs: Server r -> List Leg -> List Bool -> [IO, Foreign r] Server r
+after-legs server legs answers = case legs of
+  Nil -> server
+  Cons leg others -> case answers of
+    Nil -> Server { ..server, waiting = append (map (\left -> Work { errand = housekeeping, step = Run left }) legs) server.waiting }
+    Cons agreed later -> do
+      next <- case leg of
+        Second relay -> if agreed then third-stage server relay else clean-up server relay
+        Fourth relay -> after-fourth server relay agreed
+      after-legs next others later
+
+-- | The third stage of a relay and its completion message go to the audio thread together.
+-- If the plugin says not to go on, the message isn't carried out. The fourth stage comes
+-- after whatever the message starts.
+third-stage: Server r -> Relay -> [IO, Foreign r] Server r
+third-stage server relay =
+  if is-message relay then clean-up server relay
+  else do
+    let errand = errand-of relay
+    let last = Errand { ..errand, duty = Proceed relay }
+    let third = draft [Order { ..order RunStage relay.third, target = relay.subject }]
+    after <- completing server.reach errand relay.completion
+    send server server.now (
+      if is-empty after then [(last, third)]
+      else append ((errand, third) : after) [(last, draft [])])
+
+-- | Whether a relay is only a message from the audio thread, with no more stages, and
+-- nobody to tell.
+is-message: Relay -> Bool
+is-message relay =
+  relay.third == 0 && relay.fourth == 0 && is-none relay.completion && is-none relay.name
+
+is-none: forall a. Option a -> Bool
+is-none found = maybe True (\_ -> False) found
+
+after-fourth: Server r -> Relay -> Bool -> [IO, Foreign r] Server r
+after-fourth server relay agreed = do
+  told <- case relay.name of
+    Some name -> if agreed then answer server (errand-of relay) "/done" [Text name] else server
+    None -> server
+  clean-up told relay
+
+-- | The last thing in any relay, whether or not it got to the end.
+clean-up: Server r -> Relay -> [IO, Foreign r] Server r
+clean-up server relay =
+  if relay.clean-up == 0 then server
+  else send server server.now [(housekeeping, draft [Order { ..order CleanUp relay.clean-up, target = relay.subject }])]
 
 -- Members
 

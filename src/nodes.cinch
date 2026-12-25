@@ -310,7 +310,7 @@ step w s cursor = do
           group <- tree/as-group n
           if is-null group then do
               poke (state/current s) n
-              synth/run (cast n)
+              synth/run s (cast n)
               poke (state/current s) (null ())
               after n
             else do
@@ -321,7 +321,7 @@ step w s cursor = do
           if group then ()
             else do
               poke (state/current s) n
-              synth/prepare (cast n)
+              synth/prepare s (cast n)
               poke (state/current s) (null ())
           after n
         Ending -> do

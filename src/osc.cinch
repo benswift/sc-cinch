@@ -8,7 +8,7 @@ import reader as reader
 import text/binary (u32, u64, BigEndian)
 
 export Address (..), Argument (..), Message (..), Packet (..)
-export packet, messages, address-text, encode, encode-arguments
+export packet, messages, own-message, address-text, argument-data, truth, encode, encode-arguments
 
 -- | A command can be given by name or by number.
 data Address
@@ -22,10 +22,14 @@ data Argument
   | Text String
   | Blob Bytes
   | Array (List Argument)
+  -- | A value of one of the other types, by its type tag, with its data.
+  | Other Char Bytes
 
 data Message = {
   address: Address,
-  arguments: List Argument
+  arguments: List Argument,
+  -- | Where the type tags and the data of the arguments start.
+  body: Input
 }
 
 -- | A bundle has a time in units of 2^-32 seconds.
@@ -71,11 +75,15 @@ message: Input -> Result Malformed Message
 message input = do
   (first, _) <-? reader/u8 input
   (address, body) <-? if first == 0 then numbered input else named input
-  if reader/finished body then Ok (Message { address, arguments = [] })
+  if reader/finished body then Ok (Message { address, arguments = [], body })
     else do
       (tags, start) <-? reader/padded-string body
       arguments <-? typed-arguments (string/unpack tags) start
-      Ok (Message { address, arguments })
+      Ok (Message { address, arguments, body })
+
+-- | The arguments of a message as they came, with their type tags.
+argument-data: Message -> Bytes
+argument-data m = reader/rest m.body
 
 numbered: Input -> Result Malformed (Address, Input)
 numbered input = do
@@ -128,9 +136,23 @@ argument-of tag input =
   else if tag == 'b' then do
     (x, end) <-? reader/padded-blob input
     Ok (Blob x, end)
-  else if tag == 'T' then Ok (Integer 1, input)
-  else if tag == 'F' || tag == 'N' then Ok (Integer 0, input)
+  else do
+    size <-? size-of-other tag
+    (content, end) <-? reader/take size input
+    Ok (Other tag content, end)
+
+-- | How many bytes there are of the types that no command here takes. True, false, nil and
+-- infinity have none.
+size-of-other: Char -> Result Malformed Nat
+size-of-other tag =
+  if tag == 'T' || tag == 'F' || tag == 'N' || tag == 'I' then Ok 0
+  else if tag == 'c' || tag == 'r' || tag == 'm' then Ok 4
+  else if tag == 'h' || tag == 't' then Ok 8
   else Err (Unsupported (string/concat "the type tag " (char-string tag)))
+
+-- | True is 1, and false and nil are 0.
+truth: Char -> Option I32
+truth tag = if tag == 'T' then Some 1 else if tag == 'F' || tag == 'N' then Some 0 else None
 
 -- Encoding
 
@@ -138,6 +160,11 @@ argument-of tag input =
 encode: String -> List Argument -> Bytes
 encode address arguments =
   build/concat [padded (string/to-bytes address), encode-arguments arguments]
+
+-- | A message that no client sent.
+own-message: String -> List Argument -> Message
+own-message name arguments =
+  Message { address = Named name, arguments, body = reader/start (encode-arguments arguments) }
 
 -- | The type tags and data of some arguments.
 encode-arguments: List Argument -> Bytes
@@ -152,6 +179,7 @@ tag-of argument = case argument of
   Text _ -> "s"
   Blob _ -> "b"
   Array items -> string/concat-all ["[", string/concat-all (map tag-of items), "]"]
+  Other tag _ -> char-string tag
 
 data-of: Argument -> Bytes
 data-of argument = case argument of
@@ -161,6 +189,7 @@ data-of argument = case argument of
   Text x -> padded (string/to-bytes x)
   Blob x -> build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 x)), x, bytes/new (saturating-sub 4 (bytes/len x % 4) % 4)]
   Array items -> build/concat (map data-of items)
+  Other _ content -> content
 
 -- | A string's bytes, a zero, and zeros up to a multiple of four.
 padded: Bytes -> Bytes
