@@ -9,14 +9,14 @@ import effect/test (Check, Pass, Fail, assert, assert-eq)
 import effect/test/property (Gen, gen-bind, gen-element, gen-map, gen-one-of)
 import tests/harness/definition (received)
 import tests/harness/message (encoded, fill, int)
-import tests/harness/numbers (upto)
+import tests/harness/numbers (upto, whole)
 import tests/harness/pair (
   definitions, other-definition, reset, compared-at-once, same, same-until, together, sort-out)
-import tests/harness/program (Ours)
+import tests/harness/program (Ours, command)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
   Server, Setup, Pair, setup, with-pair, with-pair-in, with-both, with-one, with-ours, another, another-at, bundle, send,
-  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, connections, quit, process-of, name-of)
+  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, line-with, connections, quit, process-of, name-of)
 import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
 import word as word
@@ -456,6 +456,34 @@ connected-by-itself: Unit -> [IO] Check
 connected-by-itself () = with-one (setup 64 "env -u SC_JACK_DEFAULT_OUTPUTS -u SC_JACK_DEFAULT_INPUTS" "") Ours (\ours -> do
   found <- connections ours
   assert-eq "without those variables" to-the-card (join ", " found))
+
+-- | All that `sclang` can put on the command line, apart from what the tests always use.
+#[test]
+options-from-the-language: Unit -> [IO] List Check
+options-from-the-language () = with-pair
+  "-a 1024 -c 4096 -b 1026 -n 2048 -d 2048 -m 65536 -w 100 -r 32 -z 32 -Z 64 -S 48000 -V -1 -l 3 -B 127.0.0.1 -C 1 -L -H one two" (\pair -> do
+  _ <- same pair [["/notify 1", "/c_set 4095 1.5"], ["/c_get 4095"]]
+  each (pair-of pair) (\server -> do
+    found <- line-with server (if name-of server == "scsynth" then "client name is 'one" else "sccinch: one")
+    Pass found))
+
+-- | The memory can only be locked if the user has no limit for that.
+#[test]
+locked-memory: Unit -> [IO] Check
+locked-memory () = with-ours "-L" (\ours -> do
+  number <- process-of ours
+  limit <- succeed "ulimit -l"
+  locked <- succeed (fill "awk '/^VmLck/ { printf $2 }' /proc/%/status" [number])
+  if limit == "unlimited\n" then assert (string/concat "all of it is locked: " locked) (word/gt (whole locked) 1000000)
+    else do
+      why <- line-with ours "its memory can't be locked"
+      Pass why)
+
+#[test]
+version: Unit -> [IO] Check
+version () = do
+  text <- succeed (string/concat "root=$PWD; " (string/concat (command Ours) " -v"))
+  assert-eq "scsynth's version" "sccinch 3.13.0\n" text
 
 errors-turned-off: Pair -> [IO] List Check
 errors-turned-off pair = do

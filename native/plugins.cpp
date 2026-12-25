@@ -30,6 +30,8 @@
 #include <new>
 #include <pmmintrin.h>
 #include <string>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
@@ -681,6 +683,18 @@ int64_t start_stamp()
 
 // Note that this thread runs a score.
 void score_enter(World* world) { printing_world = world; }
+
+// Keep every page that this program uses from being swapped out. Cinch reserves far more
+// addresses for its heap than it uses, so those pages mustn't all be brought in now. Returns
+// 0 if it can't. With a limit, getting more memory would fail once that is reached.
+int64_t lock_memory()
+{
+    rlimit limit {};
+    return getrlimit(RLIMIT_MEMLOCK, &limit) == 0 && limit.rlim_cur == RLIM_INFINITY
+            && mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) == 0
+        ? 1
+        : 0;
+}
 
 // Write out each line as it ends, for a program that reads what this one prints.
 void console_by_line() { std::setvbuf(stdout, nullptr, _IOLBF, 0); }

@@ -47,7 +47,11 @@ data Options = {
   -- | How many clients can hear about nodes, and how many TCP connections there can be.
   logins: I64,
   -- | The sound server and the name to use there.
-  device: String
+  device: String,
+  -- | Whether to keep all of the memory from being swapped out.
+  locks-memory: Bool,
+  -- | Whether only the version is wanted.
+  shows-version: Bool
 }
 
 default-options: Options
@@ -72,7 +76,9 @@ default-options = Options {
   address = 2130706433,
   password = None,
   logins = 64,
-  device = ""
+  device = "",
+  locks-memory = False,
+  shows-version = False
 }
 
 parse: List String -> Result String Options
@@ -88,6 +94,10 @@ parse-onto o arguments = case arguments of
     parse-onto (Options { ..o, render = Some (Render { commands, input, output, rate = hertz, kind }) }) others
   Cons "-N" _ -> Err "-N needs a score, an input or _, an output, a sample rate, a header format and a sample format"
   Cons "-U" (Cons folders others) -> parse-onto (Options { ..o, plugins = Some folders }) others
+  Cons "-v" others -> parse-onto (Options { ..o, shows-version = True }) others
+  Cons "-L" others -> parse-onto (Options { ..o, locks-memory = True }) others
+  -- There can be a second name for the outputs. JACK has one for both.
+  Cons "-H" (Cons device (Cons other others)) | not (string/has-prefix "-" other) -> parse-onto (Options { ..o, device }) others
   Cons flag (Cons value others) -> do
     next <-? set o flag value
     parse-onto next others
@@ -115,12 +125,14 @@ set o flag value = case flag of
   "-D" -> map (\n -> Options { ..o, load-definitions = n /= 0 }) (number flag value 0 1)
   "-P" -> if value == "" then Err "-P needs a folder" else Ok (Options { ..o, folder = Some value })
   "-H" -> Ok (Options { ..o, device = value })
-  -- JACK decides the block size and the sample rate of the hardware. There is no limit
-  -- on definitions, and sccinch doesn't announce itself to the network.
+  -- JACK decides the block size and the sample rate of the hardware, and its clock is
+  -- steady and follows the system's. There is no limit on definitions, and sccinch doesn't
+  -- announce itself to the network.
   "-Z" -> Ok o
   "-S" -> Ok o
   "-d" -> Ok o
   "-R" -> Ok o
+  "-C" -> Ok o
   _ -> Err (string/concat "unknown option " flag)
 
 -- | The smallest power of two that is not less than a number.

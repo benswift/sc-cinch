@@ -2,6 +2,7 @@
 
 -- Nothing in Cinch calls these.
 import callbacks as callbacks
+import command as command
 import console as console
 import data/bytes as bytes
 import data/option (is-none)
@@ -39,6 +40,9 @@ main = do
 -- | Returns what went wrong, if anything did.
 run: Options -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
 run chosen = case chosen.render of
+  _ | chosen.shows-version -> do
+    console/print-line (string/concat "sccinch " command/stands-for)
+    None
   Some job -> render chosen job
   None ->
     if is-none chosen.udp-port && is-none chosen.tcp-port then Some usage

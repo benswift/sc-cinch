@@ -42,6 +42,7 @@ foreign import ccall "driver_stop" driver-stop: [IO] Unit
 foreign import ccall "start_stamp" start-stamp: [IO] I64
 foreign import ccall "steady_seconds" steady-seconds: [IO] F64
 foreign import ccall "pthread_self" this-thread: [IO] I64
+foreign import ccall "lock_memory" lock-memory: [IO] I64
 foreign import ccall "console_by_line" console-by-line: [IO] Unit
 
 -- | Run until a client says to quit. Returns why the server stopped or could not
@@ -49,6 +50,7 @@ foreign import ccall "console_by_line" console-by-line: [IO] Unit
 serve: Options -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
 serve chosen = do
   console-by-line
+  if chosen.locks-memory then lock-all else ()
   bell <- bell/hang
   opened <- open-sockets chosen bell
   case opened of
@@ -60,6 +62,11 @@ serve chosen = do
       w <- if word/eq rate 0 then null () else build/build chosen True (i64-to-f64 rate)
       if is-null w then Some "there is no sound"
         else play chosen bell listening w
+
+lock-all: [IO] Unit
+lock-all = do
+  is-locked <- lock-memory
+  if word/eq is-locked 0 then console/print-line "sccinch: its memory can't be locked, because there is a limit (ulimit -l)" else ()
 
 open-sockets: Options -> Bell -> [IO, Foreign r] Result String Sockets
 open-sockets chosen bell = do

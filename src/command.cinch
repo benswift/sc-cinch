@@ -28,7 +28,7 @@ import reach as reach
 import sound (Clip, Saving)
 import word as word
 
-export Command (..), read, below
+export Command (..), read, below, stands-for
 
 -- | A command's name, for reports about it, and what it asks for. Each request is
 -- carried out separately.
@@ -147,9 +147,12 @@ requests-of reach name m =
   "/version" -> Ok [Request { orders = [], next = Reply "/version.reply" (map Given version) }]
   _ -> Err (NoSuchCommand name)
 
--- | The version of scsynth that this stands in for.
 version: List Argument
 version = [Text "sccinch", Integer 3, Integer 13, Text ".0", Text "", Text ""]
+
+-- | The version of scsynth whose place this takes.
+stands-for: String
+stands-for = "3.13.0"
 
 ordered: List Order -> List Request
 ordered orders = [Request { orders, next = Nothing }]

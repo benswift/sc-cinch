@@ -26,8 +26,7 @@ UDP and TCP. It also renders scores to sound files, as `scsynth -N` does.
   as they do in `scsynth`.
 - Plugins can have commands of their own (`/u_cmd`, `/cmd`), do slow work on another
   thread and send messages between threads.
-- The scopes of a graphical client don't work yet. They read buses and buffers from
-  shared memory.
+- The scopes of `sclang` don't work yet. They read buses and buffers from shared memory.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
 
@@ -78,6 +77,18 @@ If SuperCollider is in `.work/`, add `-U .work/sc/usr/lib/SuperCollider/plugins`
 
 The outputs are connected to the sound card unless `SC_JACK_DEFAULT_OUTPUTS` says
 otherwise, and the inputs unless `SC_JACK_DEFAULT_INPUTS` does.
+
+SuperCollider's own client, `sclang`, can start sccinch in place of `scsynth`, and use it
+to render scores:
+
+```supercollider
+Server.program = "/path/to/.work/sccinch";
+Score.program = Server.program;
+s.boot;
+```
+
+It prints an error about `_ServerShmInterface_connectSharedMem` and goes on. That is the
+shared memory that scopes and `Bus.getSynchronous` need.
 
 ## Differences from scsynth
 
@@ -138,18 +149,19 @@ shouldn't or loses track of something.
 | `-P sounds`, for files in `sounds-old` or a pattern that matches `..` | clients can use them | clients can't use them |
 | a path that is empty or ends in `..`, with `-P` | can end with part of an earlier path | ends there |
 | `-P` with an empty name | no limit | error |
+| starting without `SC_JACK_DEFAULT_OUTPUTS` and `SC_JACK_DEFAULT_INPUTS` | connected to nothing | connected to the sound card |
 
-sccinch also uses its own name in `/version.reply` and in JACK. It prints why it can't
-read a definition, and `/fail` says what is wrong with an unknown add action or sound file
-format, where `scsynth` says `failed`. In a path for `/d_load`, a `?` stands for one
-character, and for one byte in `scsynth`.
+sccinch also uses its own name in `/version.reply`, `-v` and JACK. `-C 0` has no effect,
+because times always follow the system's clock. sccinch prints why it can't read a
+definition, and `/fail` says what is wrong with an unknown add action or sound file format,
+where `scsynth` says `failed`. In a path for `/d_load`, a `?` stands for one character, and
+for one byte in `scsynth`.
 
 After JACK skips a period, bundles can start up to a millisecond out of place for the
 next few seconds, because JACK's estimate of when each period begins has to settle
 again. `scsynth` is accurate again within a second.
 
 A definition can still crash a plugin by giving a unit too few inputs, because
-| starting without `SC_JACK_DEFAULT_OUTPUTS` and `SC_JACK_DEFAULT_INPUTS` | connected to nothing | connected to the sound card |
 plugins don't say how many they expect.
 
 In a score, `DiskOut` can lose samples, as it does in `scsynth`. It writes from a thread
