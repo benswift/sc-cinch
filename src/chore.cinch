@@ -15,7 +15,9 @@ import abi/types
 import allocation as allocation
 import data/bytes as bytes
 import data/string as string
+import data/result as result
 import files as files
+import loop as loop
 import memory
 import outside as outside
 import sound (Clip, Saving, Space)
@@ -178,9 +180,6 @@ do-stages w stages = do
 spell: F64
 spell = 0.001
 
-address: forall a. Ptr a -> I64
-address (Ptr p) = p
-
 -- | Work on fewer samples than this takes less time than handing it over.
 few: I64
 few = 20000
@@ -193,8 +192,8 @@ soon-or-slowly samples chore = if samples < few then perform chore else slowly c
 perform: Chore -> [IO] Finding
 perform chore = case chore of
   ReadSynths names -> do
-    (made, notes) <- read-each names
-    Synths made notes
+    found <- loop/gather names read-definitions
+    Synths (result/results found) (result/errors found)
   AllocateSamples b channels frames rate -> do
     made <- buffer-allocate b channels frames rate
     Allocated (made /= 0)
@@ -206,19 +205,13 @@ perform chore = case chore of
     Done
   LoadSound clip b -> do
     loaded <- sound/load clip b
-    case loaded of
-      Ok is-any -> Loaded is-any
-      Err reason -> Trouble reason
+    either Trouble Loaded loaded
   ReadSound clip space frame stays-open -> do
     outcome <- sound/read clip space frame stays-open
-    case outcome of
-      Ok found -> HasRead found
-      Err reason -> Trouble reason
+    either Trouble HasRead outcome
   WriteSound saving space rate stays-open record -> do
     outcome <- sound/write saving space rate stays-open record
-    case outcome of
-      Ok file -> HasWritten file
-      Err reason -> Trouble reason
+    either Trouble HasWritten outcome
   ChangeRecord record changed closes-file -> do
     if closes-file then sound/close-file-of record else ()
     _ <- buffer-change record changed 1
@@ -228,7 +221,7 @@ perform chore = case chore of
     answers <- do-each w (add-f64 now spell) stages []
     Agreed (reverse answers)
   FreeMemory addresses -> do
-    free-each addresses
+    loop/each addresses (\address -> allocation/free (Ptr address))
     Done
 
 do-each: I64 -> F64 -> List (I64, I64) -> List Bool -> [IO] List Bool
@@ -240,21 +233,10 @@ do-each w end stages answers = case stages of
     let found = (agreed /= 0) : answers
     if flt-f64 now end then do-each w end others found else found
 
-free-each: List I64 -> [IO] Unit
-free-each addresses = case addresses of
-  Nil -> ()
-  Cons address others -> do
-    allocation/free (Ptr address)
-    free-each others
-
-read-each: List String -> [IO] (List (List SynthDef), List String)
-read-each names = case names of
-  Nil -> ([], [])
-  Cons name others -> do
-    found <- files/read name
-    (made, notes) <- read-each others
-    case found of
-      None -> (made, string/concat-all ["File '", name, "' could not be opened"] : notes)
-      Some raw -> case synthdef/decode raw of
-        Ok definitions -> (definitions : made, notes)
-        Err problem -> (made, string/concat-all ["cannot read ", name, ": ", synthdef/problem-message problem] : notes)
+-- | The definitions in a file, or what to print about it.
+read-definitions: String -> [IO] Result String (List SynthDef)
+read-definitions name = do
+  found <- files/read name
+  case found of
+    None -> Err (string/concat-all ["File '", name, "' could not be opened"])
+    Some raw -> map-err (\problem -> string/concat-all ["cannot read ", name, ": ", synthdef/problem-message problem]) (synthdef/decode raw)

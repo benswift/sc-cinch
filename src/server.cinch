@@ -25,6 +25,7 @@ import event (Event, Printed, Asked, Traced, Relay)
 import event as event
 import library (Library, Version, Change, Product, Progress, Finished, Paused, Waiting)
 import library as library
+import loop as loop
 import members (Member, Members)
 import members as members
 import memory
@@ -309,7 +310,7 @@ attend server = do
   queue <- peek (state/events server.state)
   events <- event/take-all queue
   lost <- event/take-lost queue
-  told <- tell-all (Server { ..server, relays = append server.relays (relays-in events) }) events
+  told <- loop/fold (Server { ..server, relays = append server.relays (relays-in events) }) events pass-on
   if lost > 0 then
       console/print-line (string/concat-all ["sccinch: ", string/from-i64 lost, " events were dropped, because too much happened at once"])
     else ()
@@ -331,7 +332,7 @@ shut-down server = do
   library/close-sounds server.library
   queue <- peek (state/events server.state)
   events <- event/take-all queue
-  tell-all server events
+  loop/fold server events pass-on
 
 #[decreases(count)]
 finish-each: Server r -> Ptr Batch -> I64 -> [IO, Foreign r] Server r
@@ -432,15 +433,9 @@ warn-missing: Errand -> Next -> Ptr Batch -> [IO, ..Engine] Unit
 warn-missing errand next b = case next of
   WarnMissing -> do
     found <- batch/answers b
-    if errand.quiet then () else warn-each (filter (\entry -> entry.whole /= 0) found)
+    let missing = if errand.quiet then [] else filter (\entry -> entry.whole /= 0) found
+    loop/each missing (\entry -> console/print-line (string/concat-all ["Warning Node ", string/from-i64 entry.index, " not found"]))
   _ -> ()
-
-warn-each: List reply/Answer -> [IO] Unit
-warn-each entries = case entries of
-  Nil -> ()
-  Cons entry others -> do
-    console/print-line (string/concat-all ["Warning Node ", string/from-i64 entry.index, " not found"])
-    warn-each others
 
 -- Replies
 
@@ -475,16 +470,15 @@ report server errand reason details note = do
       Server { ..server, outbox = (errand.client, raw) : server.outbox }
 
 -- | Tell every member about what happened.
-tell-all: Server r -> List Event -> [IO] Server r
-tell-all server events = case events of
-  Nil -> server
-  Cons (Printed text) others -> do
+pass-on: Server r -> Event -> [IO] Server r
+pass-on server event = case event of
+  Printed text -> do
     console/print text
-    tell-all server others
-  Cons (Traced trace) others -> do
+    server
+  Traced trace -> do
     console/print (reply/trace-text (label-of server) trace)
-    tell-all server others
-  Cons happened others -> tell-all (tell server (reply/event-message happened)) others
+    server
+  _ -> tell server (reply/event-message event)
 
 tell: Server r -> Option (String, List Argument) -> Server r
 tell server message = case message of
@@ -575,7 +569,7 @@ finish-job server hand product = case hand.job of
 
 take-product: Server r -> Hand r -> Product -> [IO, Foreign r] Server r
 take-product server hand product = do
-  print-each product.notes
+  loop/each product.notes console/print-line
   case product.failure of
     Some failure -> do
       let details = maybe [] (\i -> [osc/integer i]) failure.buffer
@@ -647,13 +641,6 @@ done errand job =
     RunLegs _ -> None
     Discard _ -> None
 
-print-each: List String -> [IO] Unit
-print-each lines = case lines of
-  Nil -> ()
-  Cons line others -> do
-    console/print-line line
-    print-each others
-
 -- Relays
 
 -- | The client that a relay is for gets the replies to its completion message.
@@ -696,14 +683,8 @@ take-requests: Server r -> [IO, Foreign r] Server r
 take-requests server = do
   queue <- peek (state/requests server.state)
   events <- event/take-all queue
-  take-each server (relays-in events)
-
-take-each: Server r -> List Relay -> [IO, Foreign r] Server r
-take-each server relays = case relays of
-  Nil -> server
-  Cons relay others -> do
-    next <- if relay.second == 0 then third-stage server relay else start-relay server relay
-    take-each next others
+  loop/fold server (relays-in events) (\next relay ->
+    if relay.second == 0 then third-stage next relay else start-relay next relay)
 
 -- | More legs than a job needs to have.
 most-legs: I64
@@ -812,17 +793,9 @@ sweep: Server r -> [Foreign r] Server r
 sweep server =
   if is-empty server.retired then server
   else do
-    (unused, used) <- sort-out server.retired
+    (used, unused) <- loop/partition server.retired library/in-use
     if is-empty unused then server
       else enqueue (Server { ..server, retired = used }) housekeeping (Remove unused)
-
-sort-out: List Version -> Engine (List Version, List Version)
-sort-out versions = case versions of
-  Nil -> ([], [])
-  Cons v others -> do
-    used <- library/in-use v
-    (unused, still-used) <- sort-out others
-    if used then (unused, v : still-used) else (v : unused, still-used)
 
 -- | A list of nodes that is on its way back can still refer to a template, so its memory
 -- has to wait until everything sent so far has come back.

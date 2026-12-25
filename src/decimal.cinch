@@ -104,12 +104,9 @@ zeros: Nat -> String
 zeros n = string/repeat n "0"
 
 without-zeros: String -> String
-without-zeros text = string/pack (reverse (skip-zeros (reverse (string/unpack text))))
-
-skip-zeros: List Char -> List Char
-skip-zeros text = case text of
-  Nil -> []
-  Cons c others -> if c == '0' then skip-zeros others else text
+without-zeros text =
+  let (_, backwards) = span (\c -> c == '0') (reverse (string/unpack text)) in
+  string/pack (reverse backwards)
 
 -- | Digits with a point after the first `n`, if there are more than that.
 with-point: Nat -> String -> String

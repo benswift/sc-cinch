@@ -14,18 +14,19 @@ import chore as chore
 import client (Client)
 import client as client
 import console as console
+import data/result as result
 import data/string as string
 import dump as dump
 import effect/channel (Channel)
 import effect/channel as channel
 import effect/env as env
+import loop as loop
 import memory
 import options (Options)
 import osc as osc
 import outside as outside
 import parsing as parsing
 import reader as reader
-import score (Event)
 import score as score
 import server (Server)
 import server as server
@@ -107,13 +108,8 @@ load-definitions engine = do
   home <- env/get-or "HOME" ""
   let folders = case given of
         Ok (Some paths) -> parsing/split ':' paths
-        _ -> [string/concat (maybe-text home) "/.local/share/SuperCollider/synthdefs"]
+        _ -> [string/concat (result/from "" home) "/.local/share/SuperCollider/synthdefs"]
   server/load-folders engine folders
-
-maybe-text: forall e. Result e String -> String
-maybe-text found = case found of
-  Ok text -> text
-  Err _ -> ""
 
 -- | What the loop works with. Chores go to the helper through one channel, and what
 -- came of them returns through the other. There is only ever one at a time.
@@ -231,7 +227,7 @@ listen-once: Desk -> Service r -> [IO, Channel, Foreign r] Service r
 listen-once desk service = do
   (heard, sockets) <- sockets/hear service.sockets (if server/has-work service.engine then 0 else longest-sleep)
   now <- steady-seconds
-  told <- hear-each service.engine heard
+  told <- loop/fold service.engine heard take-heard
   attended <- server/attend told
   helped <- take-finding desk attended
   -- After one packet there may be more.
@@ -291,17 +287,14 @@ send-all service = do
   -- A client can go away before the server gets to its `/notify`.
   Service { ..service, sockets, engine = foldl server/forget rest gone }
 
-hear-each: Server r -> List Heard -> [IO, Foreign r] Server r
-hear-each engine heard = case heard of
-  Nil -> engine
-  Cons (Packet client raw) others -> do
-    next <- hear engine client raw
-    hear-each next others
-  Cons (Gone client) others -> hear-each (server/forget engine client) others
+take-heard: Server r -> Heard -> [IO, Foreign r] Server r
+take-heard engine heard = case heard of
+  Packet client raw -> pass-on engine client raw
+  Gone client -> server/forget engine client
 
 -- | Pass on a packet from a client.
-hear: Server r -> Client -> Bytes -> [IO, Foreign r] Server r
-hear engine client raw = case osc/packet raw of
+pass-on: Server r -> Client -> Bytes -> [IO, Foreign r] Server r
+pass-on engine client raw = case osc/packet raw of
   Err cause -> do
     console/print-line (string/concat-all ["a packet from ", client/describe client, " is damaged: ", reader/describe cause])
     engine
@@ -309,15 +302,9 @@ hear engine client raw = case osc/packet raw of
     let mode = server/dumping engine
     if mode == 1 || mode == 3 then console/print (dump/packet-text packet) else ()
     if mode == 2 || mode == 3 then console/print (dump/hex-text raw) else ()
-    submit-each engine client (score/events-of 0 packet)
-
-submit-each: Server r -> Client -> List Event -> [IO, Foreign r] Server r
-submit-each engine client events = case events of
-  Nil -> engine
-  Cons event others -> do
     began <- start-stamp
-    next <- server/submit engine client (engine-time began event.time) event.messages
-    submit-each next client others
+    loop/fold engine (score/events-of 0 packet) (\next event ->
+      server/submit next client (engine-time began event.time) event.messages)
 
 -- | The time on the engine's clock, which starts with the program, for the time of a
 -- bundle. Bundles for the same time have to stay equal here, so that they are

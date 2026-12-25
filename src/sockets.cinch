@@ -19,6 +19,7 @@ import console as console
 import data/machine (u16-to-be, u16-from-be, u32-to-be, u32-from-be)
 import data/map as table
 import data/string as string
+import loop as loop
 import memory
 import outside as outside
 import word as word
@@ -244,31 +245,21 @@ send-each sockets packets =
   if is-empty packets then ([], sockets)
   else do
     now <- steady-seconds
-    (gone, posted) <- post-each sockets now packets []
-    flushed <- flush-each posted now (table/values posted.connections)
-    (gone, flushed)
+    (gone, posted) <- loop/fold ([], sockets) packets (post now)
+    flushed <- loop/gather (filter (\one -> one.owed > 0) (table/values posted.connections)) (flush now)
+    (gone, foldl put posted flushed)
 
-post-each: Sockets -> F64 -> List (Client, Bytes) -> List Client -> [IO, ..Engine] (List Client, Sockets)
-post-each sockets now packets gone = case packets of
-  Nil -> (gone, sockets)
-  Cons (to, packet) others -> case client/way to of
-    Nowhere -> post-each sockets now others gone
-    Port host port -> do
-      write-place sockets.place host port
-      _ <- outside/with-bytes packet (\start size -> c-sendto sockets.datagrams start size 0 (address sockets.place) (word/to-i32 endpoint/size))
-      post-each sockets now others gone
-    Connected number -> case table/lookup number sockets.connections of
-      None -> post-each sockets now others (to : gone)
-      Some one -> post-each (put sockets (connection/add-reply one now packet)) now others gone
-
-flush-each: Sockets -> F64 -> List Connection -> [IO, ..Engine] Sockets
-flush-each sockets now all = case all of
-  Nil -> sockets
-  Cons one others ->
-    if one.owed == 0 then flush-each sockets now others
-    else do
-      flushed <- flush now one
-      flush-each (put sockets flushed) now others
+-- | Send a packet over UDP, or put it with the others for its connection.
+post: F64 -> (List Client, Sockets) -> (Client, Bytes) -> [IO, ..Engine] (List Client, Sockets)
+post now (gone, sockets) (to, packet) = case client/way to of
+  Nowhere -> (gone, sockets)
+  Port host port -> do
+    write-place sockets.place host port
+    _ <- outside/with-bytes packet (\start size -> c-sendto sockets.datagrams start size 0 (address sockets.place) (word/to-i32 endpoint/size))
+    (gone, sockets)
+  Connected number -> case table/lookup number sockets.connections of
+    None -> (to : gone, sockets)
+    Some one -> (gone, put sockets (connection/add-reply one now packet))
 
 -- | Send as much as the client's system takes now.
 flush: F64 -> Connection -> [IO] Connection

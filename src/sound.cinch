@@ -88,7 +88,7 @@ load-from sound form clip record =
     (start, count) = within clip.start clip.count form.frames
     channels = width form clip
   in
-    if any (\channel -> channel < 0 || channel >= form.channels) clip.channels then Err out-of-range
+    if is-beyond form clip then Err out-of-range
     else if count == 0 then Ok False
     else do
       address <- if count > word/div 2147483647 channels then 0 else buffer-allocate record channels count form.rate
@@ -96,6 +96,10 @@ load-from sound form clip record =
         else do
           read-frames sound form start count address clip.channels
           Ok True
+
+-- | Whether a clip has a channel that the file doesn't.
+is-beyond: Form -> Clip -> Bool
+is-beyond form clip = any (\channel -> channel < 0 || channel >= form.channels) clip.channels
 
 out-of-range: String
 out-of-range = "Channel index out of range."
@@ -109,7 +113,7 @@ read clip space frame stays-open = do
   case opened of
     Err problem -> Err problem
     Ok (sound, form) ->
-      if any (\channel -> channel < 0 || channel >= form.channels) clip.channels then do
+      if is-beyond form clip then do
         close sound
         Err out-of-range
       else if width form clip /= space.channels then do

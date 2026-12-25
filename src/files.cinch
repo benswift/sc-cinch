@@ -6,8 +6,10 @@
 import abi/entry as entry
 import abi/types
 import data/bytes as bytes
+import data/list (concat)
 import data/map as table
 import data/string as string
+import loop as loop
 import memory (Ptr, cast)
 import outside as outside
 import parsing as parsing
@@ -35,64 +37,35 @@ matching wanted = do
   found <- case steps of
     Cons "" others -> follow ["/"] others
     _ -> follow [""] steps
-  only-existing (filter (\name -> string/has-suffix suffix name && reach/leads-to wanted name) found)
-
-only-existing: List String -> [IO] List String
-only-existing names = case names of
-  Nil -> []
-  Cons name others -> do
-    here <- exists name
-    later <- only-existing others
-    if here then name : later else later
+  (here, _) <- loop/partition (filter (\name -> string/has-suffix suffix name && reach/leads-to wanted name) found) exists
+  here
 
 -- | Go down from some folders by the steps of a path. Each step can match more than
 -- one name.
 follow: List String -> List String -> [IO] List String
-follow places steps = case steps of
-  Nil -> places
-  Cons step others -> case pattern/only-match step of
-    Some name -> follow (map (\place -> join place name) places) others
-    None -> do
-      found <- names-like step places
-      follow found others
+follow places steps = loop/fold places steps (\here step -> case pattern/only-match step of
+  Some name -> map (\place -> join place name) here
+  None -> do
+    found <- loop/gather here (paths-in (pattern/matches step))
+    concat found)
 
-names-like: String -> List String -> [IO] List String
-names-like wanted places = case places of
-  Nil -> []
-  Cons place others -> do
-    listing <- list (if place == "" then "." else place)
-    later <- names-like wanted others
-    case listing of
-      None -> later
-      Some names -> append (map (join place) (filter (pattern/matches wanted) names)) later
+-- | The paths of what is in a folder, for the names that a test holds for.
+paths-in: (String -> Bool) -> String -> [IO] List String
+paths-in wanted place = do
+  names <- list (if place == "" then "." else place)
+  map (join place) (filter wanted names)
 
 join: String -> String -> String
 join place name =
   if place == "" || string/has-suffix "/" place then string/concat place name
   else string/concat-all [place, "/", name]
 
--- | The files in some folders, and the folders in those.
+-- | The files of definitions in some folders, and the folders in those.
 below: List String -> [IO] (List String, List String)
-below folders = case folders of
-  Nil -> ([], [])
-  Cons folder others -> do
-    listing <- list folder
-    (files, inner) <- case listing of
-      None -> ([], [])
-      Some names -> sort-out (map (join folder) (filter (\s -> s /= "." && s /= "..") names))
-    (later-files, later-inner) <- below others
-    (append files later-files, append inner later-inner)
-
--- | Separate files of definitions from folders.
-sort-out: List String -> [IO] (List String, List String)
-sort-out names = case names of
-  Nil -> ([], [])
-  Cons name others -> do
-    here <- is-folder name
-    (files, folders) <- sort-out others
-    if here then (files, name : folders)
-      else if string/has-suffix suffix name then (name : files, folders)
-      else (files, folders)
+below folders = do
+  found <- loop/gather folders (paths-in (\name -> name /= "." && name /= ".."))
+  (inner, files) <- loop/partition (concat found) is-folder
+  (filter (string/has-suffix suffix) files, inner)
 
 is-folder: String -> [IO] Bool
 is-folder name = do
@@ -107,15 +80,16 @@ exists name = do
   found <- outside/with-c-string name (\address -> c-access address 0)
   found == 0
 
--- | The names in a folder, in order. `.` and `..` are there too.
-list: String -> [IO] Option (List String)
+-- | The names in a folder, in order. `.` and `..` are there too. There are none if it
+-- can't be read.
+list: String -> [IO] List String
 list folder = do
   opened <- outside/with-c-string folder c-opendir
-  if opened == 0 then None
+  if opened == 0 then []
     else do
       names <- names-in opened [] most-names
       _ <- c-closedir opened
-      Some (table/keys (table/from-pairs (map (\name -> (name, ())) names)))
+      table/keys (table/from-pairs (map (\name -> (name, ())) names))
 
 most-names: I64
 most-names = 1000000
@@ -143,13 +117,11 @@ read name = case sys/open-read name of
     found
 
 contents: I64 -> [IO] Option Bytes
-contents file = case sys/lseek file 0 sys/seek-end of
-  Err _ -> None
-  Ok size -> case checked-i64-to-u32 size of
-    None -> None
-    Some small -> case sys/lseek file 0 sys/seek-set of
-      Err _ -> None
-      Ok _ -> fill file (bytes/new (u32-to-nat small)) 0 most-tries
+contents file = do
+  size <-? to-option (sys/lseek file 0 sys/seek-end)
+  small <-? checked-i64-to-u32 size
+  _ <-? to-option (sys/lseek file 0 sys/seek-set)
+  fill file (bytes/new (u32-to-nat small)) 0 most-tries
 
 -- | The system can do less than it is asked to, but not this often.
 most-tries: I64

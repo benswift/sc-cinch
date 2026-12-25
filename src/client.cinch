@@ -11,6 +11,7 @@ export number, numbered, address-of
 data Client
   | Client I64
 
+-- To derive this, the self-hosted compiler would need one more module of the library.
 instance Eq Client
   (==) (Client a) (Client b) = a == b
   (/=) (Client a) (Client b) = a /= b

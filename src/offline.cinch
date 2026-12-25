@@ -13,6 +13,7 @@ import console as console
 import data/bytes as bytes
 import event as event
 import formats as formats
+import loop as loop
 import memory
 import options (Options, Render)
 import options as options
@@ -242,18 +243,15 @@ perform-due engine clock start events = case events of
   Cons event others ->
     if not (is-due clock start events) then (engine, events)
     else do
-      next <- perform-each (server/at-time engine event.time) clock start event.time event.messages
+      next <- loop/fold (server/at-time engine event.time) event.messages (perform clock start event.time)
       perform-due next clock start others
 
 -- | A score's commands all happen in order, even those that the live server does in
 -- its own time.
-perform-each: Server r -> Clock -> I64 -> I64 -> List Message -> [IO, Foreign r] Server r
-perform-each engine clock start time messages = case messages of
-  Nil -> engine
-  Cons m others -> do
-    sent <- server/submit engine nobody time [m]
-    next <- settle sent clock start most-turns
-    perform-each next clock start time others
+perform: Clock -> I64 -> I64 -> Server r -> Message -> [IO, Foreign r] Server r
+perform clock start time engine message = do
+  sent <- server/submit engine nobody time [message]
+  settle sent clock start most-turns
 
 -- | More turns than a command takes, whatever completion messages it has.
 most-turns: I64

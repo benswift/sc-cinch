@@ -1,0 +1,38 @@
+-- Going through lists with steps that have effects. The library's functions for lists
+-- only take pure ones.
+
+export each, gather, partition, fold
+
+-- | Take a step for each item, from the first on.
+each: forall (e: Row) a. List a -> (a -> [..e] Unit) -> [..e] Unit
+each items step = case items of
+  Nil -> ()
+  Cons item others -> do
+    step item
+    each others step
+
+-- | What comes of a step for each item, in the same order.
+gather: forall (e: Row) a b. List a -> (a -> [..e] b) -> [..e] List b
+gather items step = case items of
+  Nil -> []
+  Cons item others -> do
+    found <- step item
+    later <- gather others step
+    found : later
+
+-- | Go through a list with something that each step changes.
+fold: forall (e: Row) a s. s -> List a -> (s -> a -> [..e] s) -> [..e] s
+fold start items step = case items of
+  Nil -> start
+  Cons item others -> do
+    next <- step start item
+    fold next others step
+
+-- | The items that a test holds for, and the others.
+partition: forall (e: Row) a. List a -> (a -> [..e] Bool) -> [..e] (List a, List a)
+partition items test = case items of
+  Nil -> ([], [])
+  Cons item others -> do
+    holds <- test item
+    (these, those) <- partition others test
+    if holds then (item : these, those) else (these, item : those)

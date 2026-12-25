@@ -8,6 +8,7 @@
 -- ever writes over what it is reading.
 
 import data/array as array
+import data/option as option
 import synthdef (UnitSpec, Audio, Scalar, Control, Demand, Constant, Output, Source)
 import synthdef as synthdef
 
@@ -33,9 +34,7 @@ number-from firsts source = case source of
 
 -- | The buffer that an audio-rate wire uses.
 buffer-of: Wiring -> Nat -> Option Nat
-buffer-of w number = case array/get w.buffers number of
-  Some found -> found
-  None -> None
+buffer-of w number = option/from None (array/get w.buffers number)
 
 wires-needed: Wiring -> Nat
 wires-needed w = array/length w.buffers

@@ -28,13 +28,8 @@ everywhere = Everywhere
 
 only: String -> Reach
 only folder =
-  let text = reverse (without-slashes (reverse (string/unpack folder))) in
-  Only (parsing/split '/' (string/pack text))
-
-without-slashes: List Char -> List Char
-without-slashes text = case text of
-  Nil -> []
-  Cons c others -> if c == '/' then without-slashes others else text
+  let (_, backwards) = span (\c -> c == '/') (reverse (string/unpack folder)) in
+  Only (parsing/split '/' (string/pack (reverse backwards)))
 
 -- | What a client means by a path. One that is outside the folder is taken to be inside.
 allow: Reach -> String -> Allowed

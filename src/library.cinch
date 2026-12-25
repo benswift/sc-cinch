@@ -13,10 +13,12 @@ import allocation as allocation
 import chore (Chore, Finding, Slow, slowly, pause)
 import chore as chore
 import compile as compile
+import data/list (concat)
 import data/map as table
 import data/nat as nat
 import data/string as string
 import files as files
+import loop as loop
 import memory
 import order (Order, order)
 import outside as outside
@@ -216,14 +218,9 @@ failed-to-load wanted trouble = Product {
 
 -- | Get the definitions from some files ready for use.
 define: Library -> List (List SynthDef) -> List String -> [IO, Slow, ..Engine] Product
-define library contents notes = case contents of
-  Nil -> Product { ..nothing, notes }
-  Cons definitions others -> do
-    result <- compile-file library definitions []
-    later <- define library others notes
-    case result of
-      Ok made -> Product { ..later, made = append made later.made }
-      Err problem -> Product { ..later, notes = problem : later.notes }
+define library contents notes = do
+  found <- loop/gather contents (\definitions -> compile-file library definitions [])
+  Product { ..nothing, made = concat (results found), notes = append (errors found) notes }
 
 -- | A file with a definition that is no use gives none at all.
 compile-file: Library -> List SynthDef -> List Definition -> [IO, Slow, ..Engine] Result String (List Definition)
@@ -267,7 +264,7 @@ label-for def name =
 add: Library -> List Definition -> [IO, ..Engine] (Library, Change)
 add library made = do
   let edition = word/add library.edition 1
-  relate-all edition made
+  loop/each made (relate edition)
   let (definitions, retired) = foldl arrive (library.definitions, []) (map (\d -> Definition { ..d, edition }) made)
   change library definitions retired
 
@@ -276,23 +273,13 @@ arrive (definitions, replaced) d = case table/lookup d.name definitions of
   Some old -> (table/insert d.name d definitions, append old.versions replaced)
   None -> (table/insert d.name d definitions, replaced)
 
--- | Note in each template which definition it belongs to.
-relate-all: I64 -> List Definition -> Engine Unit
-relate-all edition definitions = case definitions of
+-- | Note in a definition's templates that they belong together.
+relate: I64 -> Definition -> Engine Unit
+relate edition d = case d.versions of
   Nil -> ()
-  Cons d others -> do
-    case d.versions of
-      Nil -> ()
-      Cons main _ -> relate main.template edition d.versions
-    relate-all edition others
-
-relate: Ptr Template -> I64 -> List Version -> Engine Unit
-relate main edition versions = case versions of
-  Nil -> ()
-  Cons v others -> do
-    poke (template/whole v.template) main
-    poke (template/edition v.template) edition
-    relate main edition others
+  Cons main _ -> loop/each d.versions (\v -> do
+    poke (template/whole v.template) main.template
+    poke (template/edition v.template) edition)
 
 -- | Remove some templates that the audio thread has been told to forget. One that is
 -- not here any more has been replaced already.
@@ -364,11 +351,7 @@ in-use v = do
   word/gt count 0
 
 free: List Version -> [IO] Unit
-free versions = case versions of
-  Nil -> ()
-  Cons v others -> do
-    allocation/free v.template
-    free others
+free versions = loop/each versions (\v -> allocation/free v.template)
 
 -- Buffers
 
