@@ -149,6 +149,14 @@ Audio code doesn't use these, because they allocate:
   every step takes a heap block. Scores with many small synths then take 6 to 18% more
   processor time, and 80% more with blocks of one sample.
 
+An instance of `Represent` can have the compiler store such a type as one number. In a trial
+the walk used `At` and `Leaving` that way, without heap blocks and as fast as by hand. The
+blocks came back with a third constructor for the end of the walk. The code still does it by
+hand. The reference for this revision says that `Represent` isn't implemented, and a program
+that takes the `length` of a list stored this way doesn't compile until
+[pull request 401](https://github.com/iand675/cinch/pull/401) is merged. The instance also
+needs laws, which the compiler takes as given.
+
 The control side uses ordinary lists, and they are its largest cost. A reply to `/b_getn`
 with 13,000 samples takes 1.9 ms there, and 0.18 ms in scsynth. Each sample goes through
 several lists on its way and uses seven heap blocks, and 70% of the time is spent on
