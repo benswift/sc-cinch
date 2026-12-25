@@ -70,7 +70,10 @@ written-as format s = Score { ..s, format }
 
 -- | Give the engines the plugins in tests/native too, which look at their host.
 looking-inside: Score -> Score
-looking-inside s = with-options [string/concat-all ["-U ", plugins, ":$root/.work/inspect"]] s
+looking-inside s = inside-with plugins s
+
+inside-with: String -> Score -> Score
+inside-with folder s = with-options [string/concat-all ["-U ", folder, ":$root/.work/inspect"]] s
 
 -- Encoding
 
@@ -242,13 +245,16 @@ ours s = do
 --
 -- The engine reads the whole score first, and frees each message after playing it. Cinch has
 -- memory of its own for short ones, but those of a kilobyte or more would count here. So would
--- what the C library keeps in a cache for each thread, which is why there is none.
+-- what the C library keeps in a cache for each thread, which is why there is none. UIUGens
+-- starts a thread that takes and frees memory whenever it gets to run, so it stays out too.
 growth: List String -> F64 -> List (F64, List String) -> [IO] Option String
 growth once length events = do
   let first = (0.0, received "def memory\nInspectMemory.ir()" : once)
   let rounds = concat-map (\i -> one-round length events (mul-f64 length (number i))) (upto 6)
   let s = with-variables ["GLIBC_TUNABLES=glibc.malloc.tcache_count=0"] (score 2 (mul-f64 6.0 length) (first : rounds))
-  sound <- ours (looking-inside s)
+  folder <- string/concat own-folder "/plugins"
+  _ <- succeed (fill "mkdir -p '%' && ln -sf %/*.so '%' && rm '%/UIUGens.so'" [folder, plugins, folder, folder])
+  sound <- ours (inside-with (quoted folder) s)
   let used = lines-with "memory: " sound
   case list/nub (list/drop 1 used) of
     [_] -> None
