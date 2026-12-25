@@ -23,12 +23,12 @@ per block. Each figure is the median of nine runs, with the range in brackets.
 
 | Synths | Block size | scsynth | sccinch |
 | --- | --- | --- | --- |
-| 40 of 103 units | 64 | 6.38 (6.25 to 6.50) | 5.31 (5.18 to 5.57) |
-| 800 of 8 units, newest first | 64 | 34.83 (34.62 to 35.00) | 34.29 (33.71 to 34.50) |
-| 800 of 8 units, in no order | 64 | 36.88 (36.75 to 37.21) | 36.67 (36.29 to 37.21) |
-| 1,000 of 4 units, newest first | 64 | 18.40 (18.13 to 19.00) | 19.47 (19.20 to 19.73) |
-| 1,000 of 4 units, in no order | 64 | 24.07 (23.73 to 25.80) | 23.80 (22.40 to 24.73) |
-| 200 of 4 units | 1 | 3.83 (3.72 to 4.32) | 3.70 (3.46 to 4.71) |
+| 40 of 103 units | 64 | 6.25 (6.05 to 6.38) | 5.02 (4.82 to 5.11) |
+| 800 of 8 units, newest first | 64 | 34.71 (34.54 to 34.92) | 34.38 (34.21 to 34.58) |
+| 800 of 8 units, in no order | 64 | 36.96 (36.58 to 37.25) | 34.54 (34.29 to 34.92) |
+| 1,000 of 4 units, newest first | 64 | 18.33 (17.93 to 18.53) | 18.27 (18.13 to 18.53) |
+| 1,000 of 4 units, in no order | 64 | 24.00 (23.60 to 24.33) | 19.13 (18.67 to 19.33) |
+| 200 of 4 units | 1 | 3.83 (3.70 to 4.22) | 2.97 (2.84 to 3.15) |
 
 With blocks of 64 the plugins do most of the work, and both engines call the same
 ones.
@@ -39,16 +39,18 @@ the median, the 99.9th percentile and the longest of about 22,500 periods.
 
 | With | scsynth | sccinch |
 | --- | --- | --- |
-| no synths | 59, 64, 84 | 58, 62, 66 |
-| 800 synths | 282, 293, 325 | 276, 291, 316 |
-| 800 synths, and 2,000 more a second | 292, 343, 363 | 288, 363, 392 |
-| 800 synths, and slow jobs | 282, 321, 360 | 277, 297, 330 |
+| no synths | 60, 62, 70 | 58, 62, 75 |
+| 800 synths | 282, 291, 323 | 279, 289, 303 |
+| 800 synths, and 2,000 more a second | 293, 302, 329 | 290, 304, 316 |
+| 800 synths, and slow jobs | 281, 311, 327 | 279, 297, 328 |
 
 JACK reported no dropouts, and neither audio thread ever stopped to wait for something.
-scsynth's had two page faults and sccinch's none. Both had real-time priority, and
-each shared its core with a program that never stops, because an idle core of this
-machine can take a millisecond to wake up. With ordinary priority on the same cores, the
-engines had between 11 and 38 dropouts in six seconds.
+scsynth's had one page fault and sccinch's none. The longest time changes from run to run.
+In another run it was 472 microseconds for scsynth and 555 for sccinch, also without
+dropouts. Both had real-time priority, and each shared its core with a program that never
+stops, because an idle core of this machine can take a millisecond to wake up. With
+ordinary priority on the same cores, the engines had between 11 and 38 dropouts in six
+seconds.
 
 The next table is about a synth that a client sends while the server is doing a slow
 job. It shows how many milliseconds later than usual the synth starts, and how many it
@@ -56,19 +58,19 @@ takes until the client hears that it has. These are the median and the longest o
 
 | During | scsynth starts late | scsynth tells | sccinch starts late | sccinch tells |
 | --- | --- | --- | --- | --- |
-| nothing | 0.0 (at most 1.0) | 0.9 (at most 1.3) | 0.3 (at most 1.1) | 0.9 (at most 1.3) |
-| `/b_alloc`, 20 million frames | 0.0 (at most 1.0) | 23.1 (at most 29.0) | 0.0 (at most 1.1) | 0.9 (at most 1.4) |
-| `/b_gen`, 20 million frames | 0.3 (at most 1.0) | 261.1 (at most 266.4) | -0.3 (at most 1.0) | 0.8 (at most 1.4) |
-| `/b_free`, 20 million frames | 0.0 (at most 1.0) | 1.3 (at most 5.3) | 0.0 (at most 1.0) | 1.1 (at most 1.4) |
-| `/d_recv`, 200 definitions | 0.0 (at most 1.0) | 1.1 (at most 1.7) | 0.3 (at most 1.7) | 3.0 (at most 3.9) |
+| nothing | 0.2 (at most 1.0) | 0.9 (at most 1.3) | -0.1 (at most 1.0) | 0.8 (at most 1.5) |
+| `/b_alloc`, 20 million frames | 0.0 (at most 1.0) | 22.6 (at most 27.6) | 0.0 (at most 1.0) | 0.8 (at most 1.4) |
+| `/b_gen`, 20 million frames | 0.0 (at most 1.0) | 259.2 (at most 263.7) | 0.0 (at most 1.0) | 0.9 (at most 1.4) |
+| `/b_free`, 20 million frames | -0.1 (at most 0.7) | 1.3 (at most 5.4) | 0.0 (at most 1.0) | 0.8 (at most 1.3) |
+| `/d_recv`, 200 definitions | 0.0 (at most 1.0) | 1.1 (at most 1.6) | 0.5 (at most 2.3) | 3.4 (at most 5.4) |
 
 The synth starts on time in both engines. scsynth doesn't tell the client until the job
 is done, and sccinch tells it during the job. The thread that does so also reads
-definitions, for a millisecond at a time, and that adds 2 ms.
+definitions, for a millisecond at a time, and that adds 2 to 3 ms.
 
 `cinch build` doesn't optimise by default. Without `--opt-level 3`, the 1,000 synths of 4
-units take 1.6 times as long, and those with blocks of one sample take 4 times as long.
-The option takes a build from 12 seconds to 30.
+units take twice as long, and those with blocks of one sample take 6.7 times as long. The
+option takes a build from 13 seconds to 32.
 
 LLVM inlines a function that has one caller, however long it is. What a synth does in its
 first block became part of what it does in every block, and the registers that this
@@ -80,6 +82,16 @@ addresses. They're only numbers in the code that it gets, so it can't tell wheth
 arrays overlap, and it reports `cannot identify array bounds`. `src/fourier.cinch`
 multiplies eight samples at a time in inline LLVM instead, which takes about 10% off the
 time for scores that are full of Fourier transforms.
+
+While a synth plays, the engine has the processor fetch the start of the next one from
+memory. That took 8 to 20% off the time for scores with many small synths in no order.
+The library has `prefetch-read` for this, but its effect is `MVar`, so audio code can't
+call it, and `src/memory.cinch` has its own.
+
+Whether a short loop lies across two lines of the cache can make a difference of a cycle
+each time round. For the loop over a synth's units that was up to 5% of the time, and any
+change of the program could move it. Cinch can't align a loop, but it passes its code to
+clang, which can. `tools/build.sh` sets a variable for that.
 
 ## An effect for the audio thread
 
@@ -132,18 +144,56 @@ Audio code doesn't use these, because they allocate:
   `(a, b) <- both p`
 - an `Option` returned by a function with a declared effect. With `Foreign` it stays
   in registers.
+- a value of a type like `At (Ptr Node) | Leaving (Ptr Node)`, which doesn't fit in 64
+  bits. The walk through the tree puts both in one number instead. With the plain type,
+  every step takes a heap block. Scores with many small synths then take 6 to 18% more
+  processor time, and 80% more with blocks of one sample.
 
 The control side uses ordinary lists, and they are its largest cost. A reply to `/b_getn`
-with 13,000 samples takes 2.0 ms there, and 0.18 ms in scsynth. Each sample goes through
+with 13,000 samples takes 1.9 ms there, and 0.18 ms in scsynth. Each sample goes through
 several lists on its way and uses seven heap blocks, and 70% of the time is spent on
 allocating and releasing. Writing the message into one `data/bytes-builder`, instead of
 joining the four bytes of each number, saved two blocks a sample and a quarter of the
-time.
+time. Loading 200 definitions of 60 units takes 38 ms, and 4 ms in scsynth, also because
+of heap blocks.
+
+Cinch reserves about 64 GB of addresses for its heap. An idle server that locks its
+memory with `mlockall` took up 1.2 GB for that reason. With `MCL_ONFAULT`, which locks a
+page once something uses it, it takes 141 MB.
 
 Allocating on a thread that C started can also corrupt the heap, because the generated
 code uses the main thread's heap ([#379](https://github.com/iand675/cinch/issues/379)).
 The program in that report crashed or hung in all of 60 runs here, and in none of 60
 with `CINCH_HEAP_LIMIT=4G`.
+
+## Large input
+
+Some commands took time that grew with the square of their size, and a few could end the
+server. The causes were in how the library's lists and maps work:
+
+- `append`, `concat`, `concat-map`, `intersperse`, `replicate`, `span`, `split-at` and
+  `take` use about 50 bytes of stack for each item, and so does `traverse` with `Result`.
+  The main thread has 1 GB of stack, and a task has 8 MB. A file with a definition of
+  300,000 units ended the server, because a task reads the files. `foldl` and `reverse`
+  need no stack. This is also why sccinch takes no packets of more than 8 MB.
+- `data/map` is a tree that isn't balanced. Keys that go in in order turn it into a list,
+  and deletions can make it deeper. The server has a map of the batches that are on their
+  way, by numbers that go up. `data/hash-map` is balanced, and took a bundle of 2,700
+  messages from 121 ms to 11 ms.
+- The library has no hash for an `I64`, so `src/keys.cinch` has one. The one for a
+  `String` uses `#[diverges]`, which doesn't go with tasks, so the map of definitions has
+  numbers for their names. These are from SHA-256 and come in no order, which keeps an
+  ordinary map from getting deep.
+- `concat` copies its last list too. The function that takes bundles apart joined two lists
+  and the result of calling itself, and copied the rest of the bundle at each step. With
+  `append` it doesn't.
+- A `let` is worked out even if the branch that's taken doesn't use it. One of them reversed
+  a list for each message in a bundle. A score with 100,000 messages in one bundle took a
+  minute to render, and takes a third of a second without that.
+
+`/b_fill` made an entry for each sample at first. That took 140 ms for a million samples
+and 1.9 GB of memory for ten million, and a client could end the server with a larger
+number. Now an entry is about a row of samples, and ten million take 2.7 ms.
 
 ## Loops and the stack
 
@@ -163,6 +213,15 @@ It compiles with `#[decreases(count)]` and `word/gt count 0`. Every loop on the
 audio thread therefore has a limit. The walk through the tree stops after a number
 of steps that depends on how many nodes there are. `#[diverges]` turns the proof
 off, and the audio modules don't use it.
+
+One loop can serve several callers by taking its body as a function, as `each-unit` in
+`src/synth.cinch` does for three. The compiler makes a copy for each body, and the
+machine code is the same as for loops written by hand. It stops copying after about six
+though, without a message, and the other bodies then take a heap block for each call. In a
+small program with twelve such loops, four did. An attribute that isn't documented,
+`#[specialize]`, raised that to about twenty. So the audio modules have many short loops
+that look alike. If the function takes any effect, with `[..e]` in its type, the compiler
+makes one copy for all callers, and every body takes a heap block.
 
 The proof covers the `I64` primitives, but the compiler doesn't look inside other
 functions for it. `src/word.cinch` gives the primitives new names for that reason,
@@ -184,7 +243,7 @@ A function that calls itself last is compiled to a loop. `#[stack("constant")]`
 should check that, but it rejects a recursive call inside a `do` block, which is how
 every loop with an effect is written, `fill` included. The test looks for recursion
 in the machine code instead, and adds up the stack frames. The deepest path takes
-968 bytes, not counting the plugins.
+912 bytes, not counting the plugins.
 
 ## State machines
 
@@ -370,7 +429,7 @@ These needed something extra:
 - `cinch lint` finds fault with code that is right. It takes `a && b` for an `if`, and
   suggests `a && b`.
 
-The tests import 24 of the engine's modules, which have to compile with both compilers.
+The tests import 23 of the engine's modules, which have to compile with both compilers.
 The self-hosted one rejects these, and the seed accepts them:
 
 - an `opaque type` as the argument of another type, as in `Ptr Batch`. `data Batch`
@@ -388,8 +447,10 @@ The self-hosted one rejects these, and the seed accepts them:
   `forget` are keywords. `Code`, `Unit`, `Name`, `Query` and `Task` are taken.
 - In a `do` block, indent `else` further than its `if`. A `let` there can't have a
   type annotation.
-- `map` and the folds take pure functions only, so a loop with effects is written
-  as a function.
+- `map` and the folds take pure functions only. `src/loop.cinch` has a few that take any
+  effect, with `forall (e: Row)` and `[..e]` in their types.
+- The seed doesn't report imports, functions or fields that nothing uses. The self-hosted
+  compiler's `cinch lint` reports unused names in an import list.
 - Use `ignore` to drop a `Result`, because `_ <-` is an error.
 - In a function's signature, the name after `Foreign` is a variable. In a data
   declaration it's fixed, so a type that stores a function with the effect `Engine`
