@@ -316,7 +316,14 @@ step w s cursor = do
             else do
               child <- peek (tree/head group)
               if is-null child then after n else at-node child
-        Asleep -> after n
+        Asleep -> do
+          group <- tree/is-group n
+          if group then ()
+            else do
+              poke (state/current s) n
+              synth/prepare (cast n)
+              poke (state/current s) (null ())
+          after n
         Ending -> do
           next <- after n
           finish w s n

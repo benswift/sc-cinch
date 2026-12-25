@@ -23,8 +23,8 @@ group-size = 96
 phase: Ptr Node -> Ptr Phase
 phase n = cast (node/calculate n)
 
--- | Whether the synth's unit generators have been constructed. That happens when it
--- first runs.
+-- | Whether the synth's unit generators have been constructed. That happens in its first
+-- block, even if it's paused.
 constructed: Ptr Node -> Ptr I32
 constructed n = offset (node/calculate n) 4
 

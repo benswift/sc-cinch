@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sc.compare import same
-from sc.osc import Score, message
+from sc.osc import Message, Score, message
 from sc.synthdef import AR, IR, KR, Output, SynthDef, synthdef_file
 
 RATE = 48000
@@ -226,6 +226,24 @@ def test_random_generators(tmp_path: Path) -> None:
         score.at(0.015 * i, ("/s_new", "noise", 1000 + i, 0, 0, "seed", seed, "id", number))
         score.at(0.015 * i + 0.013, ("/n_free", 1000 + i))
     same(score, tmp_path, 6)
+
+
+def test_paused_from_the_start(tmp_path: Path) -> None:
+    """A paused synth is still set up in the first block that its group runs, so it takes
+    its random numbers before the synths that come later."""
+    seed = SynthDef("seed")
+    seed.ir("RandSeed", 1.0, 99.0)
+    d = SynthDef("random")
+    d.out(0.0, d.op("+", d.ar("DC", 0.0), d.ir("Rand", 0.0, 1.0)))
+    pause: list[Message] = [("/n_run", node, 0) for node in (1, 1001, 1002)]
+    score = Score(0.07).at(0.0, ("/d_recv", synthdef_file([seed, d])), ("/g_new", 1, 0, 0))
+    score.at(0.0, ("/s_new", "seed", 1000, 0, 0))
+    score.at(0.01, ("/s_new", "random", 1001, 0, 1), ("/s_new", "random", 1002, 0, 0), *pause)
+    score.at(0.02, ("/s_new", "random", 1003, 0, 0))
+    score.at(0.03, ("/n_run", 1002, 1), ("/n_free", 1003))
+    score.at(0.04, ("/n_run", 1, 1)).at(0.05, ("/s_new", "random", 1004, 0, 0))
+    score.at(0.06, ("/n_run", 1001, 1))
+    assert same(score, tmp_path, 1).samples.any()
 
 
 def test_demand(tmp_path: Path) -> None:

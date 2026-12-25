@@ -14,7 +14,7 @@ export Phase (..), pausing, waking, ending
 data Phase
   -- | Run it.
   | Awake
-  -- | Pass over it.
+  -- | Pass over it, but construct it first if that hasn't been done.
   | Asleep
   -- | Free it.
   | Ending
@@ -80,13 +80,14 @@ frees s =
   else if s.running then ends s
   else Some (Life { ..s, freed = True })
 
--- | The synth's turn comes, once in each block.
+-- | The synth's turn comes, once in each block. Its first turn is when a plugin sets it up,
+-- and that counts as running even if it's asleep.
 starts: Life -> Option Life
 starts s =
   if s.freed || s.running then None
   else case s.phase of
     Awake -> Some (Life { ..s, constructed = True, running = True })
-    Asleep -> None
+    Asleep -> if s.constructed then None else Some (Life { ..s, constructed = True, running = True })
     Ending -> frees s
 
 stops: Life -> Option Life

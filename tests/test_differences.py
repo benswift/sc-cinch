@@ -93,6 +93,19 @@ def test_ending_the_root_group(tmp_path: Path) -> None:
     assert "FAILURE" not in log
 
 
+PAUSE, WAKE = ("/n_run", 1001, 0), ("/n_run", 1001, 1)
+
+
+def test_waking_before_the_first_block(tmp_path: Path) -> None:
+    heard, _ = play(tmp_path, (synth(1), PAUSE, WAKE), ())
+    assert heard == [1, 1]
+
+
+def test_pausing_twice_before_the_first_block(tmp_path: Path) -> None:
+    heard, _ = play(tmp_path, (synth(1), PAUSE, PAUSE), (WAKE,), ())
+    assert heard == [0, 1, 1]
+
+
 def test_fill(tmp_path: Path) -> None:
     start = ("/s_new", "level", 1000, 0, 0)
     heard, _ = play(tmp_path, (start, ("/n_fill", 1000, 0, 2, 5.0, 2, 1, 7.0)), channels=3)

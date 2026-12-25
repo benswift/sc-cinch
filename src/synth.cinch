@@ -18,7 +18,7 @@ import template as template
 import tree as tree
 import word as word
 
-export make, run, unmake
+export make, prepare, run, unmake
 export find-control, set-control, map-to-control-bus, map-to-audio-bus
 export control-value, describe-control
 
@@ -92,9 +92,9 @@ destroy-units units count =
     destroy-units (at units 1) (word/sub count 1)
   else ()
 
--- | Compute one block.
-run: Ptr Graph -> Engine Unit
-run g = do
+-- | In a synth's first block, construct its units.
+prepare: Ptr Graph -> Engine Unit
+prepare g = do
   constructed <- peek (tree/constructed (cast g))
   if word/eq (word/of-i32 constructed) 0 then do
       poke (tree/constructed (cast g)) 1
@@ -102,12 +102,17 @@ run g = do
       count <- peek (graph/unit-count g)
       construct-units units (word/of-u32 count)
     else ()
+
+-- | Compute one block.
+run: Ptr Graph -> Engine Unit
+run g = do
+  prepare g
   active <- peek (graph/active-units g)
   active-count <- peek (graph/active-count g)
   calculate-units active (word/of-u32 active-count)
 
--- | Destroy a synth's unit generators and return its memory. A synth that never
--- ran has nothing constructed.
+-- | Destroy a synth's unit generators and return its memory. A synth that never had a
+-- block has nothing constructed.
 unmake: Ptr World -> Ptr State -> Ptr Graph -> Engine Unit
 unmake w s g = do
   units <- peek (graph/units g)

@@ -90,6 +90,8 @@ shouldn't or loses track of something.
 | `/n_order` with the target among the nodes to move | the target is never reached again | the nodes end up in the order given |
 | replacing a node, with an ID that another node has | the first node can't be found by its ID | error, and the node stays |
 | done action 14 in the root group | the root group stops | the root group is emptied |
+| pausing a synth and waking it again before its first block | the synth stays paused | the synth runs |
+| pausing a synth twice before its first block | crashes when the synth wakes | the synth wakes |
 | `/n_fill` | the last value is read as zero | the last value is read |
 | a buffer number that is out of range | acts on buffer 0 | error |
 | an argument of the wrong type | read as zero | error |
