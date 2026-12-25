@@ -96,9 +96,11 @@ static bool stage(World* world, void* data, int number)
 {
     const auto* const plan = static_cast<Plan*>(data);
     const bool goes_on = plan->answers >> (number - 2) & 1;
-    // The control side's record of a buffer shows which jobs came before this.
+    // The control side's record of a buffer shows which jobs came before this. On a live server
+    // the audio side's can change while the other thread is in the last stage.
     const SndBuf* const buffer = number == 2 ? world->mSndBufsNonRealTimeMirror : world->mSndBufs;
-    note(world, "stage %d of %s: %d, %d frames", number, plan->name.c_str(), goes_on, buffer->frames);
+    const int frames = number == 4 && world->mRealTime ? 0 : buffer->frames;
+    note(world, "stage %d of %s: %d, %d frames", number, plan->name.c_str(), goes_on, frames);
     if (plan->again == number) {
         start(world, new Plan { "inner", 7, 0, plan->client }, 0, 0, nullptr);
     }
@@ -253,7 +255,11 @@ static void Commanded_Ctor(Commanded* unit)
     ask(unit, 1);
 }
 
-static void Commanded_Dtor(Commanded* unit) { note(unit->mWorld, "a unit goes after %d blocks", unit->runs); }
+// On a live server, how many there were is a matter of time.
+static void Commanded_Dtor(Commanded* unit)
+{
+    note(unit->mWorld, "a unit goes after %d blocks", unit->mWorld->mRealTime ? -1 : unit->runs);
+}
 
 static void second_Ctor(Commanded* unit) { note(unit->mWorld, "the second Commanded"); }
 

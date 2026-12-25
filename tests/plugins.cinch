@@ -1,0 +1,315 @@
+-- Commands that plugins define, and what else they ask of their host.
+--
+-- The plugin in tests/native/commands.cpp notes what happens to it. In a score it prints
+-- that at once, so the order of everything is compared. Live servers print it when they are
+-- asked for a report.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, Fail, assert, assert-eq)
+import tests/harness/definition (received)
+import tests/harness/message (fill, int)
+import tests/harness/numbers (upto)
+import tests/harness/pair (reset, together)
+import tests/harness/pair as pair
+import tests/harness/score (Score, score, looking-inside, same, ours, lines-in)
+import tests/harness/servers (Pair, with-pair, with-ours, ask)
+import tests/harness/system (all-of, each)
+import text/scan (join, string-contains, string-starts-with, string-words)
+import word as word
+
+-- | A synth with two units that have commands. The controls come first, as unit 0.
+commanded: String
+commanded = received """
+  def commanded(n = 1, action = 0, asks = 0)
+  Commanded.kr(n, action, asks)
+  Commanded.kr(n + 10, 0, 0)
+  """
+
+new: String
+new = "/s_new commanded 1000 0 0"
+
+-- | A score with each step in the middle of a block.
+in-steps: List (List String) -> Score
+in-steps steps = looking-inside (score 1 (blocks (number-of steps 1.0)) ((0.0, [commanded]) : at-steps steps 0.5))
+
+at-steps: List (List String) -> F64 -> List (F64, List String)
+at-steps steps block = case steps of
+  Nil -> []
+  Cons step others -> (blocks block, step) : at-steps others (add-f64 block 1.0)
+
+number-of: List (List String) -> F64 -> F64
+number-of steps start = foldl (\n _ -> add-f64 n 1.0) start steps
+
+blocks: F64 -> F64
+blocks n = div-f64 (mul-f64 n 64.0) 48000.0
+
+-- | What both engines print.
+heard: List (List String) -> [IO] List String
+heard steps = do
+  sound <- same (in-steps steps)
+  lines-in sound
+
+agrees: String -> List (List String) -> [IO] Check
+agrees label steps = do
+  _ <- same (in-steps steps)
+  Pass label
+
+having: String -> List String -> Nat
+having text lines = length-nat (filter (string-contains text) lines)
+
+-- | The first definition of anything is the one that counts.
+#[test]
+definitions: Unit -> [IO] Check
+definitions () = do
+  lines <- heard [["/cmd defined", "/cmd show", "/b_alloc 0 8 1", "/b_gen 0 fill", new], ["/u_cmd 1000 1 show"]]
+  assert-eq "second ones" 0 (having "second" lines)
+
+#[test]
+arguments: Unit -> [IO] List Check
+arguments () = each ["", "1", "-1 2.5 text", "<6279746573> 1", "<>", "[1 2.0] x", "'' abc abcd"] (\more -> do
+  lines <- heard [[new], [string/concat "/cmd show " more, string/concat "/u_cmd 1000 1 show " more]]
+  assert-eq more 2 (having " rest" lines))
+
+#[test]
+long-arguments: Unit -> [IO] Check
+long-arguments () =
+  let
+    long = string/concat-all (list/replicate 5000 "x")
+    commands = [string/concat "/u_cmd 1000 1 act 0 " long, fill "/cmd relay a 7 0 0 {/cmd show 5} %" [long]]
+  in agrees "5000 letters" [new : commands, commands]
+
+-- | Commands for plugins take their turn with the others.
+#[test]
+order: Unit -> [IO] Check
+order () = agrees "order" [[new], ["/u_cmd 1000 1 show", "/n_set 1000 n 3.0", "/u_cmd 1000 1 show", "/n_free 1000", "/u_cmd 1000 1 show"]]
+
+wrong: List String
+wrong = [
+  "/cmd",
+  "/cmd missing",
+  "/cmd 1",
+  "/u_cmd",
+  "/u_cmd 1000",
+  "/u_cmd 1000 1",
+  "/u_cmd 77 1 show",
+  "/u_cmd 0 1 show",
+  "/u_cmd 1000 -1 show",
+  "/u_cmd 1000 9 show",
+  "/u_cmd 1000 1 missing",
+  "/u_cmd 1000 1 2",
+  "/u_cmd 1000 0 show",
+  "/u_cmd 1000 1.9 show",
+  "/u_cmd 1000.7 1 show",
+  "/u_cmd -1 1 show"]
+
+-- | The errors are the same whether or not the synth has started.
+#[test]
+wrong-commands: Unit -> [IO] List Check
+wrong-commands () = all-of wrong (\command -> do
+  before <- agrees command [[new, command]]
+  after <- agrees command [[new], [command]]
+  [before, after])
+
+-- | A new synth's units aren't constructed yet, so commands wait for that.
+#[test]
+commands-for-a-new-synth: Unit -> [IO] List Check
+commands-for-a-new-synth () =
+  let show = "/u_cmd 1000 1 show" in
+  each [
+    ("two units", [[new, "/u_cmd 1000 1 show 1", "/u_cmd 1000 2 show", "/u_cmd 1000 1 show 2"]]),
+    ("a control", [[new, show, "/n_set 1000 n 3.0", show]]),
+    ("no synth", [[new, show, "/n_free 1000"]]),
+    ("another synth", [[new, show, "/s_new commanded 1001 4 1000"], ["/u_cmd 1001 1 show"]]),
+    ("free itself", [[new, "/u_cmd 1000 1 act 2", show], [show]]),
+    ("pause itself", [[new, "/u_cmd 1000 1 act 1", show], [show], ["/n_run 1000 1"]]),
+    ("paused", [[new, "/n_run 1000 0", show], [show], ["/n_run 1000 1"]]),
+    ("a paused group", [["/g_new 1 0 0", "/n_run 1 0", "/s_new commanded 1000 0 1", show], [show], ["/n_run 1 1"]]),
+    ("fifty", [new : list/map (\n -> string/concat "/u_cmd 1000 1 show " (int n)) (upto 50)])]
+    (\(label, steps) -> agrees label (append steps [[]]))
+
+-- | The answers are bits that say which stages succeed, and the second number has those that
+-- are left out.
+#[test]
+stages: Unit -> [IO] List Check
+stages () = all-of ["", "{/cmd show 5}"] (\message -> do
+  answered <- each (upto 8) (\answers -> relays (fill "% 0 0 %" [int answers, message]))
+  omitted <- each (upto 8) (\some -> relays (fill "7 % 0 %" [int some, message]))
+  append answered omitted)
+
+relays: String -> [IO] Check
+relays settings = agrees settings [[string/concat "/cmd relay a " settings, "/cmd show"]]
+
+#[test]
+stages-that-start-another: Unit -> [IO] List Check
+stages-that-start-another () = each ["7 0 2", "7 0 3", "7 0 4"] relays
+
+#[test]
+formats: Unit -> [IO] Check
+formats () =
+  let
+    headers = ["wav", "WAV", "aiff", "aifc", "sun", "next", "raw", "ircam", "w64", "caf", "flac", "''", "none"]
+    samples = ["int8", "int16", "INT24", "int32", "float", "double", "mulaw", "alaw", "uint8", "''", "x"]
+    commands = concat-map (\header -> list/map (\sample -> join " " ["/cmd format", header, sample]) samples) headers
+  in agrees "formats" [append commands ["/cmd format", "/cmd format wav"]]
+
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+
+ours-prints: List (List String) -> [IO] List String
+ours-prints steps = do
+  sound <- ours (in-steps steps)
+  lines-in sound
+
+-- | A synth whose units free or pause it while they are set up still gets its first block.
+-- The score has five blocks, and the synth is woken in the fourth.
+#[test]
+actions-while-units-are-set-up: Unit -> [IO] List Check
+actions-while-units-are-set-up () = each [("1", 3), ("2", 1)] (\(action, count) -> do
+  lines <- ours-prints [[string/concat "/s_new commanded 1000 0 0 action " action], [], [], ["/n_run 1000 1"]]
+  assert-eq action 2 (length-nat (filter (\line -> line == fill "a unit goes after % blocks" [int count]) lines)))
+
+#[test]
+messages-between-threads: Unit -> [IO] Check
+messages-between-threads () = do
+  lines <- ours-prints [["/cmd send 1"]]
+  assert-eq "order" "perform 1; perform 0; free 1000; sent 0: 1; free 1001; sent 1: 1" (join "; " lines)
+
+#[test]
+nothing-to-clean-up-with: Unit -> [IO] Check
+nothing-to-clean-up-with () = do
+  lines <- ours-prints [["/cmd relay a 7 8 0 {/cmd show 5}"]]
+  assert "the message is carried out" (any (string-starts-with "show") lines)
+
+-- | In a score, scsynth carries the message out while the unit waits.
+#[test]
+completion-messages-from-synths: Unit -> [IO] List Check
+completion-messages-from-synths () = each ["1", "2"] (\asks -> do
+  lines <- ours-prints [[string/concat "/s_new commanded 1000 0 0 asks " asks], []]
+  let after = list/drop 1 (dropped-until "unit 1 has asked" lines)
+  let last = list/drop (saturating-sub (length-nat after) 5) after
+  assert-eq asks "show; stage 4 of unit; clean up after unit" (join "; " (list/map first-part (list/take 3 last))))
+
+dropped-until: String -> List String -> List String
+dropped-until text lines = case lines of
+  Cons line others -> if line == text then lines else dropped-until text others
+  Nil -> []
+
+-- | What comes before a colon or a comma.
+first-part: String -> String
+first-part line = string/pack (first-letters (string/unpack line))
+
+first-letters: List Char -> List Char
+first-letters text = case text of
+  Cons c others -> if c == ':' || c == ',' then [] else c : first-letters others
+  Nil -> []
+
+-- Live servers
+
+-- | Whether to compare the order of what happens, or of what happens on each thread.
+data Order
+  | Together
+  | ByThread
+  | Unordered
+
+report: Order -> String
+report order = case order of
+  Together -> "/cmd report 1"
+  ByThread -> "/cmd report 2"
+  Unordered -> "/cmd report 0"
+
+-- | Send both servers the same messages, and require the same replies and notes.
+notes: Order -> Pair -> List (List String) -> [IO] List String
+notes order (theirs, ours) steps = do
+  reset [theirs, ours]
+  _ <- pair/same (theirs, ours) [[commanded, "/cmd report"]]
+  pair/same (theirs, ours) (append steps [[report order]])
+
+on-servers: List (Pair -> [IO] List Check) -> [IO] List Check
+on-servers tests = with-pair "" (\(theirs, ours) -> do
+  _ <- pair/same (theirs, ours) [["/notify 1"]]
+  all-of tests (\test -> test (theirs, ours)))
+
+is-done: List String -> List String
+is-done heard = filter (string-starts-with "/done") heard
+
+last-two: List String -> List String
+last-two xs = list/drop (saturating-sub (length-nat xs) 2) xs
+
+#[test]
+live-stages: Unit -> [IO] List Check
+live-stages () = on-servers [live-answers, live-omissions, live-stages-that-start-another, jobs-inside]
+
+-- | The host gets no client if there's an 8 in the number, and no name if it's empty.
+live-answers: Pair -> [IO] List Check
+live-answers pair = do
+  checks <- all-of ["", "{/n_query 0}"] (\message -> each (upto 16) (\answers -> do
+    let command = fill "/cmd relay a % 0 0 %" [int answers, message]
+    heard <- notes Together pair [[command]]
+    assert command (elem "/done a" heard == word/eq answers 7)))
+  nameless <- notes Together pair [["/cmd relay ''"]]
+  assert-eq "without a name" "" (join "; " (is-done nameless)) : checks
+
+live-omissions: Pair -> [IO] List Check
+live-omissions pair = each (upto 8) (\omitted -> do
+  let command = fill "/cmd relay a 7 % 0 {/n_query 0}" [int omitted]
+  _ <- notes Together pair [[command]]
+  Pass command)
+
+-- | The first one's client hears about both.
+live-stages-that-start-another: Pair -> [IO] List Check
+live-stages-that-start-another pair = each ["2", "3", "4"] (\again -> do
+  heard <- notes ByThread pair [[string/concat "/cmd relay a 7 0 " again]]
+  assert-eq again "/done a; /done inner" (join "; " (is-done heard)))
+
+-- | The first of these jobs fails before the last stage, and the second is done after it.
+jobs-inside: Pair -> [IO] List Check
+jobs-inside pair = each [("/d_load /nowhere/tone.scsyndef", "/fail /done"), ("/b_alloc 0 8 1", "/done /done")] (\(inner, last) -> do
+  heard <- notes Together pair [[fill "/cmd relay a 7 0 0 {%}" [inner]]]
+  let addresses = concat-map (\reply -> list/take 1 (string-words reply)) heard
+  assert-eq inner last (join " " (last-two addresses)))
+
+#[test]
+live-order: Unit -> [IO] List Check
+live-order () = on-servers [among-jobs, between-threads, a-burst, from-synths, live-mistakes]
+
+-- | Plugins' commands take their turn with other jobs.
+among-jobs: Pair -> [IO] List Check
+among-jobs (theirs, ours) = do
+  reset [theirs, ours]
+  _ <- pair/same (theirs, ours) [["/cmd report"]]
+  found <- together (theirs, ours) [
+    "/cmd relay a 7", "/b_alloc 0 8 1", "/cmd relay a 7", "/sync -5", "/b_alloc 0 9 1", "/cmd relay b", "/b_free 0",
+    "/cmd relay a 7", "/sync -6"]
+  _ <- pair/same (theirs, ours) [["/cmd report"]]
+  case found of
+    Ok _ -> [Pass "jobs"]
+    Err why -> [Fail "jobs" why]
+
+-- | A message can get to the other thread and be performed there before the function that
+-- sent it returns, so the order varies.
+between-threads: Pair -> [IO] List Check
+between-threads pair = all-of ["0", "1", "3"] (\count -> each (upto 4) (\omitted -> do
+  let command = fill "/cmd send % %" [count, int omitted]
+  _ <- notes Unordered pair [[command], []]
+  Pass command))
+
+a-burst: Pair -> [IO] List Check
+a-burst pair = do
+  _ <- notes ByThread pair [["/cmd send 0 0 1000"], []]
+  [Pass "a burst of messages"]
+
+from-synths: Pair -> [IO] List Check
+from-synths pair = each ["1", "2"] (\asks -> do
+  _ <- notes ByThread pair [[string/concat "/s_new commanded 1000 0 0 asks " asks], ["/n_free 1000"]]
+  Pass (string/concat "asks " asks))
+
+live-mistakes: Pair -> [IO] List Check
+live-mistakes pair = do
+  _ <- notes Together pair [[new], wrong]
+  [Pass "wrong commands"]
+
+#[test]
+live-with-nothing-to-clean-up: Unit -> [IO] Check
+live-with-nothing-to-clean-up () = with-ours "" (\ours -> do
+  heard <- ask ours ["/cmd relay a 7 8 0 {/cmd show 5}"]
+  assert-eq "replies" "/done a" (join "; " heard))

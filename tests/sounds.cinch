@@ -1,0 +1,448 @@
+-- Sound files that buffers come from and go to, compared with scsynth.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/list as list
+import data/option as option
+import data/path (from-string)
+import data/string as string
+import effect/fs as fs
+import effect/test (Check, Pass, Fail, assert, assert-eq)
+import effect/test/property (Gen, gen-element)
+import tests/harness/definition (received)
+import tests/harness/message (fill, int)
+import tests/harness/numbers (nat-to-i64, from-to, number, upto, whole)
+import tests/harness/pair (reset, compared, same)
+import tests/harness/property (for-any, lists)
+import tests/harness/random (advance, below)
+import tests/harness/score (score)
+import tests/harness/score as score
+import tests/harness/servers (
+  Server, Pair, with-pair, with-ours, tell, tell-together, ask, replies, heard-within, printed, quit, process-of,
+  folder-of, name-of)
+import tests/harness/sound (Sound, sound-file, write-sound, frames, sample, samples-in)
+import tests/harness/system (
+  all-of, each, give-up, now, own-folder, piece, quoted, read, read-text, sleep, succeed, write)
+import text/scan (join, string-contains, string-ends-with, string-split-on, string-starts-with, string-words)
+import word as word
+
+pair-of: Pair -> List Server
+pair-of (theirs, ours) = [theirs, ours]
+
+-- Files to read
+
+-- | How many frames and channels there are.
+type Shape = (I64, I64)
+
+files: List (String, Shape)
+files = [("mono.wav", (10, 1)), ("stereo.wav", (8, 2)), ("three.wav", (9, 3)), ("none.wav", (0, 1))]
+
+-- | Samples that say where they come from: 0.13 is from frame 1 of channel 3.
+counting: Shape -> List F32
+counting (count, channels) =
+  let value = \frame channel -> f64-to-f32 (div-f64 (number (word/add (word/mul frame 10) channel)) 100.0)
+  in concat-map (\frame -> list/map (value frame) (upto channels)) (upto count)
+
+make-sounds: [IO] String
+make-sounds = do
+  mine <- own-folder
+  let folder = string/concat mine "/sounds"
+  _ <- succeed (fill "mkdir %" [quoted folder])
+  _ <- each files (\(name, shape) -> case shape of
+    (_, channels) -> write-sound (string/concat-all [folder, "/", name]) 48000 channels (counting shape))
+  write-sound (string/concat folder "/slow.wav") 22050 1 (counting (10, 1))
+  write (string/concat folder "/text.wav") (string/to-bytes "not a sound")
+  folder
+
+-- What servers have
+
+-- | Require the first two buffers to be the same, and return their shapes.
+contents: Pair -> [IO] Result String (List Shape)
+contents pair = do
+  found <- compared pair [["/b_query 0 1"]]
+  case found of
+    Err why -> Err why
+    Ok heard -> do
+      let shapes = list/map shape-in heard
+      samples <- compared pair [concat-map everything (list/zip (upto 2) shapes)]
+      case samples of
+        Err why -> Err why
+        Ok _ -> Ok shapes
+
+-- | From `/b_info 0 10 1 48000.0`.
+shape-in: String -> Shape
+shape-in reply = case list/drop 2 (string-words reply) of
+  Cons count (Cons channels _) -> (whole count, whole channels)
+  _ -> (0, 0)
+
+everything: (I64, Shape) -> List String
+everything (buffer, (count, channels)) =
+  if word/gt count 0 then [fill "/b_getn % 0 %" [int buffer, int (word/mul count channels)]] else []
+
+-- | The files that a server has written. Some have the time in them.
+written: Server -> [IO] List (String, Bytes)
+written server = do
+  found <- fs/list (from-string (folder-of server))
+  case found of
+    Err _ -> give-up (string/concat "cannot list " (folder-of server))
+    Ok names -> each (list/sort names) (\name -> do
+      raw <- read (string/concat-all [folder-of server, "/", name])
+      (name, without-time raw))
+
+without-time: Bytes -> Bytes
+without-time raw =
+  let place = bytes/find-substring-from raw 0 (string/to-bytes "PEAK")
+  in if word/lt place 0 then raw
+    else
+      let after = word/add place 16
+      in build/concat [piece raw 0 (word/add place 12), piece raw after (word/sub (bytes/len-i64 raw) after)]
+
+-- | How the files of two servers differ.
+files-differ: Pair -> [IO] Option String
+files-differ (theirs, ours) = do
+  a <- written theirs
+  b <- written ours
+  let sizes = \all -> join ", " (list/map (\(name, raw) -> fill "% with % bytes" [name, int (bytes/len-i64 raw)]) all)
+  let equal = length-nat a == length-nat b && all (\((name, raw), (other, copy)) -> name == other && bytes/content-eq raw copy) (list/zip a b)
+  if equal then None else Some (fill "different files: % and %" [sizes a, sizes b])
+
+same-files: Pair -> [IO] Unit
+same-files pair = do
+  found <- files-differ pair
+  case found of
+    None -> ()
+    Some why -> give-up why
+
+-- | The files that servers have open, from a folder or their own, with a line for each server.
+open-files: String -> List Server -> [IO] String
+open-files folder servers = do
+  numbers <- each servers process-of
+  let own-ones = string/concat-all (list/map (\server -> fill "s|^%/||p; " [folder-of server]) servers)
+  succeed (fill "for p in %; do readlink /proc/$p/fd/* | sed -n '%s|^%/||p' | sort | tr '\\n' ' '; echo; done" [join " " numbers, own-ones, folder])
+
+-- Random commands
+
+-- | A command for one of the first two buffers, made from numbers below 60. The buffers have
+-- these shapes now. It isn't one of those that scsynth can't cope with, which are in the
+-- README.
+command: String -> List Shape -> List I64 -> String
+command folder shapes numbers =
+  let
+    pick = \place low high -> word/add low (remainder (nth 0 place numbers) (word/add (word/sub high low) 1))
+    text = \place low high -> int (pick place low high)
+    small = \place -> text place -2 12
+    buffer = int (pick 0 0 1)
+    size = nth (0, 0) (pick 0 0 1) shapes
+    file = nth ("", (0, 0)) (pick 1 0 5) (append files [("text.wav", (0, 0)), ("missing.wav", (0, 0))])
+  in case (size, file) of
+    ((count, channels), (name, (length, width))) ->
+      let
+        sound = fill "% '%/%'" [buffer, folder, name]
+        choices = \n -> join " " (list/map (\i -> text i 0 width) (from-to 8 (word/add 8 n)))
+        start = text 2 -1 (word/max (word/sub length 1) 0)
+        place = text 4 0 (word/sub count 1)
+        format = nth "" (pick 5 0 6) ["wav float", "aiff int16", "WAV int24", "raw float", "caf alaw", "next double", "flac int16"]
+        plain = [fill "/b_alloc % % %" [buffer, text 2 1 12, text 3 1 3], string/concat "/b_free " buffer, string/concat "/b_close " buffer, string/concat "/b_zero " buffer]
+        whole-files = [fill "/b_allocRead % % %" [sound, start, small 3], fill "/b_allocReadChannel % % % %" [sound, start, small 3, choices (pick 6 0 4)]]
+        parts = [
+          fill "/b_read % % % % %" [sound, small 2, small 3, place, text 7 0 1],
+          fill "/b_readChannel % % % % % %" [sound, small 2, small 3, place, text 7 0 1, choices channels],
+          fill "/b_write % out % % % %" [buffer, format, small 2, text 3 0 12, text 7 0 1]]
+        reads = if word/gt length 0 || word/eq width 0 then append whole-files whole-files else []
+        kinds = list/concat [plain, reads, if word/gt count 0 then append parts parts else []]
+      in nth "" (pick 13 0 (word/sub (nat-to-i64 (length-nat kinds)) 1)) kinds
+
+nth: forall a. a -> I64 -> List a -> a
+nth otherwise i items = case items of
+  Nil -> otherwise
+  Cons x others -> if word/le i 0 then x else nth otherwise (word/sub i 1) others
+
+remainder: I64 -> I64 -> I64
+remainder a b = word/sub a (word/mul (word/div a b) b)
+
+steps: Gen (List (List I64))
+steps = lists 1 5 (lists 14 14 (gen-element (upto 60)))
+
+-- | What is in the buffers and the files after each command, and which files are open.
+#[test]
+random-commands-for-sounds: Unit -> [IO] Check
+random-commands-for-sounds () = with-pair "" (\pair -> do
+  folder <- make-sounds
+  for-any steps (\_ -> "with sounds") (\choices -> do
+    reset (pair-of pair)
+    _ <- succeed (string/concat "rm -f" (string/concat-all (list/map (\server -> string/concat-all [" ", quoted (folder-of server), "/out"]) (pair-of pair))))
+    start <- contents pair
+    case start of
+      Err why -> Some why
+      Ok shapes -> carry-out pair folder choices shapes []))
+
+carry-out: Pair -> String -> List (List I64) -> List Shape -> List String -> [IO] Option String
+carry-out pair folder choices shapes before = case choices of
+  Nil -> None
+  Cons numbers others -> do
+    let message = command folder shapes numbers
+    found <- after-one pair folder message
+    case found of
+      Err why -> Some (join "\n" (reverse (why : message : before)))
+      Ok after -> carry-out pair folder others after (message : before)
+
+-- | The shapes of the buffers after a command, if everything is the same.
+after-one: Pair -> String -> String -> [IO] Result String (List Shape)
+after-one pair folder message = do
+  said <- compared pair [[message]]
+  found <- contents pair
+  opened <- open-files folder (pair-of pair)
+  different <- files-differ pair
+  case (said, different, string-split-on "\n" opened) of
+    (Err why, _, _) -> Err why
+    (_, Some why, _) -> Err why
+    (_, _, Cons a (Cons b _)) | a /= b -> Err (fill "scsynth has % open, and sccinch has %" [a, b])
+    _ -> found
+
+-- Chosen commands
+
+#[test]
+chosen-commands-for-sounds: Unit -> [IO] List Check
+chosen-commands-for-sounds () = with-pair "" (\pair -> do
+  folder <- make-sounds
+  all-of [sample-rates folder, loud-samples, an-open-file, answers folder] (\test -> do
+    reset (pair-of pair)
+    test pair))
+
+-- | A buffer has the rate of the file that was read last, whether or not there was anything
+-- to read.
+sample-rates: String -> Pair -> [IO] List Check
+sample-rates folder pair = do
+  let slow = fill "'%/slow.wav'" [folder]
+  heard <- same pair [[string/concat "/b_allocRead 0 " slow], ["/b_query 0"], ["/b_zero 0"], ["/b_write 0 out wav float"], ["/b_query 0"]]
+  same-files pair
+  _ <- same pair [["/b_alloc 0 5 1"], ["/b_query 0"]]
+  _ <- each ["0", "10"] (\start -> same pair [["/b_alloc 0 5 1"], [fill "/b_read 0 % %" [slow, start]], ["/b_query 0"]])
+  [assert-eq "sample rates" "/b_info 0 10 1 22050.0; /b_info 0 10 1 22050.0" (join "; " (filter (string-starts-with "/b_info") heard))]
+
+-- | Those beyond 1 and -1 are clipped if the file has integers.
+loud-samples: Pair -> [IO] List Check
+loud-samples pair = each ["int8", "uint8", "int16", "int24", "int32", "float", "double"] (\samples -> do
+  let loud = "0.0 0.1 0.9 1.0 1.0001 1.5 40000.0 -0.9 -1.0 -1.0001 -2.0 1e-5"
+  _ <- same pair [[fill "/b_alloc 0 12 1 {/b_setn 0 0 12 %}" [loud]], [fill "/b_write 0 out aiff %" [samples]]]
+  same-files pair
+  Pass (string/concat "loud samples as " samples))
+
+-- | The same path twice, in one buffer or in two.
+an-open-file: Pair -> [IO] List Check
+an-open-file pair = all-of [("0", "3", "5"), ("0", "5", "3"), ("1", "3", "5"), ("1", "5", "3")] (\(buffer, count, more) -> each ["0", "1"] (\stays -> do
+  reset (pair-of pair)
+  let again = fill "/b_write % out wav float % 0 %" [buffer, more, stays]
+  _ <- same pair [["/b_alloc 0 9 1", "/b_alloc 1 9 1"], [fill "/b_write 0 out wav float % 0 1" [count]], [again]]
+  same-files pair
+  _ <- same pair [["/b_close 0"], ["/b_close 1"]]
+  same-files pair
+  Pass (string/concat "to an open file: " again)))
+
+-- | Completion messages, and failures that a client hears about even if it has turned off
+-- reports of errors.
+answers: String -> Pair -> [IO] List Check
+answers folder pair = do
+  let mono = fill "'%/mono.wav'" [folder]
+  let missing = fill "'%/missing.wav'" [folder]
+  _ <- same pair [[fill "/b_allocRead 0 % 2 3 {/b_query 0}" [mono]], [fill "/b_allocRead 0 % 0 0 {/b_query 0}" [missing]]]
+  _ <- same pair [[fill "/b_allocReadChannel 0 % 0 0 0 {/b_query 0}" [mono]], ["/b_read 0"]]
+  _ <- same pair [[fill "/b_read 0 % 0 -1 0 1 {/b_query 0}" [mono]], ["/b_close 0 {/b_query 0}"]]
+  _ <- same pair [["/b_write 0 then wav float -1 0 0 {/b_query 0}"], ["/b_write 0 nowhere/out wav float -1 0 0 {/b_query 0}"]]
+  let wrong = [string/concat "/b_read 0 " missing, "/b_write 0 nowhere/out"]
+  _ <- same pair ["/error 0" : wrong, ["/error 1"]]
+  _ <- each (pair-of pair) (\server -> tell-together server ("/error -1" : wrong))
+  _ <- same pair [[]]
+  [Pass "answers"]
+
+-- | A server that quits closes its files, so that they say how long they are.
+#[test]
+open-files-are-finished: Unit -> [IO] List Check
+open-files-are-finished () = with-pair "" (\pair -> each (pair-of pair) (\server -> do
+  _ <- ask server ["/b_alloc 0 100 1", "/b_write 0 out wav float -1 0 1"]
+  _ <- quit server []
+  sound <- sound-file (string/concat (folder-of server) "/out")
+  assert-eq (name-of server) "100" (int (frames sound))))
+
+-- Playing
+
+-- | Samples from -1 to 1.
+noise: I64 -> I64 -> List F32 -> List F32
+#[decreases(count)]
+noise seed count found =
+  if word/gt count 0 then
+    noise (advance seed) (word/sub count 1) (f64-to-f32 (sub-f64 (div-f64 (number (below seed 65536)) 32768.0) 1.0) : found)
+  else found
+
+-- | They play a buffer, a file from the disk, and a file at another speed.
+players: String
+players = received """
+  def whole
+  Out.ar(0, PlayBuf.ar/2(0, BufRateScale.kr(0), 1, 0, 1, 0))
+
+  def disk(buffer = 1, loop = 0)
+  Out.ar(2, DiskIn.ar/2(buffer, loop))
+
+  def speed(buffer = 2, rate = 0.75)
+  Out.ar(4, VDiskIn.ar(buffer, rate, 1, 9))
+  """
+
+-- | Files that are longer than the buffers that they are played through.
+#[test]
+playing: Unit -> [IO] List Check
+playing () = do
+  mine <- own-folder
+  let samples = noise 1 40000 []
+  write-sound (string/concat mine "/stereo.wav") 44100 2 samples
+  write-sound (string/concat mine "/mono.wav") 48000 1 (list/take 30000 samples)
+  let cue = \buffer channels name start ->
+        fill "/b_alloc % 8192 % {/b_read % '%/%.wav' % 8192 0 1}" [buffer, channels, buffer, mine, name, start]
+  each ["0.0", "1.0"] (\loop -> do
+    heard <- score/same (score 5 1.0 [
+      (0.0, [players, fill "/b_allocRead 0 '%/stereo.wav' 100 15000" [mine], cue "1" "2" "stereo" "0", cue "2" "1" "mono" "500"]),
+      (0.01, ["/s_new whole 1000 0 0", string/concat "/s_new disk 1001 0 0 loop " loop]),
+      (0.02, ["/s_new speed 1002 0 0"]),
+      (0.9, ["/n_free 1001", "/b_close 1"])])
+    assert (string/concat "every channel has something with loop " loop) (all (has-sound heard) (upto 5)))
+
+has-sound: Sound -> I64 -> Bool
+has-sound sound channel = any (\frame -> not (feq-f32 (sample sound frame channel) 0.0)) (from-to 2400 2500)
+
+-- Recording
+
+-- | Play a definition that writes buffer 1 to a file.
+recorded: Server -> String -> String -> String -> F64 -> [IO] Unit
+recorded server definition file samples seconds = do
+  _ <- ask server [received (string/concat "def recorder\n" definition), "/b_alloc 1 8192 1"]
+  _ <- ask server [fill "/b_write 1 % wav % 0 0 1" [file, samples]]
+  _ <- ask server ["/s_new recorder 1000 0 0"]
+  sleep seconds
+  _ <- ask server ["/n_free 1000"]
+  -- DiskOut has a thread of its own that does the writing.
+  sleep 0.05
+  _ <- ask server ["/b_close 1", "/d_free recorder"]
+  ()
+
+#[test]
+recording: Unit -> [IO] List Check
+recording () = with-ours "" (\ours -> do
+  mine <- own-folder
+  -- A file goes through DiskIn and DiskOut at the same time, without a sample missing.
+  write-sound (string/concat mine "/count.wav") 48000 1 (list/map (\i -> f64-to-f32 (number i)) (from-to 1 48001))
+  _ <- ask ours [fill "/b_alloc 0 8192 1 {/b_read 0 '%/count.wav' 0 8192 0 1}" [mine]]
+  recorded ours "DiskOut.ar/1(1, DiskIn.ar(0, 0))" "copy" "float" 0.6
+  copy <- sound-file (string/concat (folder-of ours) "/copy")
+  recorded ours "DiskOut.ar/1(1, DC.ar(1.5))" "loud" "int16" 0.1
+  _ <- ask ours ["/b_allocRead 1 loud"]
+  loud <- ask ours ["/b_getn 1 0 1000"]
+  let next-ones = list/zip (upto (frames copy)) (samples-in copy)
+  -- 32767 / 32768
+  let highest = join " " (list/map (\_ -> "0.9999695") (upto 1000))
+  [
+    assert (string/concat "how much there is: " (int (frames copy))) (word/gt (frames copy) 16384),
+    assert "every sample is there" (all (\(i, x) -> feq-f32 x (f64-to-f32 (number (word/add i 1)))) next-ones),
+    assert-eq "loud samples" (string/concat "/b_setn 1 0 1000 " highest) (join "; " loud)])
+
+-- | DiskIO has the host's lock while it uses the control side's record of a buffer, so the
+-- record can't change then. The server still answers its clients.
+#[test]
+lock: Unit -> [IO] List Check
+lock () = with-ours "" (\ours -> do
+  _ <- ask ours ["/b_alloc 0 100 1"]
+  _ <- ask ours ["/b_gen 0 hold 0.3"]
+  start <- now
+  tell ours ["/b_alloc 0 200 1", "/b_query 0"]
+  early <- heard-within 0.1 ours
+  late <- replies ours
+  time <- now
+  shape <- ask ours ["/b_query 0"]
+  text <- printed ours
+  [
+    assert-eq "while it has the lock" "/b_info 0 100 1 48000.0" (join "; " early),
+    assert-eq "afterwards" "/done /b_alloc 0" (join "; " late),
+    assert "how long that took" (fgt-f64 (sub-f64 time start) 0.25),
+    assert-eq "the new shape" "/b_info 0 200 1 48000.0" (join "; " shape),
+    assert text (string-contains "the record stayed the same" text)])
+
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+
+#[test]
+sounds-on-purpose: Unit -> [IO] List Check
+sounds-on-purpose () = with-ours "" (\ours -> do
+  folder <- make-sounds
+  all-of [nothing-to-read, read-to-nowhere, wrong-channels, choices-of-channels, failing-to-write, tables, small-ones] (\test -> test folder ours))
+
+-- | Require some answers to some messages, once a buffer has been made.
+answered: Server -> String -> List String -> List String -> [IO] Check
+answered ours start messages expected = do
+  _ <- ask ours [start]
+  heard <- ask ours messages
+  assert-eq (join "; " messages) (join "; " expected) (join "; " heard)
+
+nothing-to-read: String -> Server -> [IO] List Check
+nothing-to-read folder ours = do
+  check <- answered ours "/b_alloc 0 5 1" [fill "/b_allocRead 0 '%/mono.wav' 10" [folder]] ["/done /b_allocRead 0"]
+  shape <- ask ours ["/b_query 0"]
+  [check, assert (join "; " shape) (all (string-starts-with "/b_info 0 0 0 ") shape)]
+
+read-to-nowhere: String -> Server -> [IO] List Check
+read-to-nowhere folder ours = all-of ["-1", "5", "6"] (\place -> do
+  check <- answered ours "/b_alloc 0 5 1 {/b_fill 0 0 5 0.5}" [fill "/b_read 0 '%/mono.wav' 0 -1 % 1" [folder, place]] ["/done /b_read 0"]
+  after <- answered ours "/sync 0" ["/b_query 0", "/b_getn 0 0 5"] ["/b_info 0 5 1 48000.0", "/b_setn 0 0 5 0.5 0.5 0.5 0.5 0.5"]
+  opened <- open-files folder [ours]
+  [check, after, assert-eq "open files" "\n" opened])
+
+-- | The first of these is for a buffer that has no memory.
+wrong-channels: String -> Server -> [IO] List Check
+wrong-channels folder ours = each [
+  ("/b_read 1", "'%/mono.wav'", "1"), ("/b_readChannel 0", "'%/stereo.wav' 0 -1 0 0 0 1", "0"), ("/b_allocReadChannel 0", "'%/stereo.wav' 0 0 -1", "0")] (\(start, others, buffer) -> do
+    _ <- ask ours ["/b_alloc 0 5 1", "/b_free 1"]
+    heard <- ask ours [string/concat-all [start, " ", fill others [folder]]]
+    shape <- ask ours ["/b_query 0"]
+    let address = string/concat-all (list/take 1 (string-words start))
+    let is-right = \fail -> string-starts-with (fill "/fail % " [address]) fail && string-contains "hannel" fail && string-ends-with (string/concat " " buffer) fail
+    assert (join "; " (append heard shape)) (length-nat heard == 1 && all is-right heard && shape == ["/b_info 0 5 1 48000.0"]))
+
+-- | A channel's number can be a float.
+choices-of-channels: String -> Server -> [IO] List Check
+choices-of-channels folder ours = do
+  check <- answered ours (fill "/b_allocReadChannel 0 '%/three.wav' 0 0 1.0" [folder]) ["/b_query 0", "/b_getn 0 0 9"] ["/b_info 0 9 1 48000.0", "/b_setn 0 0 9 0.01 0.11 0.21 0.31 0.41 0.51 0.61 0.71 0.81"]
+  [check]
+
+-- | A file that is there already isn't emptied.
+failing-to-write: String -> Server -> [IO] List Check
+failing-to-write folder ours = do
+  let file = string/concat folder "/precious"
+  write file (string/to-bytes "precious")
+  _ <- ask ours ["/b_alloc 0 5 1"]
+  heard <- ask ours [fill "/b_write 0 '%' aiff vorbis" [file]]
+  text <- read-text file
+  unknown <- answered ours "/sync 0" [fill "/b_write 0 '%' mp4 float" [file]] ["/fail /b_write 'unknown sound file format mp4 with samples float'"]
+  full <- answered ours "/sync 0" ["/b_write 0 /dev/full raw float"] ["/fail /b_write 'File '/dev/full' could not be written: System error : No space left on device.\n' 0"]
+  [assert (join "; " heard) (any (string-contains "Format not recognised") heard), assert-eq "the file" "precious" text, unknown, full]
+
+-- | Loud samples in formats that have a table.
+tables: String -> Server -> [IO] List Check
+tables _ ours = each ["mulaw", "alaw"] (\samples -> do
+  made <- each ["1.0 -1.0", "1.5 -2.0", "40000.0 -1e30", "inf -inf"] (\loud -> do
+    _ <- ask ours [fill "/b_alloc 0 3 1 {/b_setn 0 0 3 % 0.25}" [loud]]
+    _ <- ask ours [fill "/b_write 0 table wav %" [samples]]
+    raw <- read (string/concat (folder-of ours) "/table")
+    without-time raw)
+  assert samples (all (\(a, b) -> bytes/content-eq a b) (list/zip made (list/drop 1 made))))
+
+small-ones: String -> Server -> [IO] List Check
+small-ones folder ours = do
+  -- A written file has the buffer's rate.
+  _ <- ask ours ["/b_alloc 0 10 1", fill "/b_read 0 '%/slow.wav'" [folder], "/b_write 0 slow wav float", "/b_free 0"]
+  rate <- answered ours "/b_allocRead 0 slow" ["/b_query 0"] ["/b_info 0 10 1 22050.0"]
+  empty <- answered ours "/b_alloc 0 5 1 <> 22050.0" ["/b_query 0"] ["/b_info 0 5 1 22050.0"]
+  -- Writing can't start before the buffer does.
+  _ <- ask ours ["/b_alloc 0 5 1 {/b_fill 0 0 5 0.5}"]
+  _ <- ask ours ["/b_write 0 early wav float -1 -3"]
+  early <- sound-file (string/concat (folder-of ours) "/early")
+  -- The arguments before a completion message can all be left out.
+  short <- each ["/b_allocRead 0 '%/mono.wav' {/b_query 0}", "/b_read 0 '%/mono.wav' 0 {/b_query 0}"] (\message -> do
+    heard <- ask ours [fill message [folder]]
+    assert (join "; " heard) (elem "/b_info 0 10 1 48000.0" heard))
+  append [rate, empty, assert "from before the start" (word/eq (frames early) 5 && all (\x -> feq-f32 x 0.5) (samples-in early))] short

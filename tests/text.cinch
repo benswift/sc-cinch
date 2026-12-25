@@ -1,0 +1,61 @@
+-- What the live servers print, compared with each other.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, assert-eq)
+import effect/test/property (Gen, gen-map, gen-one-of)
+import tests/harness/definition (received)
+import tests/harness/message (fill)
+import tests/harness/pair (reset, compared, same)
+import tests/harness/property (for-any, both, one-of, phrase, lists)
+import tests/harness/servers (Server, Pair, with-pair, with-ours, tell-together, ask, printed)
+import tests/harness/system (each)
+
+#[test]
+messages-as-text: Unit -> [IO] Check
+messages-as-text () = with-pair "" (\(theirs, ours) -> do
+  let pair = (theirs, ours)
+  _ <- same pair [["/dumpOSC 1"], ["/c_set 1 2.5", "/c_get", "/n_set 0 freq [1e-7 c1 2] 123456789.0 <616263>"]]
+  _ <- each [theirs, ours] (\server -> tell-together server ["/c_set 1 1", "/c_get 1"])
+  _ <- same pair [["/dumpOSC 0"]]
+  Pass "the same text")
+
+-- | Numbers by their bits, so many hexadecimal digits long.
+bits: Nat -> Gen String
+bits digits = gen-map (\parts -> string/concat "#" (string/concat-all parts)) (lists digits digits (one-of "0 1 2 3 4 5 6 7 8 9 a b c d e f"))
+
+-- | Numbers that people write, and some that are hard to print.
+singles: Gen String
+singles = gen-one-of [
+  bits 8,
+  one-of "0.0 -0.0 1.0 -1.0 0.1 0.5 2.5 100.0 440.0 1e-5 99999.0 100000.0 999999.0 1e6 1234567.0 1e10 1e-45 1.1754944e-38 3.4028235e38 inf -inf nan"]
+
+doubles: Gen String
+doubles = gen-one-of [
+  bits 16,
+  one-of "#0000000000000000 #8000000000000000 #3ff0000000000000 #3fb999999999999a #4059000000000000 #412e847e00000000 #0000000000000001 #7fefffffffffffff #7ff0000000000000 #fff0000000000000 #7ff8000000000000"]
+
+#[test]
+numbers-as-text: Unit -> [IO] Check
+numbers-as-text () = with-pair "" (\(theirs, ours) -> do
+  let zeros = list/map (\_ -> "0") (list/replicate 32 ())
+  let wide = received (fill "def wide(values = [%])\nOut.ar(0, DC.ar(0))" [string/join zeros ", "])
+  for-any (both (phrase (list/replicate 32 singles)) (gen-map (\xs -> string/join xs " ") (lists 0 32 doubles)))
+    (\(some, others) -> string/concat-all [some, "\n", others]) (\(some, others) -> do
+      reset [theirs, ours]
+      found <- compared (theirs, ours) [
+        [wide], ["/s_new wide 1000 0 0", string/concat "/n_setn 1000 0 32 " some], ["/g_dumpTree 0 1"],
+        ["/dumpOSC 1"], [fill "/clearSched % %" [some, others]], ["/dumpOSC 0"]]
+      case found of
+        Ok _ -> None
+        Err why -> Some why))
+
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+
+#[test]
+trees-while-nothing-runs: Unit -> [IO] Check
+trees-while-nothing-runs () = with-ours "" (\ours -> do
+  _ <- ask ours ["/n_run 0 0", "/g_new 100 0 0"]
+  _ <- ask ours ["/g_dumpTree 0 0", "/g_dumpTree 100 0"]
+  text <- printed ours
+  assert-eq "both trees" "NODE TREE Group 0\n   100 group\nNODE TREE Group 100\n" text)

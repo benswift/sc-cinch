@@ -1,0 +1,459 @@
+-- scsynth and sccinch as servers, with a sound card that doesn't exist.
+--
+-- A test has a sound card and servers of its own. JACK has places for eight servers on a
+-- computer, so only a few tests can have one at the same time, and the others wait. That goes
+-- for everything that a user runs, such as the tests of two copies of the project.
+--
+-- A test can be killed at any time, and then all of its servers have to go too.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/list as list
+import data/path (from-string)
+import data/string as string
+import effect/net as net
+import effect/net (UdpSocket)
+import effect/process as process
+import effect/process (Child)
+import files (with-c-string)
+import osc as osc
+import tests/harness/message (encoded, fill, int, shown)
+import tests/harness/system (
+  each, give-up, lenient, now, own-folder, own-number, piece, quoted, read, read-text, setting, shell, sleep, write)
+import text/binary (u32, u64, BigEndian)
+import text/scan (join, string-split-on, string-starts-with)
+import word as word
+
+export Server, Pair, with-pair, with-pair-in, with-ours, with-timed-pair, another
+export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within
+export printed, skip-printed, quit, is-running, process-of, folder-of, name-of
+
+foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
+foreign import ccall "close" c-close: I32 -> [IO] I32
+foreign import ccall "flock" c-flock: I32 -> I32 -> [IO] I32
+
+-- | A server that is running, and a client of it.
+data Server = {
+  name: String,
+  -- | Where it writes a file that has no folder in its name.
+  folder: String,
+  child: Child,
+  socket: UdpSocket,
+  port: U64,
+  -- | A file that says how much of what it printed has been read.
+  seen: String
+}
+
+-- | scsynth, and then sccinch.
+type Pair = (Server, Server)
+
+folder-of: Server -> String
+folder-of server = server.folder
+
+name-of: Server -> String
+name-of server = server.name
+
+-- | How many seconds a server can take to answer.
+patience: F64
+patience = 10.0
+
+-- | To read and write, and to make the file if there is none.
+open-flags: I32
+open-flags = 66
+
+-- | To close a file on `exec` too.
+close-on-exec: I32
+close-on-exec = 524288
+
+must-work: forall e a. Nonempty a => String -> Result e a -> [IO] a
+must-work what result = case result of
+  Ok x -> x
+  Err _ -> give-up (string/concat "cannot " what)
+
+-- Starting and stopping
+
+-- | A server that starts disturbs others that are starting too, and their clients, so only
+-- one test at a time does this.
+alone: forall a. [IO] a -> [IO] a
+alone action = do
+  file <- lock-file "start" (wrapping-add-i32 open-flags close-on-exec)
+  _ <- c-flock file 2
+  result <- action
+  _ <- c-close file
+  result
+
+lock-file: String -> I32 -> [IO] I32
+lock-file name flags = do
+  folder <- setting "XDG_RUNTIME_DIR" "/tmp"
+  with-c-string (string/concat-all [folder, "/sccinch-", name, ".lock"]) (\path -> c-open path flags 420)
+
+-- | Wait for one of the places for sound cards, and return its number. The programs that the
+-- test starts have the lock's file too, so the place is free when they have all ended. This
+-- has to come before `alone`, which a test needs to give up its card.
+#[diverges]
+take-place: Nat -> [IO] Nat
+take-place number = do
+  file <- lock-file (string/concat "place-" (string/from-nat number)) open-flags
+  -- 6 is for a lock that nobody else has, without waiting for it.
+  status <- c-flock file 6
+  if status == 0 then number else do
+    _ <- c-close file
+    sleep 0.005
+    take-place (if number == 5 then 1 else number + 1)
+
+data Card = {
+  child: Child,
+  name: String
+}
+
+run-in: String -> String -> [IO] Child
+run-in folder line = do
+  started <- process/spawn (Some (from-string folder)) (process/command (from-string "/bin/sh") ["-c", line])
+  must-work "start a program" started
+
+-- | The start of a command that gets a signal when this test ends, even if that happens
+-- before it asks for one.
+until-the-end: String -> [IO] String
+until-the-end signal = do
+  number <- own-number
+  fill "setpriv --pdeathsig % sh -c '[ \"$PPID\" = \"$0\" ] && exec \"$@\"' %" [signal, int number]
+
+environment: String -> String
+environment name = fill
+  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:$SC_ROOT/lib:$SC_ROOT/lib/x86_64-linux-gnu"
+  [name]
+
+-- | The start of every command: where the project and JACK are.
+places: [IO] String
+places = do
+  (_, root) <- shell "printf %s \"$PWD\""
+  string/concat-all ["root=", quoted root, "; if [ -d $root/.work/jack ]; then jack=$root/.work/jack/usr; else jack=/usr; fi; "]
+
+-- | JACK without any hardware, and with a number of frames in each period. A client gets five
+-- seconds to answer, in case the machine is busy. JACK has a list of servers, and one that is
+-- killed stays there until another has its name, so the name comes from the test's place.
+start-card: String -> Nat -> I64 -> [IO] Card
+start-card folder place period = do
+  start <- places
+  bound <- until-the-end "TERM"
+  let name = string/concat "sccinch-" (string/from-nat place)
+  let line = string/concat start (fill
+        "% exec % $jack/bin/jackd -n % -r -t 5000 -d dummy -r 48000 -p % >card.log 2>&1"
+        [environment name, bound, name, int period])
+  child <- run-in folder line
+  let ready = string/concat start (fill
+        "cd %; for i in $(seq 3000); do if [ \"$(% $jack/bin/jack_wait -s % -c 2>/dev/null)\" = running ]; then exit 0; fi; sleep 0.01; done; cat card.log; exit 1"
+        [quoted folder, environment name, name])
+  (status, output) <- shell ready
+  if status == 0 then Card { child, name } else give-up (string/concat "JACK did not start\n" output)
+
+free-port: [IO] U64
+free-port = do
+  opened <- net/udp-bind "127.0.0.1" 0
+  probe <- must-work "open a socket" opened
+  found <- net/udp-addr probe
+  address <- must-work "read a socket's address" found
+  outcome <- net/udp-close probe
+  ignore outcome
+  case reverse (string-split-on ":" address) of
+    Cons number _ -> saturating-f64-to-u64 (f64-from-decimal (string/to-bytes number))
+    Nil -> give-up address
+
+start-server: String -> Card -> String -> String -> String -> String -> [IO] Server
+start-server folder card name program variables options = do
+  start <- places
+  port <- free-port
+  bound <- until-the-end "KILL"
+  let line = string/concat start (fill
+        "mkdir % && cd % && exec env % % % stdbuf -oL % -u % -U $SC_ROOT/lib/SuperCollider/plugins:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
+        [name, name, environment card.name, variables, bound, program, string/from-u64 port, options, name])
+  -- For tools/test.sh, which tidies up after a server that was killed.
+  write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
+  child <- run-in folder line
+  socket <- client-socket
+  let inside = string/concat-all [folder, "/", name]
+  let seen = string/concat inside ".seen"
+  write seen (string/to-bytes "0")
+  Server { name, folder = inside, child, socket, port, seen }
+
+client-socket: [IO] UdpSocket
+client-socket = do
+  opened <- net/udp-bind "127.0.0.1" 0
+  must-work "open a socket" opened
+
+-- | Wait until a server answers. It can get more than one of these questions at once.
+#[diverges]
+wait-for: F64 -> Server -> [IO] Unit
+wait-for latest server = do
+  tell server ["/status"]
+  found <- next-within 0.01 server
+  time <- now
+  if maybe False (string-starts-with "/status.reply") found then do
+      _ <- replies server
+      _ <- printed server
+      ()
+    else if flt-f64 time latest then wait-for latest server
+    else do
+      text <- printed server
+      give-up (string/concat-all [server.name, " did not answer\n", text])
+
+-- | Another client of the same server.
+another: Server -> [IO] Server
+another server = do
+  socket <- client-socket
+  number <- unique
+  let seen = string/concat server.seen (int number)
+  write seen (string/to-bytes "0")
+  let other = Server { name = server.name, folder = server.folder, child = server.child, socket, port = server.port, seen }
+  _ <- printed other
+  other
+
+stop: Server -> [IO] Unit
+stop server = do
+  still <- is-running server
+  if still then tell server ["/quit"] else ()
+  outcome <- process/child-wait server.child
+  ignore outcome
+  ()
+
+stop-card: Card -> [IO] Unit
+stop-card card = do
+  outcome <- process/child-kill card.child 15
+  ignore outcome
+  outcome <- process/child-wait card.child
+  ignore outcome
+  ()
+
+is-running: Server -> [IO] Bool
+is-running server = do
+  number <- process-of server
+  (status, _) <- shell (fill "{ read -r _ _ state _ </proc/%/stat; } 2>/dev/null && [ \"$state\" != Z ]" [number])
+  status == 0
+
+-- | The number of a server's process.
+process-of: Server -> [IO] String
+process-of server = do
+  found <- process/child-pid server.child
+  number <- must-work "find a server's process" found
+  string/from-u64 number
+
+theirs: String
+theirs = "$SC_ROOT/bin/scsynth"
+
+ours: String
+ours = "${SCCINCH:-$root/.work/sccinch}"
+
+-- | Both servers with some options, on one sound card.
+with-pair: forall a. String -> (Pair -> [IO] a) -> [IO] a
+with-pair options body = on-card 64 "" options body
+
+-- | The same with some variables, such as `NAME=value`.
+with-pair-in: forall a. String -> String -> (Pair -> [IO] a) -> [IO] a
+with-pair-in variables options body = on-card 64 variables options body
+
+-- | With a longer period, JACK doesn't have to skip any when the computer is busy.
+with-timed-pair: forall a. (Pair -> [IO] a) -> [IO] a
+with-timed-pair body = on-card 512 "" "" body
+
+on-card: forall a. I64 -> String -> String -> (Pair -> [IO] a) -> [IO] a
+on-card period variables options body = do
+  place <- take-place 1
+  folder <- own-folder
+  (card, pair) <- alone (do
+    card <- start-card folder place period
+    first <- start-server folder card "scsynth" theirs variables options
+    second <- start-server folder card "sccinch" ours variables options
+    time <- now
+    wait-for (add-f64 time patience) first
+    wait-for (add-f64 time patience) second
+    (card, (first, second)))
+  result <- body pair
+  case pair of
+    (first, second) -> do
+      stop first
+      stop second
+  alone (stop-card card)
+  result
+
+-- | Only sccinch.
+with-ours: forall a. String -> (Server -> [IO] a) -> [IO] a
+with-ours options body = do
+  place <- take-place 1
+  folder <- own-folder
+  (card, server) <- alone (do
+    card <- start-card folder place 64
+    server <- start-server folder card "sccinch" ours "" options
+    time <- now
+    wait-for (add-f64 time patience) server
+    (card, server))
+  result <- body server
+  stop server
+  alone (stop-card card)
+  result
+
+-- Talking
+
+send: Server -> Bytes -> [IO] Unit
+send server packet = do
+  outcome <- net/udp-send-to server.socket "127.0.0.1" server.port packet
+  ignore outcome
+  ()
+
+-- | Send messages one by one.
+tell: Server -> List String -> [IO] Unit
+tell server messages = case messages of
+  Nil -> ()
+  Cons m others -> do
+    packet <- encoded m
+    send server packet
+    tell server others
+
+-- | Send messages to be carried out together, straight away.
+tell-together: Server -> List String -> [IO] Unit
+tell-together server messages = do
+  packets <- each messages encoded
+  send server (bundle 1 packets)
+
+-- | Send messages to be carried out together at a time since 1970.
+tell-at: Server -> F64 -> List String -> [IO] Unit
+tell-at server seconds messages = do
+  packets <- each messages encoded
+  -- OSC counts from 1900.
+  send server (bundle (saturating-f64-to-u64 (mul-f64 (add-f64 seconds 2208988800.0) 4294967296.0)) packets)
+
+-- | A bundle for a time in OSC's units, in which 1 is straight away.
+bundle: U64 -> List Bytes -> Bytes
+bundle time packets =
+  let sized = \packet -> build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
+  in build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] (list/map sized packets))
+
+-- | The next thing that a server says, if it does within some time.
+next-within: F64 -> Server -> [IO] Option String
+next-within seconds server = do
+  outcome <- net/udp-set-read-timeout server.socket (saturating-f64-to-u64 (add-f64 (mul-f64 seconds 1000.0) 1.0))
+  ignore outcome
+  found <- net/udp-recv-from-timeout server.socket 65536
+  case found of
+    Err _ -> None
+    Ok (_, raw) -> case osc/packet raw of
+      Ok p -> Some (join "; " (list/map shown (osc/messages p)))
+      Err _ -> give-up (string/concat server.name " sent something that isn't a message")
+
+-- | What a server says within some time.
+heard-within: F64 -> Server -> [IO] List String
+heard-within seconds server = do
+  start <- now
+  heard-until (add-f64 start seconds) server
+
+#[diverges]
+heard-until: F64 -> Server -> [IO] List String
+heard-until latest server = do
+  time <- now
+  if fge-f64 time latest then []
+    else do
+      found <- next-within (sub-f64 latest time) server
+      case found of
+        None -> []
+        Some m -> do
+          others <- heard-until latest server
+          m : others
+
+-- | A number that is new every time, and is no node's or buffer's.
+unique: [IO] I64
+unique = do
+  time <- now
+  word/add 1000000000 (word/and (saturating-f64-to-i64 (mul-f64 time 1.0e6)) 1073741823)
+
+sync: Server -> [IO] I64
+sync server = do
+  number <- unique
+  tell server [string/concat "/sync " (int number)]
+  number
+
+-- | What a server says before it answers a `/sync`.
+#[diverges]
+until-synced: Server -> I64 -> [IO] List String
+until-synced server number = do
+  found <- next-within patience server
+  case found of
+    None -> do
+      text <- printed server
+      give-up (string/concat-all [server.name, " stopped answering\n", text])
+    Some m ->
+      if m == string/concat "/synced " (int number) then []
+      else do
+        others <- until-synced server number
+        m : others
+
+-- | Everything that each server has to say about what it was sent before this. scsynth has
+-- more than one queue for what it sends, so its answer to the first `/sync` can overtake
+-- something.
+replies-from-all: List Server -> [IO] List (List String)
+replies-from-all servers = do
+  first <- round-of-syncs servers
+  second <- round-of-syncs servers
+  list/zip-with append first second
+
+round-of-syncs: List Server -> [IO] List (List String)
+round-of-syncs servers = do
+  numbers <- each servers sync
+  each (list/zip servers numbers) (\(server, number) -> until-synced server number)
+
+replies: Server -> [IO] List String
+replies server = do
+  found <- replies-from-all [server]
+  list/concat found
+
+ask: Server -> List String -> [IO] List String
+ask server messages = do
+  tell server messages
+  replies server
+
+-- | The same, with a single `/sync`.
+ask-once: Server -> List String -> [IO] List String
+ask-once server messages = do
+  tell server messages
+  number <- sync server
+  until-synced server number
+
+-- | What a server has printed since the last time.
+printed: Server -> [IO] String
+printed server = do
+  raw <- read (string/concat server.folder ".log")
+  seen <- read-text server.seen
+  let before = saturating-f64-to-i64 (f64-from-decimal (string/to-bytes seen))
+  let size = bytes/len-i64 raw
+  write server.seen (string/to-bytes (int size))
+  lenient (piece raw before (word/sub size before))
+
+-- | Forget what a server prints about anything that it was sent before this. It prints from
+-- more than one thread, so one message makes each of them print a mark.
+skip-printed: Server -> [IO] Unit
+skip-printed server = do
+  number <- unique
+  let mark = int number
+  _ <- ask server ["/error 1", string/concat "/n_free " mark, fill "/b_allocRead 0 'mark %'" [mark]]
+  time <- now
+  until-marked server mark (add-f64 time patience) ""
+
+#[diverges]
+until-marked: Server -> String -> F64 -> String -> [IO] Unit
+until-marked server mark latest before = do
+  more <- printed server
+  let text = string/concat before more
+  time <- now
+  if length-nat (string-split-on mark (string/concat text ".")) > 2 then ()
+    else if flt-f64 time latest then do
+      sleep 0.001
+      until-marked server mark latest text
+    else give-up (string/concat-all [server.name, " did not print its marks\n", text])
+
+-- | Tell a server to stop, straight after some other messages, and return its exit status and
+-- its last words.
+quit: Server -> List String -> [IO] (U64, List String)
+quit server before = do
+  tell server (append before ["/quit"])
+  ended <- process/child-wait server.child
+  status <- must-work "wait for a server" ended
+  words <- heard-within 0.05 server
+  (status, words)

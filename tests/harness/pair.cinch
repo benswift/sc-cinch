@@ -1,0 +1,169 @@
+-- Send scsynth and sccinch the same messages, and compare what they say.
+
+import data/list as list
+import data/string as string
+import tests/harness/definition (received)
+import tests/harness/message (fill, int)
+import tests/harness/numbers (from-to)
+import tests/harness/score (same-wording)
+import tests/harness/servers (
+  Server, Pair, tell, tell-together, replies-from-all, printed, skip-printed)
+import tests/harness/system (each, give-up, sleep)
+import text/scan (join, string-split-on, string-starts-with, string-words)
+
+export definitions, other-definition, forget, reset, compared, same, together, sort-out, contrast
+export quiet-definition, loaded
+
+-- | `ending` does something to the nodes around it as soon as it starts, and `talker` sends
+-- `/tr` and `/hey`.
+definitions: String
+definitions = received """
+  def tone(freq = 440, amp = 0, pan = [0, 1, 2])
+  Out.ar(0, SinOsc.ar(freq, 0) * amp)
+  variant low(110, 0, 0, 1, 2)
+
+  def bare
+  Out.ar(0, DC.ar(0))
+
+  def ending(action = 2)
+  Line.kr(0, 1, 0, action)
+
+  def talker
+  SendTrig.kr(Impulse.kr(0, 0), 3, 1.5)
+  SendReply.kr(Impulse.kr(0, 0), 12, 4, 47, 104, 101, 121, 1.5, 2.5)
+  """
+
+other-definition: String
+other-definition = received "def other\nOut.ar(0, DC.ar(0))"
+
+-- | scsynth uses memory after freeing it if it gets `/d_freeAll`, and crashes later.
+forget: String
+forget = "/d_free tone bare ending talker"
+
+-- | Go back to servers with nothing in them but the definitions.
+reset: List Server -> [IO] Unit
+reset servers = do
+  _ <- each servers (\server ->
+    tell server ["/n_run 0 1", "/g_freeAll 0", "/c_fill 0 16 0.0", forget, definitions, "/b_free 0", "/b_free 1", "/b_free 2"])
+  _ <- replies-from-all servers
+  _ <- each servers skip-printed
+  ()
+
+-- | Leave out the parts of a reply that are never the same twice.
+steady: String -> String
+steady reply =
+  if string-starts-with "/status.reply" reply then
+    let parts = string-words reply in join " " (append (list/take 6 parts) (list/take 1 (list/drop 8 parts)))
+  else reply
+
+-- | What kind of thing a server sent. Each kind is in order, but there is no telling how the
+-- kinds will be mixed.
+kind-of: String -> String
+kind-of reply = case string-words reply of
+  Cons address others ->
+    if elem address ["/n_go", "/n_end", "/n_on", "/n_off", "/n_move", "/n_info"] then "nodes"
+    else if elem address ["/done", "/synced", "/d_removed"] then "jobs"
+    else if address == "/fail" && any (\name -> elem name slow) (list/take 1 others) then "jobs"
+    else if elem address ["/tr", "/hey"] then "synths"
+    else "answers"
+  Nil -> "answers"
+
+-- | Commands that can fail in a server's own time.
+slow: List String
+slow = [
+  "/b_alloc", "/b_allocRead", "/b_allocReadChannel", "/b_read", "/b_readChannel", "/b_write",
+  "/b_gen", "/d_load", "/d_loadDir", "/notify"]
+
+-- | Replies with those of each kind together.
+sort-out: List String -> List String
+sort-out heard = concat-map (\kind -> list/map steady (filter (\reply -> kind-of reply == kind) heard)) ["nodes", "jobs", "synths", "answers"]
+
+-- | What a server printed. scsynth prints from more than one thread, so the order varies. The
+-- tests send `/sync` to find out when a server has finished.
+lines-of: String -> List String
+lines-of text = list/sort (list/map same-wording (filter (\line -> not (line == "" || string-starts-with "[ \"/sync\"" line)) (string-split-on "\n" text)))
+
+-- | What the servers have printed, once they agree or enough time has passed.
+both-printed: Pair -> Nat -> (String, String) -> [IO] (List String, List String)
+both-printed pair tries (before, earlier) = case pair of
+  (theirs, ours) -> do
+    more <- printed theirs
+    others <- printed ours
+    let a = string/concat before more
+    let b = string/concat earlier others
+    if tries == 0 || lines-of a == lines-of b then (lines-of a, lines-of b)
+      else do
+        sleep 0.02
+        both-printed pair (tries - 1) (a, b)
+
+-- | Send the messages of each step, and require the same answers. What a server does in its
+-- own time is only in order when a step is over. Returns what the servers said, or how that
+-- was different.
+compared: Pair -> List (List String) -> [IO] Result String (List String)
+compared pair steps = do
+  heard <- through pair steps []
+  case heard of
+    Err why -> Err why
+    Ok replies -> do
+      (theirs, ours) <- both-printed pair 50 ("", "")
+      if theirs == ours then Ok replies
+        else Err (contrast "print different things" theirs ours)
+
+through: Pair -> List (List String) -> List String -> [IO] Result String (List String)
+through pair steps heard = case steps of
+  Nil -> Ok heard
+  Cons step others -> case pair of
+    (theirs, ours) -> do
+      tell theirs step
+      tell ours step
+      found <- replies-from-all [theirs, ours]
+      case found of
+        [a, b] ->
+          if sort-out a == sort-out b then through pair others (append heard a)
+          else Err (contrast (string/concat "answer differently to " (join "; " step)) (sort-out a) (sort-out b))
+        _ -> give-up "there have to be two servers"
+
+contrast: String -> List String -> List String -> String
+contrast what theirs ours = fill "the servers %\nscsynth:\n  %\nsccinch:\n  %" [what, join "\n  " theirs, join "\n  " ours]
+
+same: Pair -> List (List String) -> [IO] List String
+same pair steps = do
+  found <- compared pair steps
+  case found of
+    Ok heard -> heard
+    Err why -> give-up why
+
+-- | Send some messages for a server to carry out at one moment, and require the same answers.
+together: Pair -> List String -> [IO] Result String (List String)
+together pair messages = case pair of
+  (theirs, ours) -> do
+    tell-together theirs messages
+    tell-together ours messages
+    compared pair [[]]
+
+-- | A definition with any name, which makes no sound.
+quiet-definition: String -> String
+quiet-definition name = fill "def '%'\nOut.ar(0, DC.ar(0))\n" [name]
+
+-- | What each server says to a command, and which of some definitions it has afterwards.
+loaded: List Server -> String -> List String -> [IO] List (List String, List String)
+loaded servers command names = do
+  said <- ask-each servers [command]
+  made <- ask-each servers (list/map (\(name, node) -> fill "/s_new '%' % 0 0" [name, int node]) (numbered names))
+  _ <- ask-each servers ["/g_freeAll 0", string/concat "/d_free" (string/concat-all (list/map (\name -> fill " '%'" [name]) names))]
+  -- They explain differently what is wrong with a file.
+  _ <- each servers printed
+  -- scsynth reads the files of a folder in no particular order.
+  list/zip (list/map list/sort said) (list/map (started names) made)
+
+-- | The definitions whose synths started.
+started: List String -> List String -> List String
+started names replies = list/map (\(name, _) -> name) (filter (\(_, node) -> any (string-starts-with (fill "/n_go % " [int node])) replies) (numbered names))
+
+numbered: List String -> List (String, I64)
+numbered names = list/zip names (from-to 1000 2000)
+
+ask-each: List Server -> List String -> [IO] List (List String)
+ask-each servers messages = do
+  _ <- each servers (\server -> tell server messages)
+  replies-from-all servers

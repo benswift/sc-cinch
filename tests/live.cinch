@@ -1,0 +1,547 @@
+-- The servers with live audio, compared with each other.
+--
+-- They run at the same time, on a sound card that isn't real, and get the same messages.
+-- They have to send the same replies and print the same things.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, Fail, assert, assert-eq)
+import effect/test/property (Gen, gen-bind, gen-element, gen-map, gen-one-of)
+import tests/harness/definition (received)
+import tests/harness/message (encoded, fill, int)
+import tests/harness/numbers (upto)
+import tests/harness/pair (definitions, other-definition, reset, compared, same, together, sort-out)
+import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
+import tests/harness/servers (
+  Server, Pair, with-pair, with-ours, another, bundle, send, tell, tell-together, ask, ask-once,
+  replies, heard-within, quit, process-of, name-of)
+import tests/harness/system (all-of, each, give-up, sleep, succeed)
+import text/scan (join, string-starts-with, string-words)
+import word as word
+
+pair-of: Pair -> List Server
+pair-of pair = case pair of
+  (theirs, ours) -> [theirs, ours]
+
+-- | A label for a comparison that gives up if it fails.
+agrees: String -> Pair -> List (List String) -> [IO] Check
+agrees label pair steps = do
+  _ <- same pair steps
+  Pass label
+
+agree: String -> Result String (List String) -> Check
+agree label found = case found of
+  Ok _ -> Pass label
+  Err why -> Fail label why
+
+-- Random commands
+
+nodes: List I64
+nodes = [1000, 1001, 1002, 1003]
+
+groups: List I64
+groups = [100, 101, 102]
+
+some: List I64 -> Gen String
+some ids = one-of (join " " (list/map int ids))
+
+anything: Gen String
+anything = one-of "0 100 101 102 1000 1001 1002 1003 -1 77"
+
+controls: Gen String
+controls = one-of "freq amp pan 0 1 3 99 -5 missing"
+
+buffers: Gen String
+buffers = one-of "0 1 2"
+
+-- | Synths and groups. A group only goes into or beside a node with a lower ID.
+new-nodes: Gen String
+new-nodes = gen-bind (gen-element (append groups nodes)) (\node ->
+  let lower = filter (\n -> word/lt n node) (append groups nodes) in
+  gen-bind (integer 0 (if is-empty lower then 1 else 3)) (\action ->
+    let
+      is-inside = action == "0" || action == "1"
+      place = some (if is-inside then 0 : append (filter (\n -> word/lt n node) groups) [77] else append lower [77])
+    in
+      if elem node groups then phrase [always "/g_new", always (int node), always action, place]
+      else gen-bind (one-of "tone tone.low bare ending talker unknown") (\name ->
+        phrase [
+          always "/s_new", always name, one-of (fill "% % -1" [int node, int node]), always action, place,
+          if name == "tone" then filled "freq % pan [% c2]" [quarter, quarter] else always ""])))
+
+moves: Gen String
+moves = gen-bind (gen-element (append groups nodes)) (\node ->
+  let
+    lower = \ids -> filter (\n -> word/lt n node) ids
+    inside = some (0 : append (lower groups) [77])
+    beside = some (append (lower (append groups nodes)) [77])
+    this = always (int node)
+  in gen-one-of [
+    filled "/g_head % %" [inside, this], filled "/g_tail % %" [inside, this],
+    filled "/n_before % %" [this, beside], filled "/n_after % %" [this, beside]])
+
+questions: Gen String
+questions =
+  let
+    bus = integer 0 5
+    small = integer 0 3
+    place = integer 0 9
+  in gen-one-of [
+    filled "/n_query %" [anything],
+    filled "/s_get % % %" [anything, controls, controls],
+    filled "/s_getn % % %" [anything, controls, integer 0 4],
+    filled "/c_get % %" [bus, bus],
+    filled "/c_getn % % % %" [bus, small, bus, small],
+    filled "/b_get % %" [buffers, place],
+    filled "/b_getn % % %" [buffers, place, small],
+    filled "/b_query % %" [buffers, buffers],
+    filled "/g_queryTree % %" [anything, integer 0 1],
+    always "/nonsense"]
+
+commands: Gen String
+commands =
+  let
+    bus = integer 0 5
+    any-bus = integer -1 5
+    small = integer 0 3
+  in gen-one-of [
+    new-nodes,
+    new-nodes,
+    moves,
+    filled "/n_free %" [anything],
+    filled "/n_run % %" [anything, integer 0 1],
+    filled "/n_set % % %" [anything, controls, quarter],
+    filled "/n_setn % % 2 % %" [anything, controls, quarter, quarter],
+    filled "/n_map % % %" [anything, controls, any-bus],
+    filled "/n_mapa % % %" [anything, controls, any-bus],
+    filled "/n_mapn % % % %" [anything, controls, any-bus, small],
+    filled "/s_noid %" [some nodes],
+    filled "/g_freeAll %" [anything],
+    filled "/g_deepFree %" [anything],
+    filled "/c_set % %" [bus, quarter],
+    filled "/c_fill % % %" [bus, small, quarter],
+    filled "/b_set % % %" [buffers, integer 0 9, quarter],
+    filled "/b_setn % % 2 % %" [buffers, integer 0 6, quarter, quarter],
+    filled "/u_cmd % % missing" [anything, one-of "0 1 -1 99"],
+    filled "/cmd % %" [one-of "show missing", quarter],
+    questions,
+    questions]
+
+-- | What a server does in its own time. scsynth counts nodes for `/status` like that too.
+jobs: Gen String
+jobs = gen-one-of [
+  always "/status",
+  filled "/b_alloc % % %" [buffers, integer 1 8, integer 1 2],
+  filled "/b_free %" [buffers],
+  filled "/b_zero %" [buffers],
+  filled "/b_gen % % 2 %" [buffers, one-of "sine1 unknown", quarter],
+  gen-map (\names -> join " " ("/d_free" : names)) (lists 1 3 (one-of "tone tone.low bare unknown")),
+  always definitions]
+
+scripts: Gen (List (List String))
+scripts = lists 1 5 (gen-one-of [lists 1 8 commands, lists 1 8 commands, gen-map (\job -> [job]) jobs])
+
+described: List (List String) -> String
+described steps = join "\n" (list/map (\step -> join "; " (list/map shortened step)) steps)
+
+-- | Nobody wants to read a definition here.
+shortened: String -> String
+shortened m = if m == definitions then "/d_recv DEFINITIONS" else if m == other-definition then "/d_recv OTHER" else m
+
+-- | How two servers differ about a script, if they do.
+problem: Pair -> List (List String) -> [IO] Option String
+problem pair steps = do
+  reset (pair-of pair)
+  found <- compared pair steps
+  case found of
+    Ok _ -> None
+    Err why -> Some why
+
+#[test]
+random-commands: Unit -> [IO] Check
+random-commands () = with-pair "" (\pair -> do
+  _ <- same pair [["/notify 1"]]
+  for-any scripts described (problem pair))
+
+-- Random jobs
+
+-- | Jobs that can have a completion message. The last is from the plugin in
+-- tests/native/commands.cpp, and its first number says which of its stages are to go on.
+parents: Gen String
+parents = gen-one-of [
+  filled "/b_alloc % % 1" [buffers, one-of "8 30000"],
+  filled "/b_free %" [buffers],
+  filled "/b_zero %" [buffers],
+  always other-definition,
+  always "/d_load /nowhere/tone.scsyndef",
+  always "/d_loadDir /nowhere",
+  filled "/cmd relay a % % 0" [integer 0 7, integer 0 7]]
+
+-- | A job, perhaps with another in its completion message. The numbers are below those that
+-- the tests use to find out when a server has finished.
+mixes: Nat -> Gen String
+mixes depth =
+  let
+    single = gen-one-of [
+      parents,
+      filled "/sync %" [integer -99 -1],
+      filled "/b_gen % % 2 %" [buffers, one-of "sine1 unknown", quarter],
+      filled "/d_free %" [one-of "tone tone.low bare"]]
+  in if depth == 0 then single else gen-one-of [single, filled "% {%}" [parents, mixes (depth - 1)]]
+
+-- | Every reply about a job comes in its turn, and so do those about the jobs in completion
+-- messages. The order would vary if these were sent one by one, since an audio block can
+-- start between two of them.
+#[test]
+random-jobs: Unit -> [IO] Check
+random-jobs () = with-pair "" (\pair -> do
+  _ <- same pair [["/notify 1"]]
+  for-any (lists 1 5 (mixes 2)) (join "\n") (\script -> do
+    reset (pair-of pair)
+    found <- together pair script
+    case found of
+      Ok _ -> None
+      Err why -> Some why))
+
+-- | Tests that share two servers, which have nothing but the definitions before each.
+sharing: List (Pair -> [IO] List Check) -> [IO] List Check
+sharing tests = with-pair "" (\pair -> do
+  _ <- same pair [["/notify 1"]]
+  all-of tests (\test -> do
+    reset (pair-of pair)
+    test pair))
+
+-- | Commands that a server carries out in its own time, with what comes after them.
+#[test]
+jobs-and-completion-messages: Unit -> [IO] List Check
+jobs-and-completion-messages () = sharing (append (list/map job [
+  "/b_alloc 0 8 1 {/b_query 0}",
+  "/b_alloc 0 8 1 {/b_free 0 {/b_alloc 0 4}}",
+  "/b_alloc 0 8 1 {/b_alloc 1 4 1 {/sync 9}}",
+  "/b_alloc 0 8 1 {/b_alloc 1 1000000 1 {/sync 9}}",
+  "/b_alloc 0 8 1 {/sync 9}",
+  "/b_alloc 0 8 1 {/nonsense}",
+  "/b_alloc 0 8 1 {/n_free 77}",
+  "/b_alloc 0 8 1 <>",
+  "/b_free 0 {/b_query 0}",
+  "/b_zero 0 {/b_query 0}",
+  string/concat definitions " {/s_new tone 1000 0 0}",
+  "/d_load /nowhere/tone.scsyndef {/c_get 0}",
+  "/d_loadDir /nowhere {/c_get 0}",
+  "/b_gen 0 nothing 1.0"]) [tiny-numbers "8", tiny-numbers "100000", sync-waits, slow-jobs])
+
+job: String -> Pair -> [IO] List Check
+job command pair = do
+  check <- agrees (shortened command) pair [[command], ["/b_query 0 1"]]
+  [check]
+
+-- | They count as zero, whichever thread fills the buffer.
+tiny-numbers: String -> Pair -> [IO] List Check
+tiny-numbers frames pair = do
+  check <- agrees "tiny numbers" pair [[fill "/b_alloc 0 % 1" [frames]], ["/b_gen 0 sine1 0 1e-40"], ["/b_getn 0 0 8"]]
+  [check]
+
+-- | After one `/sync`, a client can use what a completion message put in a buffer.
+sync-waits: Pair -> [IO] List Check
+sync-waits pair = each (pair-of pair) (\server -> do
+  _ <- ask-once server ["/b_alloc 0 4000000 1 {/b_gen 0 sine1 0 1.0}"]
+  heard <- ask server ["/b_get 0 1000000"]
+  assert-eq (name-of server) "/b_set 0 1000000 1.0" (join "; " (filter (string-starts-with "/b_set") heard)))
+
+-- | A command doesn't wait for a job that is going on.
+slow-jobs: Pair -> [IO] List Check
+slow-jobs pair = do
+  _ <- same pair [["/b_free 0"], ["/b_alloc 0 20000000 1"]]
+  checks <- each (pair-of pair) (\server -> do
+    tell server ["/b_gen 0 sine1 7 1.0 0.5 0.3"]
+    sleep 0.02
+    heard <- ask server ["/g_new 100 0 0"]
+    assert-eq (name-of server) "/n_go /done" (join " " (concat-map (\reply -> list/take 1 (string-words reply)) heard)))
+  after <- agrees "the buffer" pair [["/b_get 0 5000000 19999999"], ["/b_free 0"]]
+  after : checks
+
+-- Trees
+
+-- | Groups inside groups, and synths with arrays, buses and hidden IDs.
+tree: List String
+tree = [
+  "/g_new 99 0 0 100 0 99 101 1 100 102 1 99",
+  "/s_new tone 1000 0 101 freq 0.1 pan [3.0 c2 a1]",
+  "/s_new tone.low 1001 1 101",
+  "/s_new bare -1 1 101",
+  "/s_new tone 1002 1 100 freq 1e-7 amp 123456.789",
+  "/s_new bare 1003 1 99",
+  "/n_map 1002 pan 7"]
+
+#[test]
+trees: Unit -> [IO] List Check
+trees () = sharing [\pair -> do
+  _ <- same pair [tree]
+  all-of ["0", "99", "100", "101", "102", "1000", "77"] (\group -> each ["0", "1"] (\flag ->
+    agrees (join " " [group, flag]) pair [[fill "/g_queryTree % %" [group, flag]], [fill "/g_dumpTree % %" [group, flag]]]))]
+
+-- | What clients hear when a synth ends and does something to the nodes around it.
+#[test]
+done-actions: Unit -> [IO] List Check
+done-actions () = sharing (list/map (\action -> done-action (int action)) (upto 16))
+
+done-action: String -> Pair -> [IO] List Check
+done-action action pair = do
+  -- Pausing and waking are only news when they change something.
+  let paused = if action == "15" then ["/n_run 102 0"] else []
+  _ <- same pair [tree, append paused [string/concat "/s_new ending 1004 2 102 action " action]]
+  sleep 0.02
+  check <- agrees action pair [["/g_queryTree 0 0"]]
+  [check]
+
+-- Definitions
+
+one-of-each: List String
+one-of-each = ["/s_new tone 1000 0 0", "/s_new tone.low 1001 0 0", "/s_new bare 1002 0 0"]
+
+#[test]
+definitions-that-go: Unit -> [IO] List Check
+definitions-that-go () = sharing (list/concat [
+  list/map freeing ["tone", "tone.low", "tone tone", "tone.low tone", "tone tone.low", "bare unknown", "tone.loud"],
+  [same-names, removing, replacing True, replacing False, staying-away, like-a-variant [other-low, definitions], like-a-variant [definitions, other-low]]])
+
+-- | A definition takes its variants with it, and a variant can go by itself.
+freeing: String -> Pair -> [IO] List Check
+freeing names pair = do
+  at-once <- together pair (string/concat "/d_free " names : one-of-each)
+  after <- agrees names pair [
+    ["/status"], ["/g_freeAll 0"], one-of-each, ["/g_freeAll 0"], [definitions], ["/status"], one-of-each]
+  [agree names at-once, after]
+
+-- | The name stands for the first of them.
+same-names: Pair -> [IO] List Check
+same-names pair = do
+  check <- agrees "controls with the same name" pair [
+    [received "def twins(aa = 0, freq = 1, bb = 2, freq = 3, freq = 4)"],
+    ["/s_new twins 1000 0 0 freq 9.0 bb 8.0"],
+    ["/s_get 1000 freq", "/s_getn 1000 0 5", "/g_queryTree 0 1"]]
+  [check]
+
+-- | Clients hear that a definition has gone once its last synth has ended.
+removing: Pair -> [IO] List Check
+removing pair = do
+  check <- agrees "removing definitions" pair [
+    ["/s_new tone 1000 0 0", "/s_new tone.low 1001 0 0"], ["/d_free tone"], ["/n_free 1001"], ["/n_free 1000"],
+    ["/s_new tone 1002 0 0"]]
+  [check]
+
+-- | The one that goes is the one that the server had at that moment.
+replacing: Bool -> Pair -> [IO] List Check
+replacing is-new pair = do
+  _ <- if is-new then same pair [["/d_free tone"]] else []
+  at-once <- together pair [definitions, "/d_free tone"]
+  after <- agrees "freeing a definition as another arrives" pair [one-of-each, ["/status"]]
+  [agree "at once" at-once, after]
+
+-- | The list of definitions that brings in a new one was made before the other was freed.
+staying-away: Pair -> [IO] List Check
+staying-away pair = do
+  found <- together pair [string/concat other-definition " {/s_new tone 1000 0 0}", "/d_free tone"]
+  let heard = case found of
+        Ok said -> said
+        Err _ -> []
+  after <- agrees "the new definition" pair [["/s_new other 1001 0 0"], ["/d_free other"]]
+  [agree "at once" found, assert "the freed definition is missing" (elem no-definition heard), after]
+
+other-low: String
+other-low = received "def 'tone.low'(freq = 3)"
+
+-- | The definition is the one to play. In sccinch the variant is still there after it, as the
+-- README says.
+like-a-variant: List String -> Pair -> [IO] List Check
+like-a-variant files pair = do
+  let play = ["/s_new tone.low 1000 0 0", "/s_get 1000 freq"]
+  checks <- each (pair-of pair) (\server -> do
+    _ <- each files (\file -> ask server [file])
+    heard <- ask server play
+    _ <- ask server ["/n_free 1000", "/d_free tone.low"]
+    assert (string/concat (name-of server) " plays the definition") (elem "/n_set 1000 freq 3.0" heard))
+  after <- case pair of
+    (_, ours) -> ask ours play
+  append checks [assert "the variant is there again" (elem "/n_set 1000 freq 110.0" after)]
+
+-- Clients
+
+#[test]
+clients: Unit -> [IO] List Check
+clients () = sharing [members, errors-turned-off]
+
+-- | Which clients hear about nodes, and by what ID the server knows them.
+members: Pair -> [IO] List Check
+members pair = do
+  a <- others pair
+  b <- others pair
+  c <- others pair
+  _ <- same a [["/notify 1"], ["/notify 1"], ["/g_new 100 0 0"]]
+  _ <- same b [["/notify 1 9"], ["/notify 0"], ["/notify 0"], ["/notify 1 0"]]
+  _ <- same c [["/notify 1 500"], ["/n_query 100"], ["/notify"], ["/n_query 100"]]
+  _ <- same a [["/notify 0"]]
+  _ <- same b [["/notify 0"]]
+  [Pass "members"]
+
+others: Pair -> [IO] Pair
+others pair = case pair of
+  (theirs, ours) -> do
+    a <- another theirs
+    b <- another ours
+    (a, b)
+
+errors-turned-off: Pair -> [IO] List Check
+errors-turned-off pair = do
+  let wrong = "/n_free 77"
+  -- These are reported all the same.
+  let always-told = ["/nothing", "/s_new none 1000 0 0", "/d_load /none", "/d_loadDir /none", "/notify 1"]
+  _ <- same pair [["/error 0", wrong], wrong : always-told, ["/error 1", wrong]]
+  _ <- each [
+    append ["/error -1", wrong, "/c_get 1"] (append always-told [wrong]), ["/error -1", wrong, "/error -2", wrong, wrong]]
+    (\messages -> do
+      _ <- each (pair-of pair) (\server -> tell-together server messages)
+      same pair [[wrong]])
+  [Pass "errors turned off"]
+
+-- | The jobs that were sent before are done first.
+#[test]
+quitting: Unit -> [IO] Check
+quitting () = quits []
+
+#[test]
+quitting-with-jobs: Unit -> [IO] Check
+quitting-with-jobs () = quits ["/b_alloc 0 2000000 1", "/b_gen 0 sine1 7 1.0", "/sync 5", "/b_zero 0"]
+
+quits: List String -> [IO] Check
+quits before = with-pair "" (\pair -> do
+  last <- each (pair-of pair) (\server -> do
+    _ <- ask server ["/notify 1", definitions]
+    _ <- ask server ["/g_new 100 0 0", "/s_new tone 1000 0 100", "/s_new bare 1001 1 0"]
+    (status, heard) <- quit server before
+    join "; " (string/from-u64 status : sort-out heard))
+  case last of
+    [theirs, ours] -> if string-starts-with "0; " theirs then assert-eq "last words" theirs ours else Fail "scsynth" theirs
+    _ -> give-up "there have to be two servers")
+
+-- | A unit asks for these on the audio thread, which has no time to plan them.
+#[test]
+transforms: Unit -> [IO] List Check
+transforms () = sharing [\pair -> do
+  _ <- same pair [["/b_alloc 0 4096 1"], [received """
+    def spectral
+    chain = FFT.kr(LocalBuf.ir(1, 1024, MaxLocalBufs.ir(1)), LFSaw.ar(700, 0), 0.5, 0, 1, 0)
+    RecordBuf.ar(0, 0, 1, 0, 1, 0, 1, 2, IFFT.ar(PV_MagAbove.kr(chain, 3), 0, 0))
+    """]]
+  _ <- each (pair-of pair) (\server -> do
+    tell server ["/s_new spectral 1000 0 0"]
+    until-heard "/n_end 1000 " server 500)
+  heard <- same pair [["/b_getn 0 0 4096"]]
+  let samples = list/drop 4 (string-words (string/concat-all heard))
+  [assert-eq "samples" 4096 (length-nat samples), assert "it isn't silent" (any (\x -> x /= "0.0") samples)]]
+
+-- | Wait for some news.
+until-heard: String -> Server -> Nat -> [IO] Unit
+until-heard start server tries = do
+  found <- heard-within 0.02 server
+  if any (string-starts-with start) found then ()
+    else if tries == 0 then give-up (string/concat-all [name-of server, " never said ", start])
+    else until-heard start server (tries - 1)
+
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+
+#[test]
+differences: Unit -> [IO] List Check
+differences () = with-ours "" (\ours -> do
+  _ <- ask ours ["/notify 1"]
+  all-of [
+    replaced-nodes-end, each-node-moves, forgetting-all, forgetting-as-another-arrives, bundle-in-a-bundle,
+    memory-of-a-big-buffer, too-big, fewer-than-none] (\test -> do
+    reset [ours]
+    test ours))
+
+is: String -> List String -> List String -> Check
+is label wanted heard = assert-eq label (join "; " wanted) (join "; " heard)
+
+-- | The first two words of each reply.
+starts: List String -> List String
+starts heard = list/map (\reply -> join " " (list/take 2 (string-words reply))) heard
+
+replaced-nodes-end: Server -> [IO] List Check
+replaced-nodes-end ours = do
+  _ <- ask ours ["/s_new tone 1000 0 0"]
+  heard <- ask ours ["/s_new tone 1001 4 1000"]
+  [is "a replaced node ends" ["/n_end 1000", "/n_go 1001"] (starts heard)]
+
+each-node-moves: Server -> [IO] List Check
+each-node-moves ours = do
+  _ <- ask ours ["/g_new 100 1 0 101 1 0 102 1 0"]
+  heard <- ask ours ["/n_order 0 0 102 101 100"]
+  [is "each node moves" ["/n_move 102", "/n_move 101", "/n_move 100"] (starts heard)]
+
+no-definition: String
+no-definition = "/fail /s_new 'SynthDef not found'"
+
+-- | The synths that are playing carry on.
+forgetting-all: Server -> [IO] List Check
+forgetting-all ours = do
+  _ <- ask ours ["/s_new tone 1000 0 0 amp 0.5", "/s_new bare 1001 0 0"]
+  _ <- ask ours ["/d_freeAll"]
+  playing <- ask ours ["/s_get 1000 amp"]
+  missing <- ask ours ["/s_new tone 1002 0 0"]
+  _ <- ask ours [definitions]
+  again <- ask ours ["/n_free 1000", "/s_new tone 1000 0 0"]
+  [is "it still plays" ["/n_set 1000 amp 0.5"] playing, is "it's gone" [no-definition] missing,
+    is "it's back" ["/n_end 1000", "/n_go 1000"] (starts again)]
+
+forgetting-as-another-arrives: Server -> [IO] List Check
+forgetting-as-another-arrives ours = do
+  tell-together ours [string/concat other-definition " {/s_new tone 1000 0 0}", "/d_freeAll"]
+  first <- replies ours
+  second <- ask ours ["/s_new tone 1001 0 0"]
+  third <- ask ours ["/s_new other 1002 0 0"]
+  _ <- ask ours ["/d_free other"]
+  [is "in the completion message" [no-definition, "/done /d_recv"] first, is "later" [no-definition] second,
+    is "the new one" ["/n_go 1002 0 -1 -1 0"] third]
+
+bundle-in-a-bundle: Server -> [IO] List Check
+bundle-in-a-bundle ours = do
+  first <- encoded "/c_set 1 1.0"
+  second <- encoded "/c_set 2 2.0"
+  third <- encoded "/c_set 3 3.0"
+  send ours (bundle 0 [first, bundle 0 [second], third])
+  heard <- ask ours ["/c_getn 1 3"]
+  [is "all three" ["/c_setn 1 3 1.0 2.0 3.0"] heard]
+
+-- | It goes back to the system when the buffer is freed or gets a new size.
+memory-of-a-big-buffer: Server -> [IO] List Check
+memory-of-a-big-buffer ours = do
+  before <- memory-of ours
+  all-of ["/b_free 0", "/b_alloc 0 8 1"] (\last -> do
+    _ <- ask ours ["/b_alloc 0 20000000 1"]
+    during <- memory-of ours
+    -- The memory goes in a job of its own, after this one.
+    _ <- ask ours [last]
+    _ <- ask ours ["/b_alloc 1 8 1"]
+    after <- memory-of ours
+    [assert "it takes memory" (word/gt (word/sub during before) 70000000), assert (string/concat last " gives it back") (word/lt (word/sub after before) 10000000)])
+
+-- | How many bytes of memory a server has in use.
+memory-of: Server -> [IO] I64
+memory-of server = do
+  number <- process-of server
+  text <- succeed (fill "cat /proc/%/statm" [number])
+  case string-words text of
+    Cons _ (Cons pages _) -> word/mul 4096 (saturating-f64-to-i64 (f64-from-decimal (string/to-bytes pages)))
+    _ -> give-up text
+
+too-big: Server -> [IO] List Check
+too-big ours = do
+  heard <- ask ours ["/b_alloc 0 2147483647 1048576"]
+  [is "a buffer that is too big" ["/fail /b_alloc 'memory allocation failed'"] heard]
+
+fewer-than-none: Server -> [IO] List Check
+fewer-than-none ours = do
+  _ <- ask ours ["/s_new tone 1000 0 0"]
+  heard <- ask ours ["/s_getn 1000 0 -1"]
+  [is "fewer than no controls" ["/fail /s_getn 'index out of range'"] heard]

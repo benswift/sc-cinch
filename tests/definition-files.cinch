@@ -1,0 +1,236 @@
+-- Definitions from files, and the option -P, which keeps clients to the files in one folder.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, Fail, assert-eq)
+import effect/test/property (Gen, gen-bind, gen-element, gen-map)
+import tests/harness/definition (received, file-of)
+import tests/harness/message (fill)
+import tests/harness/numbers (from-to, number)
+import tests/harness/pair (forget, reset, compared, same, contrast, quiet-definition, loaded)
+import tests/harness/property (for-any, lists)
+import tests/harness/servers (Server, Pair, with-pair, with-pair-in, with-ours, ask)
+import tests/harness/sound (write-sound)
+import tests/harness/system (all-of, each, own-folder, quoted, succeed, write)
+import text/scan (join, string-split-on)
+import word as word
+
+pair-of: Pair -> List Server
+pair-of (theirs, ours) = [theirs, ours]
+
+-- | Write a file of definitions, and make the folder that it's in.
+write-definitions: String -> String -> [IO] Unit
+write-definitions file text = do
+  _ <- succeed (fill "mkdir -p \"$(dirname %)\"" [quoted file])
+  raw <- file-of text
+  write file raw
+
+-- | Compare what two servers get from a file or a folder.
+loads-the-same: Pair -> String -> List String -> [IO] Option String
+loads-the-same (theirs, ours) command names = do
+  results <- loaded [theirs, ours] command names
+  case results of
+    [(said, found), (says, finds)] ->
+      if said == says && found == finds then None
+      else Some (contrast (string/concat "do different things after " command) (append said found) (append says finds))
+    _ -> Some "there have to be two servers"
+
+checked: String -> Option String -> Check
+checked label problem = case problem of
+  None -> Pass label
+  Some why -> Fail label why
+
+-- Files
+
+-- | Each file has a definition with the same name as its path.
+files: List String
+files = [
+  "a", "ab", "b", "B", "ba", "a-b", "a]", "[a]", "[!a]", "*", "a b", ".a", "\\a", "^", "in/a", "in/ab", "in/deep/b",
+  "inn/a", ".in/a", "in.scsyndef/a", "[in]/b"]
+
+names: List String
+names = append files ["text", "good", "bad", "fine"]
+
+-- | Files of definitions, and others that servers have to pass over.
+make-files: String -> [IO] String
+make-files name = do
+  mine <- own-folder
+  let folder = string/concat-all [mine, "/", name]
+  _ <- each files (\file -> write-definitions (string/concat-all [folder, "/", file, ".scsyndef"]) (quiet-definition file))
+  write-definitions (string/concat folder "/a.txt") (quiet-definition "text")
+  write-definitions (string/concat folder "/none.scsyndef") ""
+  write-definitions (string/concat folder "/bad.scsyndef") unusable
+  write (string/concat folder "/nonsense.scsyndef") (string/to-bytes "not a definition")
+  _ <- succeed (fill "cd % && mkdir empty && ln -s in link" [quoted folder])
+  folder
+
+-- | One that names a unit that nobody has, between two others.
+unusable: String
+unusable = string/concat-all [quiet-definition "good", "def bad\nOut.ar(0, Unknown.ar(0))\n", quiet-definition "fine"]
+
+-- | A path can be a pattern for the names of files.
+patterns: Gen String
+patterns = gen-map string/concat-all (lists 0 7 (gen-element ["a", "b", "*", "?", "[", "]", "!", "^", "-", "\\", "/", "in", ".", " "]))
+
+#[test]
+paths-with-patterns: Unit -> [IO] List Check
+paths-with-patterns () = with-pair "" (\pair -> do
+  folder <- make-files "patterns"
+  let differs = \pattern -> do
+        reset (pair-of pair)
+        loads-the-same pair (fill "/d_load '%/%.scsyndef'" [folder, pattern]) names
+  chosen <- each ["a", "*", "*/*", "[ab]*", "[!a]", "[]a]", "in/deep/../a", "in\\/\\a", ".*/a", "nonsense", "none", "bad"] (\pattern -> do
+    problem <- differs pattern
+    checked pattern problem)
+  random <- for-any patterns (\pattern -> pattern) differs
+  random : chosen)
+
+-- | Definitions come from every folder inside the one that was named.
+#[test]
+whole-folders: Unit -> [IO] List Check
+whole-folders () = with-pair "" (\pair -> do
+  folder <- make-files "folders"
+  _ <- same pair [["/notify 1"]]
+  checks <- each ["", "/", "/in", "/link", "/.in", "/empty", "/a.txt", "/none", "/i*"] (\place -> do
+    reset (pair-of pair)
+    problem <- loads-the-same pair (fill "/d_loadDir '%%'" [folder, place]) names
+    checked place problem)
+  alone <- loads-the-same pair (received unusable) names
+  counted <- counting pair folder
+  append [checked "an unusable definition among others" alone, counted] checks)
+
+-- | How many definitions there are after a completion message.
+counting: Pair -> String -> [IO] Check
+counting pair folder = do
+  let one = string/concat folder "/one"
+  raw <- file-of (string/concat-all [quiet-definition "tone", quiet-definition "bare"])
+  _ <- succeed (fill "mkdir %" [quoted one])
+  write (string/concat one "/one.scsyndef") raw
+  _ <- each [fill "/d_load '%/one.scsyndef'" [one], fill "/d_loadDir '%'" [one]] (\command -> do
+    reset (pair-of pair)
+    same pair [[forget], ["/status"], [string/concat command " {/s_new tone 1000 0 0}"], ["/status"]])
+  Pass "completion messages"
+
+-- One folder
+
+inside: List String
+inside = ["in", "in/sub", "in/..x"]
+
+outside: List String
+outside = ["other", "in-side", "."]
+
+places: List String
+places = append inside outside
+
+-- | Folders that each have a sound and a definition. The sound has the folder's number in it,
+-- and the definition has the folder's name.
+make-places: [IO] String
+make-places = do
+  mine <- own-folder
+  let top = string/concat mine "/places"
+  _ <- each (list/zip places (from-to 1 7)) (\(name, i) -> do
+    write-definitions (string/concat-all [top, "/", name, "/a.scsyndef"]) (quiet-definition name)
+    write-sound (string/concat-all [top, "/", name, "/a.wav"]) 48000 1 [f64-to-f32 (number i)])
+  top
+
+-- | `TOP` stands for the folder that has all of them.
+paths: List String -> Gen String
+paths more = gen-bind (gen-element ["", "/", "TOP/", "TOP/in/", "TOP/in/../"]) (\start ->
+  gen-map (\steps -> string/concat start (join "/" steps)) (lists 0 5 (gen-element (append ["", ".", "..", "...", "..x", "in", "sub", "other", "a.wav"] more))))
+
+in-place: String -> String -> String
+in-place top path = join top (string-split-on "TOP" (string/concat path " ")) |> without-last
+
+without-last: String -> String
+without-last text = string/slice text 0 (saturating-sub (string/length text) 1)
+
+last-step: String -> String
+last-step path = case reverse (string-split-on "/" (string/concat path "/.")) of
+  Cons _ (Cons step _) -> step
+  _ -> ""
+
+#[test]
+clients-stay-in-one-folder: Unit -> [IO] List Check
+clients-stay-in-one-folder () = do
+  top <- make-places
+  with-pair (fill "-P '%/in'" [top]) (\pair -> do
+    _ <- same pair [["/notify 1"]]
+    let differs = \path -> if path == "" || last-step path == ".." then None else reads-the-same pair (in-place top path)
+    chosen <- each ["TOP/../in/a.wav", "TOP/in/../a.wav", "..//a.wav"] (\path -> do
+      problem <- differs path
+      checked path problem)
+    random <- for-any (paths []) (\path -> path) differs
+    random : chosen)
+
+reads-the-same: Pair -> String -> [IO] Option String
+reads-the-same pair path = do
+  reset (pair-of pair)
+  sound <- compared pair [["/b_alloc 0 1 1"], [fill "/b_read 0 '%'" [path]], ["/b_get 0 0"]]
+  case sound of
+    Err why -> Some why
+    Ok _ -> do
+      file <- loads-the-same pair (fill "/d_load '%/a.scsyndef'" [path]) places
+      case file of
+        Some why -> Some why
+        None -> loads-the-same pair (fill "/d_loadDir '%'" [path]) places
+
+-- | The option is about clients. Definitions in the usual folders still load.
+#[test]
+definitions-at-the-start: Unit -> [IO] Check
+definitions-at-the-start () = do
+  top <- make-places
+  with-pair-in (fill "SC_SYNTHDEF_PATH='%/other'" [top]) (fill "-P '%/in' -D 1" [top]) (\pair -> do
+    _ <- same pair [["/notify 1"]]
+    results <- loaded (pair-of pair) "/status" places
+    assert-eq "what they have" "other; other" (join "; " (list/map (\(_, found) -> join " " found) results)))
+
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+
+#[test]
+no-way-out: Unit -> [IO] List Check
+no-way-out () = do
+  top <- make-places
+  with-ours (fill "-P '%/in'" [top]) (\ours -> do
+    _ <- ask ours ["/notify 1"]
+    chosen <- each ["TOP/in-side", "TOP/in/.*/other", ""] (\path -> do
+      problem <- way-out ours top (in-place top path)
+      checked path problem)
+    random <- for-any (paths ["in-side", ".*", ".?", "[.].", "\\.."]) (\path -> path) (\path -> way-out ours top (in-place top path))
+    empty <- all-of ["", "..", "TOP/in/.."] (\path -> nothing-at-the-end ours top (in-place top path))
+    random : append chosen empty)
+
+-- | How a client could get at a file outside its folder.
+way-out: Server -> String -> String -> [IO] Option String
+way-out ours top path = do
+  reset [ours]
+  _ <- ask ours ["/b_alloc 0 1 1"]
+  _ <- ask ours [fill "/b_read 0 '%/a.wav'" [path]]
+  heard <- ask ours ["/b_get 0 0"]
+  by-pattern <- loaded [ours] (fill "/d_load '%/*.scsyndef'" [path]) places
+  by-folder <- loaded [ours] (fill "/d_loadDir '%'" [path]) places
+  _ <- ask ours [fill "/b_write 0 '%/new.wav' wav float" [path]]
+  written <- succeed (fill "cd % && rm -f in/new.wav in/sub/new.wav in/..x/new.wav && find . -name new.wav" [quoted top])
+  let got = concat-map (\(_, found) -> filter (\name -> elem name outside) found) (append by-pattern by-folder)
+  if not (elem (join "; " heard) ["/b_set 0 0 0.0", "/b_set 0 0 1.0", "/b_set 0 0 2.0", "/b_set 0 0 3.0"]) then Some (join "; " heard)
+    else if not (is-empty got) then Some (string/concat "it has " (join ", " got))
+    else if written /= "" then Some (string/concat "it wrote " written)
+    else None
+
+-- | scsynth can put the end of an earlier path there.
+nothing-at-the-end: Server -> String -> String -> [IO] List Check
+nothing-at-the-end ours top path = each ["missing", string/concat top "/in/sub"] (\before -> do
+  _ <- ask ours [fill "/d_loadDir '%'" [before]]
+  results <- loaded [ours] (fill "/d_loadDir '%'" [path]) inside
+  assert-eq path (join " " inside) (join "; " (list/map (\(_, found) -> join " " found) results)))
+
+#[test]
+folder-with-a-broken-link: Unit -> [IO] List Check
+folder-with-a-broken-link () = with-ours "" (\ours -> do
+  mine <- own-folder
+  let folder = string/concat mine "/links"
+  write-definitions (string/concat folder "/other.scsyndef") (quiet-definition "other")
+  _ <- succeed (fill "cd % && ln -s nowhere gone && ln -s nowhere gone.scsyndef" [quoted folder])
+  _ <- ask ours ["/notify 1"]
+  heard <- ask ours [fill "/d_loadDir '%'" [folder]]
+  made <- ask ours ["/s_new other 1000 0 0"]
+  [assert-eq "loading" "/done /d_loadDir" (join "; " heard), assert-eq "playing" "/n_go 1000 0 -1 -1 0" (join "; " made)])

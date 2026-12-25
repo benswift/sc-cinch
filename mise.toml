@@ -29,10 +29,7 @@ run = ["sh tools/test.sh", "uv run --locked pytest"]
 [tasks.search]
 description = "Look for new differences between the engine and scsynth"
 depends = ["build"]
-run = [
-  "SCCINCH_TRIALS=800 SCCINCH_SEED=$(date +%s) sh tools/test.sh",
-  "uv run --locked pytest --hypothesis-profile=search",
-]
+run = "SCCINCH_TRIALS=800 SCCINCH_SEED=$(date +%s) sh tools/test.sh --timeout 600000"
 
 [tasks.bench]
 description = "Time the engine and scsynth side by side"
