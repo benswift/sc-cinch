@@ -8,7 +8,7 @@ import tests/harness/definition (received)
 import tests/harness/message (fill)
 import tests/harness/pair (reset, compared, same)
 import tests/harness/property (for-any, both, one-of, phrase, lists)
-import tests/harness/servers (Server, Pair, with-pair, with-ours, tell-together, ask, printed)
+import tests/harness/servers (with-pair, with-ours, tell-together, ask, printed)
 import tests/harness/system (each)
 
 #[test]

@@ -7,7 +7,6 @@
 import data/bytes as bytes
 import data/bytes/build as build
 import data/map as table
-import data/option as option
 import data/string as string
 import effect/test (Check, Pass, Fail)
 import effect/test/property (

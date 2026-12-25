@@ -4,9 +4,9 @@ import data/bytes as bytes
 import data/bytes/build as build
 import data/list as list
 import data/string as string
-import effect/test (Check, Pass, Fail, assert, assert-eq)
+import effect/test (Check, Pass, assert, assert-eq)
 import effect/test/property (gen-range)
-import stream (Stream, Whole, Part, Broken)
+import stream (Stream, Whole)
 import stream as stream
 import tests/harness/message (encoded, fill, int, real, sized)
 import tests/harness/numbers (from-to, i64-to-nat, nat-to-i64, upto, whole)
@@ -17,7 +17,7 @@ import tests/harness/servers (
   Server, Setup, Pair, Protocol, Tcp, Both, Arrival, Arrived, Silence, Closed, setup, with-both, with-one,
   with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, tell,
   tell-together, ask, ask-once, replies, until-printed, quit, name-of, port-text)
-import tests/harness/program (Theirs, Ours)
+import tests/harness/program (Ours)
 import tests/harness/system (all-of, each, now, piece, shell, shortest-of, sleep)
 import tests/live (described, pair-of, problem, quits, scripts)
 import text/binary (u32, BigEndian)

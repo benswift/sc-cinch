@@ -3,7 +3,6 @@
 
 import data/list as list
 import data/nat as nat
-import data/string as string
 import effect/test (Check, Pass, Fail)
 import effect/test/property (
   Gen, gen-bind, gen-bool, gen-element, gen-list, gen-map, gen-range, gen-run-live,

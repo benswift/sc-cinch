@@ -5,7 +5,8 @@ import data/list as list
 import data/string as string
 import decimal as decimal
 import osc (
-  Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message, Packet, Single, Bundle)
+  Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message, Packet,
+  Single, Bundle)
 import word as word
 
 export packet-text, hex-text

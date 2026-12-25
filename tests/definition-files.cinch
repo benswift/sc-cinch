@@ -13,7 +13,6 @@ import tests/harness/servers (Server, Pair, setup, with-pair, with-both, with-ou
 import tests/harness/sound (write-sound)
 import tests/harness/system (all-of, each, own-folder, quoted, succeed, write)
 import text/scan (join, string-split-on)
-import word as word
 
 pair-of: Pair -> List Server
 pair-of (theirs, ours) = [theirs, ours]

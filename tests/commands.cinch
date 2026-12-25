@@ -25,7 +25,7 @@ import tests/harness/definition (received)
 import tests/harness/message (int, real)
 import tests/harness/numbers (nat-to-i64, number)
 import tests/harness/property (for-any, always, both, one-of, integer, quarter, filled, phrase, lists)
-import tests/harness/score (Score, score, looking-inside, difference, growth)
+import tests/harness/score (score, looking-inside, difference, growth)
 import text/scan (join, string-split-on, string-words)
 import word as word
 

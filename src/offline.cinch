@@ -22,7 +22,6 @@ import reach (Allowed)
 import reach as reach
 import returns as returns
 import score (Event)
-import score as score
 import server (Server)
 import server as server
 import sound (Form, Sound)

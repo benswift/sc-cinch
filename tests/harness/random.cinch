@@ -1,6 +1,5 @@
 -- Random numbers, and how much of a search the tests that use them do.
 
-import data/bytes as bytes
 import data/string as string
 import tests/harness/system (setting)
 import word as word

@@ -3,7 +3,6 @@
 -- The plugin in tests/native/inspect.cpp prints every public field of the world, its own
 -- synth and a buffer, once when it is constructed and once when it first runs.
 
-import data/list as list
 import data/string as string
 import effect/test (Check, Pass, assert-eq)
 import tests/harness/definition (received)

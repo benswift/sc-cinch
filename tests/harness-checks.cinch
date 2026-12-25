@@ -4,7 +4,6 @@ import data/list as list
 import data/string as string
 import effect/test (Check, Pass, Fail, assert-eq)
 import effect/test/property (gen-range)
-import osc as osc
 import synthdef (SynthDef)
 import synthdef as synthdef
 import tests/harness/definition (file-of)

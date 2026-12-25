@@ -3,11 +3,10 @@
 import data/bytes as bytes
 import data/bytes/build as build
 import data/list as list
-import data/option as option
 import data/path (from-string)
 import data/string as string
 import effect/fs as fs
-import effect/test (Check, Pass, Fail, assert, assert-eq)
+import effect/test (Check, Pass, assert, assert-eq)
 import effect/test/property (Gen, gen-element)
 import tests/harness/definition (received)
 import tests/harness/message (fill, int, real)

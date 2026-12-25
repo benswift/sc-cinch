@@ -16,7 +16,7 @@ import text/scan (join, string-split-on)
 import word as word
 
 export say, give-up, each, all-of
-export quoted, words, shell, succeed
+export quoted, shell, succeed
 export read, read-text, lenient, write, setting, own-folder, own-number
 export byte-at, u16-at, u32-at, piece
 export now, today, sleep, keeping-up, shortest-of
@@ -59,9 +59,6 @@ all-of xs f = do
 -- | A word for the shell to take as it is.
 quoted: String -> String
 quoted word = string/concat-all ["'", join "'\\''" (string-split-on "'" word), "'"]
-
-words: List String -> String
-words ws = join " " (list/map quoted ws)
 
 -- | Run a shell command. Returns its exit status, and what it printed.
 shell: String -> [IO] (U64, String)

@@ -4,7 +4,7 @@ import data/list as list
 import data/string as string
 import effect/test (Check, assert-eq)
 import tests/harness/definition (received)
-import tests/harness/score (Score, score, same, mentions)
+import tests/harness/score (score, same, mentions)
 
 definitions: String
 definitions = received """

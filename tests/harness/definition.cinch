@@ -14,7 +14,6 @@ import data/bytes as bytes
 import data/bytes/build as build
 import data/char as char
 import data/list as list
-import data/map as map
 import data/option as option
 import data/string as string
 import tests/harness/message (blob, starts-with-digit)
@@ -22,7 +21,6 @@ import tests/harness/numbers (nat-to-i64, nat-to-u32, i64-to-nat)
 import tests/harness/system (give-up)
 import text/binary (u16, u32, BigEndian)
 import text/scan (string-ends-with, string-split-on)
-import word as word
 
 export received, file-of, in-version
 

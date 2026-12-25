@@ -6,7 +6,7 @@
 import abi/node as node
 import abi/types
 import abi/world as world
-import event (Change, Started, Ended, Paused, Woken, Moved, Described)
+import event (Change, Ended, Paused, Woken, Described)
 import event as event
 import index as index
 import lifecycle (Phase, Awake, Asleep, Ending, Traced, pausing, waking, ending, tracing)

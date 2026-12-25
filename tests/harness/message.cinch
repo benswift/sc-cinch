@@ -19,15 +19,13 @@ import data/list as list
 import data/option as option
 import data/string as string
 import decimal as decimal
-import osc (
-  Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message)
+import osc (Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message)
 import osc as osc
 import tests/harness/numbers (nat-to-u32)
 import text/binary (u32, u64, BigEndian)
 import text/hex as hex
 import text/scan (join, string-contains, string-split-on)
 import tests/harness/system (give-up)
-import word as word
 
 export fill, int, real, blob
 export parsed, encoded, shown, bundle, sized, starts-with-digit

@@ -7,16 +7,16 @@ import data/string as string
 import decimal as decimal
 import tests/harness/definition (received)
 import tests/harness/message (encoded, fill, int, real)
-import tests/harness/numbers (from-to, number, upto, whole)
-import tests/harness/program (Program, Theirs, Ours, libraries, title)
+import tests/harness/numbers (from-to, number, upto)
+import tests/harness/program (Theirs, Ours, libraries, title)
 import tests/harness/random (advance)
 import tests/harness/score (Score, encoded-score, processor-time, score, with-options)
 import tests/harness/servers (
   Server, Setup, Jack, ask, folder-of, heard-within, on-jack, process-of, quit, replies, replies-from-all, run-in, send, setup,
   tell, tell-at, until-the-end, hear-until, with-one)
 import tests/harness/sound (float-at)
-import tests/harness/system (all-of, each, give-up, now, piece, read, say, shell, sleep, succeed, today, u32-at)
-import text/scan (join, string-split-on, string-strip, string-words)
+import tests/harness/system (each, give-up, now, read, say, shell, sleep, succeed, today, u32-at)
+import text/scan (join, string-strip, string-words)
 import word as word
 
 -- Tables
