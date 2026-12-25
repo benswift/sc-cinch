@@ -217,7 +217,8 @@ values-of row = case row of
 is-closing: Token -> Bool
 is-closing token = case token of
   Symbol s -> s == "]" || s == ")"
-  _ -> False
+  Name _ -> False
+  Numeral _ -> False
 
 -- | Numbers with anything between them.
 numbers: List Token -> Result String (List F32)

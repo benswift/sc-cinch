@@ -137,8 +137,10 @@ is-asleep: Ptr Node -> Engine Bool
 is-asleep n = do
   phase <- peek (tree/phase n)
   case phase of
+    Awake -> False
     Asleep -> True
-    _ -> False
+    Ending -> False
+    Traced -> False
 
 tell-of: Ptr Node -> Change -> Engine Unit
 tell-of n change = do

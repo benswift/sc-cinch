@@ -38,7 +38,9 @@ ending _ = Ending
 tracing: Phase -> Phase
 tracing phase = case phase of
   Awake -> Traced
-  _ -> phase
+  Asleep -> Asleep
+  Ending -> Ending
+  Traced -> Traced
 
 phase-of: I64 -> Phase
 phase-of word =

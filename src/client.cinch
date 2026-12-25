@@ -44,14 +44,16 @@ way (Client n) =
 is-deaf: Client -> Bool
 is-deaf client = case way client of
   Nowhere -> True
-  _ -> False
+  Port _ _ -> False
+  Connected _ -> False
 
 -- | How many bytes there can be in a reply. A packet over UDP has no room for more, and over
 -- TCP it's the limit that scsynth has.
 longest-reply: Client -> Nat
 longest-reply client = case way client of
+  Nowhere -> 65507
+  Port _ _ -> 65507
   Connected _ -> 65516
-  _ -> 65507
 
 describe: Client -> String
 describe client = case way client of

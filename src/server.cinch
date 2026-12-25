@@ -497,8 +497,9 @@ add-copy raw outbox m = (m.client, raw) : outbox
 has-work: Server r -> Bool
 has-work server = case server.hand of
   Some hand -> case hand.progress of
+    Finished _ -> False
     Paused _ -> True
-    _ -> False
+    Waiting _ _ -> False
   None -> not (is-empty server.waiting && is-empty server.arrived)
 
 -- | Go on with the job in hand, or start the next one.
@@ -508,7 +509,8 @@ work server = case server.hand of
     Paused rest -> do
       progress <- rest ()
       move-on server hand progress
-    _ -> server
+    Finished _ -> server
+    Waiting _ _ -> server
   None -> case server.waiting of
     Cons next others -> begin (Server { ..server, waiting = others }) next
     Nil -> case reverse server.arrived of
@@ -523,7 +525,8 @@ take-chore server = case server.hand of
     Waiting chore _ ->
       if hand.is-given-out then (None, server)
       else (Some chore, Server { ..server, hand = Some (Hand { ..hand, is-given-out = True }) })
-    _ -> (None, server)
+    Finished _ -> (None, server)
+    Paused _ -> (None, server)
 
 -- | Go on with the job in hand, now that its chore is done. What the chore has asked for
 -- comes first.
@@ -536,7 +539,8 @@ carry-on server finding = do
       Waiting _ rest -> do
         progress <- rest finding
         move-on heard hand progress
-      _ -> heard
+      Finished _ -> heard
+      Paused _ -> heard
 
 move-on: Server r -> Hand r -> Progress r -> [IO, Foreign r] Server r
 move-on server hand progress = case progress of

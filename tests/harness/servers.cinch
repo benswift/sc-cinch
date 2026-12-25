@@ -268,8 +268,9 @@ start-server folder place card program how = do
   write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
   child <- run-in folder shell-line
   line <- case how.protocol of
+    Udp -> packets-from own-host
     Tcp -> Unconnected
-    _ -> packets-from own-host
+    Both -> packets-from own-host
   let inside = string/concat-all [folder, "/", name]
   let seen = string/concat inside ".seen"
   write seen (string/to-bytes "0")
@@ -297,7 +298,8 @@ wait-for: F64 -> Server -> [IO] Server
 wait-for latest unconnected = do
   server <- case unconnected.line of
     Unconnected -> connect unconnected
-    _ -> unconnected
+    Packets _ -> unconnected
+    Connection _ -> unconnected
   tell server ["/status"]
   found <- next-within 0.01 server
   time <- now
@@ -324,7 +326,8 @@ has-ended child = do
 another: Server -> [IO] Server
 another server = case server.line of
   Packets _ -> another-at own-host server
-  _ -> another-over-tcp server
+  Connection _ -> another-over-tcp server
+  Unconnected -> another-over-tcp server
 
 -- | One that sends packets from an address of its own. All that start with 127 are this
 -- computer's.
@@ -355,7 +358,8 @@ disconnect server = case server.line of
     outcome <- net/close socket
     ignore outcome
     ()
-  _ -> ()
+  Packets _ -> ()
+  Unconnected -> ()
 
 stop: Server -> [IO] Unit
 stop server = do
@@ -505,7 +509,8 @@ send server packet = case server.line of
     outcome <- net/udp-send-to socket server.host server.port packet
     ignore outcome
     ()
-  _ -> send-bytes server (sized packet)
+  Connection _ -> send-bytes server (sized packet)
+  Unconnected -> ()
 
 -- | Send bytes over TCP as they are. A server that has closed the connection doesn't get
 -- them.
@@ -519,7 +524,8 @@ send-bytes server raw = case server.line of
         let left = word/sub (bytes/len-i64 raw) (wrapping-u64-to-i64 count)
         if left > 0 then send-bytes server (piece raw (wrapping-u64-to-i64 count) left) else ()
       Err _ -> ()
-  _ -> ()
+  Packets _ -> ()
+  Unconnected -> ()
 
 -- | Send messages one by one. An audio block can start between two of them. `mise run pauses`
 -- makes sure of it for one of the servers, and finds the tests that depend on that.
@@ -558,7 +564,8 @@ next-within seconds server = do
     Arrived raw -> case osc/packet raw of
       Ok p -> Some (join "; " (list/map shown (osc/messages p)))
       Err _ -> give-up (string/concat server.name " sent something that isn't a message")
-    _ -> None
+    Silence -> None
+    Closed -> None
 
 -- | What a client gets within some time.
 data Arrival

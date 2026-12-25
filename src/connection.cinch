@@ -89,11 +89,15 @@ take c now =
     in case found of
       Part -> (None, next)
       Broken -> (None, end next)
-      Whole packet -> case c.stage of
-        Locked password ->
-          let stage = if opens password packet then Open else Refused (add-f64 now 1.0)
-          in (None, Connection { ..next, stage })
-        _ -> (if bytes/len packet == 0 then None else Some packet, next)
+      Whole packet ->
+        let asked = if bytes/len packet == 0 then None else Some packet in
+        case c.stage of
+          Locked password ->
+            let stage = if opens password packet then Open else Refused (add-f64 now 1.0)
+            in (None, Connection { ..next, stage })
+          Open -> (asked, next)
+          Ended -> (asked, next)
+          Refused _ -> (None, next)
 
 -- | Whether a packet is the password. That can have a zero after it, and then anything.
 opens: String -> Bytes -> Bool
@@ -110,22 +114,23 @@ is-ready: Connection -> Bool
 is-ready c = is-heard c && stream/is-behind c.incoming
 
 wants-more: Connection -> Bool
-wants-more c = case c.stage of
-  Ended -> False
-  _ -> is-heard c && not (stream/is-behind c.incoming)
+wants-more c = not (is-shut c) && is-heard c && not (stream/is-behind c.incoming)
 
 -- | Whether nothing goes in or out any more.
 is-shut: Connection -> Bool
 is-shut c = case c.stage of
-  Ended -> True
+  Locked _ -> False
+  Open -> False
   Refused _ -> True
-  _ -> False
+  Ended -> True
 
 -- | A client that doesn't read has to wait, since more commands could mean more replies.
 is-heard: Connection -> Bool
-is-heard c = case c.stage of
+is-heard c = c.owed <= 1048576 && (case c.stage of
+  Locked _ -> True
+  Open -> True
   Refused _ -> False
-  _ -> c.owed <= 1048576
+  Ended -> True)
 
 -- Going out
 
