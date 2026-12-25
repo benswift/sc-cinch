@@ -19,7 +19,7 @@ export last-node, next-id, current, scratch, scratch-count
 export templates, template-count, edition, last-forgotten
 export outcome, culprit
 export commands, waiting, finished-first, finished-last, finished-count, mailbox
-export events, requests, asked, plugin-commands, plugin-command-count
+export events, requests, asked, settled, plugin-commands, plugin-command-count
 export period, period-length, average-load, peak-load
 
 size: I64
@@ -147,3 +147,8 @@ peak-load s = offset s 212
 -- empty, and the control side empties it when it is full.
 mailbox: Ptr State -> Ptr I64
 mailbox s = offset s 448
+
+-- | How many relays had been asked for when the audio thread last had no finished batches
+-- left. Those that it finished before any of these relays are on their way back.
+settled: Ptr State -> Ptr I64
+settled s = offset s 456

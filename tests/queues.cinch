@@ -1,15 +1,22 @@
 -- Traffic between the threads, and through the schedule. The parcels here are only
 -- numbers. Nothing in a queue looks at what is in a parcel.
 
+import abi/types
 import allocation as allocation
+import data/list as list
 import data/option
-import effect/test (Check, Pass, Fail, assert)
+import effect/test (Check, Pass, Fail, assert, assert-eq)
 import memory
 import parcel (Parcel, open, seal)
+import record (Batch)
+import record as record
+import returns as returns
 import ring (Ring)
 import ring as ring
 import schedule (Schedule)
 import schedule as schedule
+import state as state
+import tests/harness/numbers (i64-to-nat)
 import tests/harness/random (advance, below, first-seed, trials)
 import tests/harness/system (shell)
 import word as word
@@ -110,6 +117,78 @@ run-schedule q held count n seed steps =
                 hold held first t m
                 run-schedule q held left n later (word/sub steps 1)
   else True
+
+-- What is finished goes back through a mailbox, and plugins' relays through another queue.
+-- What follows from a batch comes before a relay that was asked for later, so no relay can
+-- start while a batch from before it is still on its way.
+
+-- | Finish batches, ask for relays, hand over and collect, at random. `held` has the batches
+-- that the control side hasn't seen, oldest first: how many relays came before each.
+#[decreases(steps)]
+run-returns: Ptr State -> List I64 -> I64 -> I64 -> [IO, ..Engine] Bool
+run-returns s held seed steps =
+  if word/gt steps 0 then do
+    let choice = below seed 4
+    asked <- peek (state/asked s)
+    if word/eq choice 0 then do
+        batch <- allocation/allocate record/header-size
+        poke (record/remaining batch) 1
+        returns/add s (seal batch) batch
+        run-returns s (append held [asked]) (advance seed) (word/sub steps 1)
+      else if word/eq choice 1 then do
+        poke (state/asked s) (word/add asked 1)
+        run-returns s held (advance seed) (word/sub steps 1)
+      else if word/eq choice 2 then do
+        returns/hand-over s
+        run-returns s held (advance seed) (word/sub steps 1)
+      else do
+        (settled, count) <- take-back s
+        let left = list/drop (i64-to-nat count) held
+        if any (\before -> word/lt before settled) left then False
+          else run-returns s left (advance seed) (word/sub steps 1)
+  else True
+
+-- | How many relays can start, and how many batches came back, as the server finds out.
+take-back: Ptr State -> [IO, ..Engine] (I64, I64)
+take-back s = do
+  settled <- observe (state/settled s)
+  back <- returns/collect s
+  count <- case back of
+    None -> 0
+    Some parcel -> do
+      let first = open parcel
+      count <- peek (record/remaining first)
+      free-batches first count
+      count
+  (settled, count)
+
+#[decreases(count)]
+free-batches: Ptr Batch -> I64 -> [IO, ..Engine] Unit
+free-batches b count =
+  if word/gt count 0 then do
+    next <- peek (record/next b)
+    allocation/free b
+    free-batches next (word/sub count 1)
+  else ()
+
+#[test]
+relays-wait-for-earlier-batches: Unit -> [IO, ..Engine] List Check
+relays-wait-for-earlier-batches () = do
+  s <- allocation/allocate state/size
+  seed <- first-seed
+  steps <- trials
+  in-turn <- run-returns s [] seed (word/mul steps 1000)
+  -- The second time, there is room in the mailbox for whatever was left.
+  _ <- take-back s
+  returns/hand-over s
+  _ <- take-back s
+  returns/hand-over s
+  asked <- peek (state/asked s)
+  (settled, _) <- take-back s
+  allocation/free s
+  [
+    assert "no relay is early" in-turn,
+    assert "none waits forever" (word/gt asked 0 && word/eq settled asked)]
 
 #[test]
 traffic-in-a-queue: Unit -> [IO, ..Engine] Check

@@ -30,13 +30,21 @@ add s parcel last = do
 hand-over: Ptr State -> Engine Unit
 hand-over s = do
   count <- peek (state/finished-count s)
-  taken <- observe (state/mailbox s)
-  if word/eq count 0 || word/ne taken 0 then ()
-    else do
-      first <- peek (state/finished-first s)
-      poke (record/remaining first) count
-      poke (state/finished-count s) 0
-      publish (state/mailbox s) (address first)
+  if word/gt count 0 then do
+      taken <- observe (state/mailbox s)
+      if word/eq taken 0 then do
+          first <- peek (state/finished-first s)
+          poke (record/remaining first) count
+          poke (state/finished-count s) 0
+          publish (state/mailbox s) (address first)
+          settle s
+        else ()
+    else settle s
+
+settle: Ptr State -> Engine Unit
+settle s = do
+  asked <- peek (state/asked s)
+  publish (state/settled s) asked
 
 -- | Everything that has come back, as one parcel. For the control side.
 collect: Ptr State -> Engine (Option Parcel)

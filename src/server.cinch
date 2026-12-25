@@ -195,7 +195,7 @@ is-finished server = server.finished
 -- is done.
 is-idle: Server r -> Bool
 is-idle server =
-  is-empty (table/keys server.errands) && not (has-work server) && is-none server.hand
+  is-empty (table/keys server.errands) && is-empty server.relays && not (has-work server) && is-none server.hand
 
 -- | Set the time for what follows from a job.
 at-time: Server r -> I64 -> Server r
@@ -309,13 +309,16 @@ discard b count =
 -- | Deal with everything that has come from the audio thread since the last time.
 attend: Server r -> [IO, Foreign r] Server r
 attend server = do
+  -- A relay that is asked for after this has to wait. The audio thread could still have
+  -- batches that it finished before that, and what follows from those comes first.
+  settled <- observe (state/settled server.state)
   -- What happened to nodes was noted before the batches were given back, so with this
   -- order clients hear about it before they get the replies.
   back <- returns/collect server.state
   queue <- peek (state/events server.state)
   events <- event/take-all queue
   lost <- event/take-lost queue
-  told <- tell-all (Server { ..server, relays = relays-in events }) events
+  told <- tell-all (Server { ..server, relays = append server.relays (relays-in events) }) events
   if lost > 0 then
       console/print-line (string/concat-all ["sccinch: ", string/from-i64 lost, " events were dropped, because too much happened at once"])
     else ()
@@ -325,7 +328,7 @@ attend server = do
       let first = parcel/open returned
       count <- peek (record/remaining first)
       finish-each told first count
-  heard <- take-requests (start-relays next 9223372036854775807)
+  heard <- take-requests (start-relays next settled)
   sweep heard
 
 -- | Free every node and tell the clients, and close the sound files. The audio thread has

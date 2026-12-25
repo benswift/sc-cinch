@@ -203,6 +203,20 @@ random-jobs () = with-pair "" (\pair -> do
       Ok _ -> None
       Err why -> Some why))
 
+-- | Relays start in their turn among other jobs, however late the server is when it hears of
+-- them. That depends on the threads, so try a few times.
+#[test]
+relays-in-turn: Unit -> [IO] Check
+relays-in-turn () = with-pair "" (\pair -> do
+  let job = \i -> if word/eq (word/and i 1) 0 then "/b_alloc 0 8 1 {/cmd relay a 7 6 0}" else fill "/b_alloc 1 30000 1 {/sync -%}" [int i]
+  _ <- same pair [["/notify 1"]]
+  found <- each (upto 40) (\_ -> together pair (list/map job (upto 32)))
+  case list/concat (list/map (\end -> case end of
+    Err why -> [why]
+    Ok _ -> []) found) of
+    Nil -> Pass "the same order"
+    Cons why _ -> Fail "the same order" why)
+
 -- | Tests that share two servers, which have nothing but the definitions before each.
 sharing: List (Pair -> [IO] List Check) -> [IO] List Check
 sharing tests = with-pair "" (\pair -> do
