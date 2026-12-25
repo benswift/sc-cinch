@@ -26,7 +26,7 @@ import text/binary (u32, u64, BigEndian)
 import text/scan (join, string-split-on, string-starts-with)
 import word as word
 
-export Server, Pair, with-pair, with-pair-in, with-ours, with-timed-pair, another
+export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, another
 export Setup (..), setup, with-one, with-exact-card, until-the-end
 export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
 export printed, skip-printed, quit, is-running, process-of, folder-of, name-of
@@ -34,6 +34,7 @@ export printed, skip-printed, quit, is-running, process-of, folder-of, name-of
 foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
 foreign import ccall "close" c-close: I32 -> [IO] I32
 foreign import ccall "flock" c-flock: I32 -> I32 -> [IO] I32
+foreign import ccall "waitpid" c-waitpid: I32 -> I64 -> I32 -> [IO] I32
 
 -- | A server that is running, and a client of it.
 data Server = {
@@ -90,16 +91,25 @@ lock-file name flags = do
   folder <- setting "XDG_RUNTIME_DIR" "/tmp"
   with-c-string (string/concat-all [folder, "/sccinch-", name, ".lock"]) (\path -> c-open path flags 420)
 
--- | Wait for one of the places for sound cards, and return its number. The programs that the
--- test starts have the lock's file too, so the place is free when they have all ended. This
--- has to come before `alone`, which a test needs to give up its card.
+-- | Do something with the number of one of the places for sound cards, and with a folder. The
+-- programs that the test starts have the lock's file too, so the place is free when they have
+-- all ended. This has to come before `alone`, which a test needs to give up its card.
+in-a-place: forall a. (Nat -> String -> [IO] a) -> [IO] a
+in-a-place body = do
+  (place, file) <- take-place 1
+  folder <- own-folder
+  result <- body place folder
+  _ <- c-close file
+  result
+
+-- | Wait for a place, and return its number and the lock's file.
 #[diverges]
-take-place: Nat -> [IO] Nat
+take-place: Nat -> [IO] (Nat, I32)
 take-place number = do
   file <- lock-file (string/concat "place-" (string/from-nat number)) open-flags
   -- 6 is for a lock that nobody else has, without waiting for it.
   status <- c-flock file 6
-  if status == 0 then number else do
+  if status == 0 then (number, file) else do
     _ <- c-close file
     sleep 0.005
     take-place (if number == 5 then 1 else number + 1)
@@ -194,8 +204,8 @@ start-server folder place card program how = do
   let port = port-of place program
   bound <- until-the-end "KILL"
   let line = string/concat start (fill
-        "mkdir % && cd % && exec env % % % stdbuf -oL % -u % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
-        [name, name, environment card, how.before-server, bound, command program, string/from-u64 port, plugins, how.options, name])
+        "rm -rf % && mkdir % && cd % && exec env % % % stdbuf -oL % -u % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
+        [name, name, name, environment card, how.before-server, bound, command program, string/from-u64 port, plugins, how.options, name])
   -- For tools/test.sh, which tidies up after a server that was killed.
   write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
   child <- run-in folder line
@@ -217,14 +227,24 @@ wait-for latest server = do
   tell server ["/status"]
   found <- next-within 0.01 server
   time <- now
+  ended <- has-ended server
   if maybe False (string-starts-with "/status.reply") found then do
       _ <- replies server
       _ <- printed server
       ()
-    else if flt-f64 time latest then wait-for latest server
+    else if flt-f64 time latest && not ended then wait-for latest server
     else do
       text <- printed server
-      give-up (string/concat-all [server.name, " did not answer\n", text])
+      give-up (string/concat-all [server.name, if ended then " ended\n" else " did not answer\n", text])
+
+-- | Whether a server ended by itself. Nothing can wait for its process after that.
+has-ended: Server -> [IO] Bool
+has-ended server = do
+  found <- process/child-pid server.child
+  number <- must-work "find a server's process" found
+  -- 1 is for an answer straight away.
+  ended <- c-waitpid (word/to-i32 (wrapping-u64-to-i64 number)) 0 1
+  i32-to-i64 ended /= 0
 
 -- | Another client of the same server.
 another: Server -> [IO] Server
@@ -283,9 +303,7 @@ with-timed-pair: forall a. (Pair -> [IO] a) -> [IO] a
 with-timed-pair body = with-both (setup 512 "" "") body
 
 with-both: forall a. Setup -> (Pair -> [IO] a) -> [IO] a
-with-both how body = do
-  place <- take-place 1
-  folder <- own-folder
+with-both how body = in-a-place (\place folder -> do
   (card, pair) <- alone (do
     card <- start-card folder place how
     first <- start-server folder place card.name Theirs how
@@ -300,7 +318,7 @@ with-both how body = do
       stop first
       stop second
   alone (stop-card card)
-  result
+  result)
 
 -- | Only sccinch.
 with-ours: forall a. String -> (Server -> [IO] a) -> [IO] a
@@ -308,9 +326,7 @@ with-ours options body = with-one (setup 64 "" options) Ours body
 
 -- | One server that has a sound card for itself.
 with-one: forall a. Setup -> Program -> (Server -> [IO] a) -> [IO] a
-with-one how program body = do
-  place <- take-place 1
-  folder <- own-folder
+with-one how program body = in-a-place (\place folder -> do
   (card, server) <- alone (do
     card <- start-card folder place how
     server <- start-server folder place card.name program how
@@ -320,21 +336,19 @@ with-one how program body = do
   result <- body server
   stop server
   alone (stop-card card)
-  result
+  result)
 
 -- | sccinch on the sound card of tests/native/card.cpp, which plays so many frames in a
 -- second and has an exact clock.
 with-exact-card: forall a. Nat -> (Server -> [IO] a) -> [IO] a
-with-exact-card rate body = do
-  place <- take-place 1
-  folder <- own-folder
+with-exact-card rate body = in-a-place (\place folder -> do
   server <- start-server folder place "none" Ours
     (setup 64 (fill "LD_LIBRARY_PATH=$root/.work/card CARD_RATE=%" [string/from-nat rate]) "")
   time <- now
   wait-for (add-f64 time patience) server
   result <- body server
   stop server
-  result
+  result)
 
 -- Talking
 

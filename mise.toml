@@ -1,7 +1,5 @@
 [tools]
 rust = "1.100.1"
-python = "3.14"
-uv = "latest"
 jq = "latest"
 shellcheck = "latest"
 "aqua:rhysd/actionlint" = "latest"
@@ -34,15 +32,12 @@ run = "SCCINCH_TRIALS=800 SCCINCH_SEED=$(date +%s) sh tools/test.sh --timeout 60
 [tasks.bench]
 description = "Time the engine and scsynth side by side"
 depends = ["build"]
-run = "uv run --locked python tests/bench.py"
+run = "sh tools/bench.sh"
 
 [tasks.lint]
-description = "Check the Python, C++, shell and workflow files"
+description = "Check the C++, shell and workflow files"
 run = [
-  "uv run --locked ruff check",
-  "uv run --locked ruff format --check",
-  "uv run --locked ty check",
-  "uv run --locked clang-format --dry-run -Werror native/*.cpp native/*.hpp tests/native/*.cpp",
+  "clang-format --dry-run -Werror native/*.cpp native/*.hpp tests/native/*.cpp",
   "shellcheck tools/*.sh",
   "actionlint",
 ]

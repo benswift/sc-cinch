@@ -123,7 +123,7 @@ thread_local World* printing_world = nullptr;
 
 timespec read_clock(clockid_t clock)
 {
-    timespec time { };
+    timespec time;
     clock_gettime(clock, &time);
     return time;
 }
@@ -606,7 +606,7 @@ int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double
         mask *= 2;
     }
     void* const file = buffer->sndfile;
-    *buffer = SndBuf { };
+    *buffer = SndBuf();
     buffer->sndfile = file;
     buffer->samplerate = rate;
     buffer->sampledur = rate > 0 ? 1.0 / rate : 0.0;

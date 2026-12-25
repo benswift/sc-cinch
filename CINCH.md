@@ -23,12 +23,12 @@ per block. Each figure is the median of nine runs, with the range in brackets.
 
 | Synths | Block size | scsynth | sccinch |
 | --- | --- | --- | --- |
-| 40 of 103 units | 64 | 5.55 (5.43 to 6.21) | 5.06 (4.55 to 5.17) |
-| 800 of 8 units, newest first | 64 | 31.17 (30.98 to 31.42) | 31.07 (30.78 to 31.96) |
-| 800 of 8 units, in no order | 64 | 33.11 (32.93 to 34.63) | 32.73 (32.54 to 34.94) |
-| 1,000 of 4 units, newest first | 64 | 17.31 (16.85 to 18.24) | 18.65 (17.89 to 18.92) |
-| 1,000 of 4 units, in no order | 64 | 22.02 (21.53 to 23.03) | 21.72 (21.08 to 22.78) |
-| 200 of 4 units | 1 | 3.47 (3.31 to 3.76) | 3.18 (3.10 to 3.31) |
+| 40 of 103 units | 64 | 6.38 (6.21 to 7.48) | 5.24 (4.21 to 6.08) |
+| 800 of 8 units, newest first | 64 | 35.04 (34.83 to 35.42) | 34.25 (33.79 to 34.46) |
+| 800 of 8 units, in no order | 64 | 36.58 (36.08 to 36.92) | 36.17 (35.38 to 36.58) |
+| 1,000 of 4 units, newest first | 64 | 18.40 (18.13 to 18.80) | 19.00 (18.27 to 19.67) |
+| 1,000 of 4 units, in no order | 64 | 23.67 (23.27 to 24.20) | 23.47 (22.53 to 24.13) |
+| 200 of 4 units | 1 | 3.91 (3.54 to 4.06) | 3.52 (3.39 to 3.72) |
 
 With blocks of 64 the plugins do most of the work, and both engines call the same
 ones.
@@ -39,16 +39,16 @@ the median, the 99.9th percentile and the longest of about 22,500 periods.
 
 | With | scsynth | sccinch |
 | --- | --- | --- |
-| no synths | 59, 65, 113 | 58, 63, 102 |
-| 800 synths | 277, 321, 351 | 271, 293, 306 |
-| 800 synths, and 2,000 more a second | 296, 313, 363 | 290, 335, 353 |
-| 800 synths, and slow jobs | 282, 311, 337 | 278, 306, 340 |
+| no synths | 59, 62, 74 | 58, 62, 68 |
+| 800 synths | 285, 302, 352 | 276, 295, 331 |
+| 800 synths, and 2,000 more a second | 295, 351, 369 | 286, 345, 369 |
+| 800 synths, and slow jobs | 285, 321, 338 | 277, 300, 326 |
 
-JACK reported no dropouts, and neither audio thread ever stopped to wait for something
-or had a page fault. Both had real-time priority, and each shared its core with a
-program that never stops, because an idle core of this machine can take a millisecond to
-wake up. With ordinary priority on the same cores, the engines had between 11 and 38
-dropouts in six seconds.
+JACK reported no dropouts, and neither audio thread ever stopped to wait for something.
+scsynth's had three page faults and sccinch's none. Both had real-time priority, and
+each shared its core with a program that never stops, because an idle core of this
+machine can take a millisecond to wake up. With ordinary priority on the same cores, the
+engines had between 11 and 38 dropouts in six seconds.
 
 The next table is about a synth that a client sends while the server is doing a slow
 job. It shows how many milliseconds later than usual the synth starts, and how many it
@@ -56,21 +56,26 @@ takes until the client hears that it has. These are the median and the longest o
 
 | During | scsynth starts late | scsynth tells | sccinch starts late | sccinch tells |
 | --- | --- | --- | --- | --- |
-| nothing | 0.1 (at most 0.9) | 0.7 (at most 1.5) | 0.2 (at most 1.2) | 1.9 (at most 3.0) |
-| `/b_alloc`, 20 million frames | 0.2 (at most 0.8) | 19.7 (at most 25.9) | -0.2 (at most 1.0) | 1.6 (at most 2.0) |
-| `/b_gen`, 20 million frames | 0.3 (at most 0.8) | 243.5 (at most 261.4) | -0.1 (at most 0.6) | 1.7 (at most 3.0) |
-| `/b_free`, 20 million frames | 0.3 (at most 0.8) | 1.2 (at most 5.4) | 0.0 (at most 1.0) | 1.9 (at most 2.5) |
-| `/d_recv`, 500 definitions | 0.2 (at most 0.9) | 1.6 (at most 3.4) | 0.3 (at most 1.4) | 3.4 (at most 4.7) |
+| nothing | 0.0 (at most 1.0) | 0.8 (at most 1.3) | 0.0 (at most 0.7) | 2.0 (at most 3.1) |
+| `/b_alloc`, 20 million frames | 0.3 (at most 1.0) | 23.5 (at most 28.9) | 0.0 (at most 0.7) | 2.1 (at most 3.1) |
+| `/b_gen`, 20 million frames | 0.1 (at most 1.0) | 259.3 (at most 264.0) | -0.3 (at most 1.0) | 2.1 (at most 3.1) |
+| `/b_free`, 20 million frames | 0.1 (at most 1.0) | 1.3 (at most 5.3) | 0.0 (at most 0.7) | 2.1 (at most 3.1) |
+| `/d_recv`, 500 definitions | 0.1 (at most 1.0) | 1.3 (at most 3.7) | 0.4 (at most 3.0) | 4.0 (at most 7.1) |
 
 The synth starts on time in both engines. scsynth doesn't tell the client until the job
 is done. sccinch tells it during the job, but takes about 1 ms longer than scsynth when
 there is no job, because its control thread looks for news from the audio thread once
 a millisecond. That is the shortest wait for a packet that `effect/net` allows. The
-same thread reads definitions, for a millisecond at a time, and that adds 1.5 ms.
+same thread reads definitions, for a millisecond at a time, and that adds 2 ms.
 
 `cinch build` doesn't optimise by default. Without `--opt-level 3`, the 1,000 synths of 4
-units take 1.5 times as long, and those with blocks of one sample take 3.9 times as
-long. The option takes a build from 8 seconds to 27.
+units take 1.6 times as long, and those with blocks of one sample take 4 times as long.
+The option takes a build from 12 seconds to 30.
+
+LLVM inlines a function that has one caller, however long it is. What a synth does in its
+first block became part of what it does in every block, and the registers that this
+needed were saved each time: 12% more processor time with blocks of one sample.
+`#[inline(never)]` on the part for the first block took that away.
 
 LLVM doesn't use vector instructions for a loop that reads and writes memory through
 addresses. They're only numbers in the code that it gets, so it can't tell whether two

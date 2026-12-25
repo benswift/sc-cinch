@@ -1,7 +1,7 @@
 // A stand-in for libjack.so.0 that times each call of a client's process callback, and
 // counts the dropouts that JACK reports.
 //
-// tests/bench.py puts it in front of the real library, which it links to under
+// tools/bench.sh puts it in front of the real library, which it links to under
 // another name. When the client exits, the notes go to the file $STOPWATCH_NOTES.
 
 #include <atomic>
@@ -26,7 +26,7 @@ int jack_get_cycle_times(const Client*, uint32_t* frame, uint64_t* start, uint64
 
 // One call.
 struct Note {
-    // On the system's monotonic clock.
+    // Since 1970.
     double start_seconds;
     // How long after the start of the period the call was over, on JACK's clock.
     float ready_microseconds;
@@ -54,7 +54,7 @@ static int timed(uint32_t frames, void*)
     rusage before, after;
     getrusage(RUSAGE_THREAD, &before);
     timespec start;
-    clock_gettime(CLOCK_MONOTONIC, &start);
+    clock_gettime(CLOCK_REALTIME, &start);
     const int result = inner(frames, inner_data);
     const uint64_t end = jack_get_time();
     getrusage(RUSAGE_THREAD, &after);
@@ -93,7 +93,7 @@ extern "C" int jack_set_process_callback(Client* its_client, Process process, vo
     inner = process;
     inner_data = data;
     // Filling the notes now keeps page faults out of the callback.
-    notes.assign(most_notes, Note { });
+    notes.assign(most_notes, Note());
     // This counts dropouts for a client that has no callback of its own.
     jack_set_xrun_callback(client, inner_xrun, inner_xrun_data);
     const auto real = reinterpret_cast<SetProcess>(dlsym(RTLD_NEXT, "jack_set_process_callback"));

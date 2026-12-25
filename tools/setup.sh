@@ -24,7 +24,7 @@ unpack() {
 mkdir -p .work
 
 if [ ! -x /usr/lib/llvm-21/bin/clang ]; then
-    unpack .work/llvm clang-21 libclang-cpp21 libclang-common-21-dev libllvm21
+    unpack .work/llvm clang-21 clang-format-21 libclang-cpp21 libclang-common-21-dev libllvm21
     # Clang looks for this library beside itself, and the package has it elsewhere.
     ln -sf ../../x86_64-linux-gnu/libLLVM.so.21.1 .work/llvm/usr/lib/llvm-21/lib/
 fi

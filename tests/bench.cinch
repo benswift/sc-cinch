@@ -1,0 +1,390 @@
+-- Time scsynth and sccinch side by side, and print the tables in CINCH.md. `mise run bench`
+-- runs these, which takes about five minutes, and `mise run bench delays` runs only one.
+
+import data/bytes as bytes
+import data/list as list
+import data/string as string
+import decimal as decimal
+import tests/harness/definition (received)
+import tests/harness/message (encoded, fill, int, real)
+import tests/harness/numbers (from-to, number, upto, whole)
+import tests/harness/program (Program, Theirs, Ours, libraries, title)
+import tests/harness/random (advance)
+import tests/harness/score (Score, encoded-score, processor-time, score, with-options)
+import tests/harness/servers (
+  Server, Setup, ask, folder-of, heard-within, process-of, quit, replies, replies-from-all, run-in, send, setup, tell, tell-at,
+  until-the-end, hear-until, with-one)
+import tests/harness/sound (float-at)
+import tests/harness/system (all-of, each, give-up, now, piece, read, say, shell, sleep, succeed, today, u32-at)
+import text/scan (join, string-split-on, string-strip, string-words)
+import word as word
+
+-- Tables
+
+row: List String -> [IO] Unit
+row cells = say (fill "| % |" [join " | " cells])
+
+heading: List String -> [IO] Unit
+heading cells = do
+  row cells
+  row (list/map (\_ -> "---") cells)
+
+in-order: List F64 -> List F64
+in-order xs = list/sort-by (\a b -> if flt-f64 a b then LT else if flt-f64 b a then GT else EQ) xs
+
+-- | The number that has a part of the others below it. They have to be in order.
+quantile: F64 -> List F64 -> F64
+quantile part xs =
+  let place = saturating-f64-to-i64 (add-f64 0.5 (mul-f64 part (number (word/sub (size xs) 1))))
+  in case drop-from place xs of
+    Cons x _ -> x
+    Nil -> 0.0
+
+drop-from: I64 -> List F64 -> List F64
+drop-from n xs = case xs of
+  Cons _ others | word/gt n 0 -> drop-from (word/sub n 1) others
+  _ -> xs
+
+size: List F64 -> I64
+size xs = foldl (\n _ -> word/add n 1) 0 xs
+
+-- Renders: the processor time that each unit takes, on average
+
+data Case = {
+  label: String,
+  definition: String,
+  name: String,
+  synths: I64,
+  -- | How many units each synth has.
+  units: I64,
+  block: I64,
+  seconds: F64,
+  -- | Where in the tree each synth goes.
+  place: I64 -> String
+}
+
+-- | At the head of the root group, which is the default in SuperCollider.
+newest-first: I64 -> String
+newest-first _ = "0 0"
+
+-- | After some node that was made before.
+in-no-order: I64 -> String
+in-no-order i =
+  if word/eq i 0 then "0 0"
+  else
+    let any-number = word/shr (word/and (advance (advance i)) 9223372036854775807) 20
+    in fill "3 %" [int (word/add 1000 (word/sub any-number (word/mul i (word/div any-number i))))]
+
+-- | Four units, with the one that reads the controls.
+light: String
+light = "def light(freq = 440)\nOut.ar(0, LFSaw.ar(freq, 0) * 0.001)\n"
+
+-- | 103 units that do very little.
+heavy: String
+heavy = string/concat-all [
+  "def heavy(freq = 440)\nx = DC.ar(0)\n", string/concat-all (list/map (\_ -> "x = x + 0.001\n") (upto 100)), "Out.ar(0, x)\n"]
+
+-- | Eight units, some of which have more to do.
+voice: String
+voice = """
+  def voice(freq = 440, amp = 0.0001)
+  tone = SinOsc.ar(freq, 0) + LFSaw.ar(freq, 0)
+  Out.ar(0, RLPF.ar(tone, LFNoise2.kr(3), 0.5) * amp)
+
+  """
+
+cases: List Case
+cases =
+  let some = \label (definition, name, units) (synths, block, seconds) place -> Case { label, definition, name, synths, units, block, seconds, place }
+  in [
+    some "40 of 103 units" (heavy, "heavy", 103) (40, 64, 10.0) newest-first,
+    some "800 of 8 units, newest first" (voice, "voice", 8) (800, 64, 5.0) newest-first,
+    some "800 of 8 units, in no order" (voice, "voice", 8) (800, 64, 5.0) in-no-order,
+    some "1,000 of 4 units, newest first" (light, "light", 4) (1000, 64, 5.0) newest-first,
+    some "1,000 of 4 units, in no order" (light, "light", 4) (1000, 64, 5.0) in-no-order,
+    some "200 of 4 units" (light, "light", 4) (200, 1, 1.0) newest-first]
+
+score-of: Case -> F64 -> Score
+score-of c seconds =
+  let synth = \i -> fill "/s_new % % % freq %" [c.name, int (word/add 1000 i), c.place i, real (number (word/add 100 i))]
+  in with-options [fill "-z % -n 4096 -m 262144 -w 256" [int c.block]] (score 2 seconds [(0.0, received c.definition : list/map synth (upto c.synths))])
+
+-- | Rendering for longer shows what a block costs without the cost of starting.
+time-of: Case -> [IO] (F64, F64)
+time-of c = do
+  let blocks = div-f64 (mul-f64 c.seconds 48000.0) (number c.block)
+  let units = mul-f64 blocks (number (word/mul c.synths c.units))
+  let (long, short) = (score-of c (add-f64 0.1 c.seconds), score-of c 0.1)
+  much <- encoded-score long
+  little <- encoded-score short
+  let one = \program -> do
+        most <- processor-time program much long
+        least <- processor-time program little short
+        div-f64 (mul-f64 (sub-f64 most least) 1.0e9) units
+  theirs <- one Theirs
+  ours <- one Ours
+  (theirs, ours)
+
+#[ignore("mise run bench")]
+#[test(serial, timeout = 600000)]
+renders: Unit -> [IO] Unit
+renders () = do
+  heading ["Synths", "Block size", title Theirs, title Ours]
+  _ <- each cases (\c -> do
+    times <- each (upto 9) (\_ -> time-of c)
+    row [c.label, int c.block, spread (list/map (\(a, _) -> a) times), spread (list/map (\(_, b) -> b) times)])
+  ()
+
+spread: List F64 -> String
+spread times =
+  let sorted = in-order times
+  in fill "% (% to %)" (list/map (\part -> decimal/fixed 2 (quantile part sorted)) [0.5, 0.0, 1.0])
+
+-- Callbacks: when the samples of each period are ready
+
+-- | What else happens while the engines play.
+data Work
+  | Nothing
+  | Commands
+  | Jobs
+
+scenarios: List (String, I64, Work)
+scenarios = [
+  ("no synths", 0, Nothing), ("800 synths", 800, Nothing), ("800 synths, and 2,000 more a second", 800, Commands),
+  ("800 synths, and slow jobs", 800, Jobs)]
+
+-- | What tests/native/stopwatch.cpp noted about some calls.
+data Calls = {
+  -- | How many microseconds into each period its samples were ready.
+  ready: List F64,
+  dropouts: I64,
+  waits: I64,
+  faults: I64
+}
+
+none: Calls
+none = Calls { ready = [], dropouts = 0, waits = 0, faults = 0 }
+
+together: Calls -> Calls -> Calls
+together a b = Calls {
+  ready = append a.ready b.ready, dropouts = word/add a.dropouts b.dropouts, waits = word/add a.waits b.waits,
+  faults = word/add a.faults b.faults
+}
+
+-- | The calls between two times. Each has 24 bytes.
+calls-in: Bytes -> F64 -> F64 -> I64 -> I64 -> Calls -> Calls
+#[decreases(count - i)]
+calls-in raw start end i count found =
+  if word/lt i count then
+    let
+      place = word/mul i 24
+      field = \n -> u32-at raw (word/add place (word/mul n 4))
+      time = f64-from-bits (wrapping-i64-to-u64 (word/or (field 0) (word/shl (field 1) 32)))
+      ready = f32-to-f64 (float-at raw (word/add (word/mul i 6) 2))
+      next = if flt-f64 time start || fge-f64 time end then found
+        else Calls {
+          ready = ready : found.ready, dropouts = word/add found.dropouts (field 3), waits = word/add found.waits (field 4),
+          faults = word/add found.faults (field 5)
+        }
+    in calls-in raw start end (word/add i 1) count next
+  else found
+
+-- | How long to watch the engines for on each core, after JACK's estimate of when a period
+-- starts has settled.
+watched: F64
+watched = 15.0
+
+settling: F64
+settling = 6.0
+
+-- | A synth that ends after 50 ms.
+ping: String
+ping = "def ping(freq = 880)\nOut.ar(0, SinOsc.ar(freq, 0) * Line.kr(0.0001, 0, 0.05, 2))\n"
+
+-- | A hundred definitions that differ only in their names.
+hundred: String -> String
+hundred name =
+  let controls = join ", " (list/map (\i -> fill "c% = 0" [int i]) (upto 20))
+  in received (string/concat-all (list/map (\i -> fill "def %%(%)\n\n" [name, int i, controls]) (upto 100)))
+
+-- | Start 2,000 synths a second, and set a control of another with each.
+#[diverges]
+send-commands: List Server -> F64 -> F64 -> I64 -> [IO] Unit
+send-commands servers next latest node = do
+  date <- today
+  _ <- each (from-to node (word/add node 4)) (\n -> do
+    let other = word/add 1000 (word/sub n (word/mul 800 (word/div n 800)))
+    let messages = [fill "/s_new ping % 0 0" [int n], fill "/n_set % freq %" [int other, real (number (word/and n 1023))]]
+    each servers (\server -> tell-at server (add-f64 date 0.05) messages))
+  time <- now
+  sleep (sub-f64 next time)
+  if fgt-f64 time latest then () else send-commands servers (add-f64 next 0.002) latest (word/add node 4)
+
+#[diverges]
+send-jobs: List Server -> List Bytes -> F64 -> [IO] Unit
+send-jobs servers packets latest = do
+  _ <- each servers (\server -> each packets (\packet -> send server packet))
+  _ <- replies-from-all servers
+  time <- now
+  if fgt-f64 time latest then () else send-jobs servers packets latest
+
+busy-until: Work -> List Server -> F64 -> [IO] Unit
+busy-until work servers latest = do
+  time <- now
+  case work of
+    Nothing -> sleep (sub-f64 latest time)
+    Commands -> send-commands servers (add-f64 time 0.002) latest 100000
+    Jobs -> do
+      packets <- each [hundred "other", "/b_alloc 5 2621440 1", "/b_gen 5 sine1 7 1.0 0.5 0.3", "/b_zero 5", "/b_free 5", "/g_queryTree 0 0"] encoded
+      send-jobs servers packets latest
+
+-- | Put the thread with the highest priority on a core.
+move-audio-thread: Server -> String -> [IO] Unit
+move-audio-thread server core = do
+  process <- process-of server
+  _ <- succeed (fill "taskset -cp % $(ps -L -o rtprio=,tid= -p % | grep -v -- - | sort -n | tail -n 1 | sed 's/.* //')" [core, process])
+  ()
+
+-- | JACK stays on one core, and the engine's audio thread will move to another.
+timed: String -> String -> Setup
+timed jack-core others = Setup {
+  period = 64, priority = "-R -P 70", before-jack = string/concat "taskset -c " jack-core,
+  before-server = fill "LD_LIBRARY_PATH=$root/.work/stopwatch:$jack/lib/x86_64-linux-gnu:% STOPWATCH_NOTES=notes taskset -c %" [libraries, others],
+  options = "-n 8192 -m 262144"
+}
+
+-- | The calls of both engines' callbacks while something is going on.
+watch: (I64, Work) -> List String -> String -> [IO] (Calls, Calls)
+watch (voices, work) cores others = case cores of
+  [first, second, third, fourth] ->
+    with-one (timed third others) Theirs (\theirs -> with-one (timed fourth others) Ours (\ours -> do
+      let servers = [theirs, ours]
+      _ <- each servers (\server -> ask server [received (string/concat voice ping)])
+      _ <- each (upto (word/div voices 50)) (\part -> do
+        let nodes = from-to (word/mul part 50) (word/mul (word/add part 1) 50)
+        let synths = list/map (\i -> fill "/s_new voice % 0 0 freq %" [int (word/add 1000 i), real (number (word/add 100 i))]) nodes
+        _ <- each servers (\server -> tell server synths)
+        replies-from-all servers)
+      move-audio-thread theirs first
+      move-audio-thread ours second
+      -- The clock of `now` starts with this program, so it's no use to the stopwatch.
+      date <- today
+      time <- now
+      let start = add-f64 date settling
+      busy-until work servers (add-f64 time (add-f64 settling watched))
+      found <- each servers (\server -> do
+        _ <- quit server []
+        raw <- read (string/concat (folder-of server) "/notes")
+        calls-in raw start (add-f64 start watched) 0 (word/div (bytes/len-i64 raw) 24) none)
+      case found of
+        [a, b] -> (a, b)
+        _ -> give-up "there have to be two servers"))
+  _ -> give-up "this needs four cores"
+
+-- | The threads of the engines and of JACK share their cores with programs that never stop.
+-- Real-time priority puts them first, and a core that sleeps can take a millisecond to wake
+-- up.
+#[ignore("mise run bench")]
+#[test(serial, timeout = 900000)]
+callbacks: Unit -> [IO] Unit
+callbacks () = do
+  (allowed, _) <- shell "bash -c '[ $(ulimit -r) = unlimited ] || [ $(ulimit -r) -ge 70 ]'"
+  if allowed == 0 then () else give-up "there is no permission for real-time priority (see ulimit -r)"
+  text <- succeed "cat /sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list | sed 's/[-,].*//' | sort -nu | tail -n 4"
+  let cores = string-words text
+  rest <- succeed (fill "seq 0 $(($(nproc --all) - 1)) | grep -vx % | paste -sd, -" [string/concat-all (list/map (\core -> fill " -e %" [core]) cores)])
+  bound <- until-the-end "KILL"
+  _ <- each cores (\core -> run-in "/" (fill "exec taskset -c % % sh -c 'while :; do :; done'" [core, bound]))
+  heading ["With", title Theirs, title Ours]
+  found <- each scenarios (\(label, voices, work) -> do
+    halves <- each [cores, swapped cores] (\order -> watch (voices, work) order (string-strip rest))
+    let theirs = foldl (\sum (a, _) -> together sum a) none halves
+    let ours = foldl (\sum (_, b) -> together sum b) none halves
+    row [label, when-ready theirs, when-ready ours]
+    (theirs, ours))
+  let (theirs, ours) = (list/map (\(a, _) -> a) found, list/map (\(_, b) -> b) found)
+  let total = \what -> join ", " (list/map (\calls -> int (foldl (\sum c -> word/add sum (what c)) 0 calls)) [theirs, ours])
+  say (fill "\ncalls: %\ndropouts: %\nwaits: %\npage faults: %" [
+    total (\c -> size c.ready), total (\c -> c.dropouts), total (\c -> c.waits), total (\c -> c.faults)])
+
+swapped: List String -> List String
+swapped cores = case cores of
+  Cons a (Cons b others) -> b : a : others
+  _ -> cores
+
+when-ready: Calls -> String
+when-ready calls =
+  let sorted = in-order calls.ready
+  in join ", " (list/map (\part -> decimal/fixed 0 (quantile part sorted)) [0.5, 0.999, 1.0])
+
+-- Delays: what happens to a synth that is sent while a slow job is going on
+
+slow-jobs: List (String, List String)
+slow-jobs = [
+  ("nothing", []),
+  ("`/b_alloc`, 20 million frames", ["/b_alloc 6 20000000 1"]),
+  ("`/b_gen`, 20 million frames", ["/b_gen 5 sine1 7 1.0 0.5 0.3"]),
+  ("`/b_free`, 20 million frames", ["/b_free 6"]),
+  ("`/d_recv`, 500 definitions", list/map hundred ["a", "b", "c", "d", "e"])]
+
+-- | `clock` counts blocks on control bus 0, and `mark` copies that count to bus 1 in the
+-- first block that it runs in.
+clocks: String
+clocks = received """
+  def clock
+  Out.kr(0, Phasor.kr(0, 1, 0, 1e7, 0))
+
+  def mark
+  Out.kr(1, Latch.kr(In.kr(0), Impulse.kr(0, 0)))
+  """
+
+-- | Send a synth some time after some jobs. Returns the engine's time when it started, counted
+-- from when it was sent, and how long it took the client to hear of it, both in milliseconds.
+-- The engine's time has some other starting point.
+start-after: List Bytes -> F64 -> Server -> [IO] (F64, F64)
+start-after jobs gap server = do
+  _ <- each jobs (\packet -> send server packet)
+  -- There is a message for each definition that is replaced, and they have to be read.
+  _ <- heard-within gap server
+  sent <- now
+  tell server ["/s_new mark 1000 1 0"]
+  _ <- hear-until "/n_go 1000 " server
+  heard <- now
+  _ <- replies server
+  found <- ask server ["/c_get 1"]
+  _ <- ask server ["/n_free 1000"]
+  let blocks = case list/map string-words found of
+        [[_, _, text]] -> f64-from-decimal (string/to-bytes text)
+        _ -> 0.0
+  let started = sub-f64 (div-f64 (mul-f64 blocks 64.0) 48000.0) sent
+  (mul-f64 1000.0 started, mul-f64 1000.0 (sub-f64 heard sent))
+
+-- | A synth that is sent when nothing else is going on shows how the clocks compare.
+#[ignore("mise run bench")]
+#[test(serial, timeout = 600000)]
+delays: Unit -> [IO] Unit
+delays () = do
+  columns <- each [Theirs, Ours] (\program -> with-one (setup 64 "" "") program (\server -> do
+    _ <- ask server ["/notify 1", clocks]
+    _ <- ask server ["/s_new clock 999 0 0", "/b_alloc 5 20000000 1"]
+    each slow-jobs (\(_, messages) -> do
+      jobs <- each messages encoded
+      times <- each (upto 20) (\i -> do
+        _ <- ask server ["/b_alloc 6 20000000 1"]
+        (usual, _) <- start-after [] 0.01 server
+        (started, heard) <- start-after jobs (mul-f64 0.0005 (number i)) server
+        (sub-f64 started usual, heard))
+      [middle-and-most (list/map (\(a, _) -> a) times), middle-and-most (list/map (\(_, b) -> b) times)])))
+  heading ("During" : concat-map (\program -> [string/concat (title program) " starts late", string/concat (title program) " tells"]) [Theirs, Ours])
+  case columns of
+    [theirs, ours] -> do
+      _ <- each (list/zip slow-jobs (list/zip theirs ours)) (\((label, _), (a, b)) -> row (label : append a b))
+      ()
+    _ -> give-up "there have to be two servers"
+
+middle-and-most: List F64 -> String
+middle-and-most times =
+  let
+    sorted = in-order times
+    middle = div-f64 (add-f64 (quantile 0.47 sorted) (quantile 0.53 sorted)) 2.0
+  in fill "% (at most %)" [decimal/fixed 1 middle, decimal/fixed 1 (quantile 1.0 sorted)]
