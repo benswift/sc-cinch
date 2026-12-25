@@ -194,7 +194,7 @@ free-node w s n = do
 -- is none.
 find-target: Ptr State -> Ptr Record -> Place -> Engine (Ptr Node)
 find-target s r place = do
-  id <- peek (record/target r)
+  id <- peek (record/other r)
   n <- nodes/find s id
   group <- if is-null n then False else tree/is-group n
   root <- if is-null n then False else is-root n
@@ -286,7 +286,7 @@ find-template s name = do
 -- | Whether a client has freed a definition that is still in the table.
 is-gone: Ptr State -> Ptr Template -> Engine Bool
 is-gone s t = do
-  main <- peek (template/main t)
+  main <- peek (template/whole t)
   itself <- peek (template/is-forgotten t)
   whole <- peek (template/is-forgotten main)
   edition <- peek (template/edition t)
@@ -361,7 +361,7 @@ can-go s n target = do
 -- | Move a node to the head or the tail of a group.
 move-into: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 move-into w s r = do
-  group-id <- peek (record/target r)
+  group-id <- peek (record/other r)
   group <- find-group s group-id
   id <- peek (record/id r)
   n <- nodes/find s id
@@ -383,7 +383,7 @@ move-beside: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 move-beside w s r = do
   id <- peek (record/id r)
   n <- nodes/find s id
-  target-id <- peek (record/target r)
+  target-id <- peek (record/other r)
   target <- nodes/find s target-id
   place <- peek (record/place r)
   if is-null n || is-null target || word/eq (distance n target) 0 then True
@@ -584,13 +584,13 @@ swap-words p q count =
   else ()
 
 -- | Exchange the table of definitions with the one that the record points to. Its ID
--- is how many entries there are, and its target is the number of the table.
+-- is how many entries there are, and its other number is that of the table.
 swap-templates: Ptr State -> Ptr Record -> Engine Bool
 swap-templates s r = do
   old <- peek (state/templates s)
   new <- peek (record/pointer r)
   size <- peek (record/id r)
-  edition <- peek (record/target r)
+  edition <- peek (record/other r)
   poke (state/templates s) new
   poke (state/template-count s) size
   poke (state/edition s) edition
@@ -605,7 +605,7 @@ forget-template s r = do
   name <- peek (record/label r)
   t <- find-template s name
   if is-null t then () else poke (template/is-forgotten t) True
-  poke (record/id r) (distance (null ()) t)
+  poke (record/id r) (address t)
   True
 
 -- | The same for every definition in the table.
@@ -732,7 +732,7 @@ read-status w s r = do
   True
 
 -- | Write down a group and the nodes in it, in running order. A group takes one
--- entry. A synth takes one too, and one for each control if the target is not zero.
+-- entry. A synth takes one too, and one for each control if the other number is not zero.
 list-tree: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 list-tree w s r = do
   id <- peek (record/id r)
@@ -740,7 +740,7 @@ list-tree w s r = do
   if is-null group then fail s NoSuchGroup id
     else do
       room <- peek (record/count r)
-      wanted <- peek (record/target r)
+      wanted <- peek (record/other r)
       steps <- nodes/step-limit s
       let top = tree/as-node group
       used <- list-nodes w top top (record/assigns r) 0 room (word/ne wanted 0) steps
@@ -773,7 +773,7 @@ describe a n group controls = do
   poke (record/extra a) controls
   poke (record/index a) (word/of-i32 id)
   if is-null group then do
-      poke (record/name a) (distance (null ()) t)
+      poke (record/name a) (address t)
       poke (record/bus a) (word/to-i32 (-1))
     else do
       first <- peek (tree/head group)
@@ -815,7 +815,7 @@ run-command w s r = do
       plugin/run-command command w (record/arguments r) size client
       True
 
--- | The record's ID is that of a synth, and its target is the index of a unit.
+-- | The record's ID is that of a synth, and its other number is the index of a unit.
 run-unit-command: Ptr State -> Ptr Record -> Engine Bool
 run-unit-command s r = do
   id <- peek (record/id r)
@@ -824,7 +824,7 @@ run-unit-command s r = do
   if group then fail s NoSuchNode id
     else do
       let g = (cast n: Ptr Graph)
-      i <- peek (record/target r)
+      i <- peek (record/other r)
       count <- peek (graph/unit-count g)
       if word/lt i 0 || word/ge i (word/of-u32 count) then fail s OutOfRange i
         else do
@@ -847,17 +847,17 @@ find-unit-command u r = do
   lookup/find table count name
 
 -- | The record's ID is the address of a function, or zero for a stage that a relay doesn't
--- have. Its target is what the function is for.
+-- have. Its other number is what the function is for.
 run-stage: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 run-stage w s r = do
   function <- peek (record/id r)
-  subject <- peek (record/target r)
+  subject <- peek (record/other r)
   agreed <- if word/eq function 0 then True else plugin/run-stage function w subject
   if agreed then True else fail s Declined 0
 
 clean-up: Ptr World -> Ptr Record -> Engine Bool
 clean-up w r = do
   function <- peek (record/id r)
-  subject <- peek (record/target r)
+  subject <- peek (record/other r)
   plugin/clean-up function w subject
   True

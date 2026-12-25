@@ -104,7 +104,9 @@ allocate-samples b channels frames rate = do
     _ -> False
 
 clear-samples: Ptr F32 -> I64 -> [IO, Slow] Unit
-clear-samples samples count = ignore (soon-or-slowly count (ClearMemory (address samples) (word/mul count 4)))
+clear-samples samples count = do
+  _ <- soon-or-slowly count (ClearMemory (address samples) (word/mul count 4))
+  ()
 
 -- | How long a generator takes depends on how many samples and arguments it has.
 run-generator: Ptr World -> Ptr Buffer -> I64 -> String -> Bytes -> [IO, Slow, ..Engine] Unit
@@ -118,7 +120,9 @@ run-generator w b samples name arguments = do
   allocation/free copied
 
 free-samples: List I64 -> [Slow] Unit
-free-samples addresses = ignore (slowly (FreeMemory addresses))
+free-samples addresses = do
+  _ <- slowly (FreeMemory addresses)
+  ()
 
 -- | Fill in the record of a buffer from a sound file. Returns whether there was anything
 -- to read.
@@ -155,7 +159,10 @@ change-record record changed = do
   after <- peek (buffer/file changed)
   let closes-file = not (is-null before || distance before after == 0)
   is-changed <- if closes-file then 0 else buffer-change (address record) (address changed) 0
-  if is-changed == 0 then ignore (slowly (ChangeRecord (address record) (address changed) closes-file)) else ()
+  if is-changed == 0 then do
+      _ <- slowly (ChangeRecord (address record) (address changed) closes-file)
+      ()
+    else ()
 
 -- | Do stages of plugins' relays, given the address of each one's function, which is zero
 -- if the relay doesn't have that stage, and of what it works on. Returns whether the

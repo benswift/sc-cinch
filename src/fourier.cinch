@@ -116,9 +116,6 @@ fill-windows sine hann i length =
     fill-windows sine hann (word/add i 1) length
   else ()
 
-address: forall a. Ptr a -> I64
-address p = distance (null ()) p
-
 -- Transforms
 
 input: Ptr Transform -> Ptr (Ptr F32)

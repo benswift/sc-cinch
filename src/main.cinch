@@ -74,7 +74,7 @@ load-plugins: Options -> [IO, ..Engine] Ptr Plans
 load-plugins chosen = do
   plans <- fourier/prepare
   let folders = string/to-bytes (maybe "/usr/lib/SuperCollider/plugins" (\given -> given) chosen.plugins)
-  count <- plugins-open (bytes/bytes-data folders) (bytes/len-i64 folders) (distance (null ()) plans)
+  count <- plugins-open (bytes/bytes-data folders) (bytes/len-i64 folders) (address plans)
   console/keep folders
   if count > 0 then () else console/print-line "sccinch: found no plugins"
   plans

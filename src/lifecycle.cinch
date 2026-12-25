@@ -109,7 +109,7 @@ constructed-before-run: Life -> Bool
 constructed-before-run s = not s.running || s.constructed
 
 -- | A synth that is to end does so, as long as nothing pauses it.
-#[liveness(Synth, to = is-freed, assume = is-not-asleep)]
+#[liveness(Synth, to = (is-freed), assume = (is-not-asleep))]
 is-ending: Life -> Bool
 is-ending s = case s.phase of
   Ending -> True

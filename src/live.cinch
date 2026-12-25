@@ -66,8 +66,7 @@ play: Options -> net/UdpSocket -> Ptr World -> [Async r, IO, Cancel r, Channel, 
 play chosen socket w = do
   first <- server/start w chosen
   loaded <- if chosen.load-definitions then load-definitions first else first
-  let (Ptr address) = w
-  started <- driver-start address
+  started <- driver-start (address w)
   if word/eq started 0 then Some "JACK would not start"
     else do
       console/print-line "sccinch is ready"
@@ -104,7 +103,7 @@ data Desk = {
 -- | Do chores until there will be no more. `loop-thread` is the one that the loop is on.
 #[diverges]
 help: I64 -> Channel Chore -> Channel Finding -> [IO, Cancel r, Channel] Result Unit Unit
-help loop-thread chores findings = case poll-cancel () of
+help loop-thread chores findings = case pollCancel () of
   True -> Ok ()
   False -> case channel/recv-or-cancel chores of
     Err _ -> Ok ()
@@ -125,7 +124,7 @@ move-away loop-thread end turns = do
   here <- this-thread
   now <- steady-seconds
   if word/gt turns 0 && word/eq here loop-thread && flt-f64 now end then do
-      _ <- poll-cancel ()
+      _ <- pollCancel ()
       move-away loop-thread end (word/sub turns 1)
     else ()
 
@@ -161,7 +160,10 @@ give-out desk engine = do
   let (wanted, next) = server/take-chore engine
   case wanted of
     None -> ()
-    Some chore -> ignore (channel/try-send desk.chores chore)
+    Some chore -> do
+      sent <- channel/try-send desk.chores chore
+      ignore sent
+      ()
   next
 
 -- | How many seconds the loop can spend on jobs before it goes round again.
@@ -185,7 +187,7 @@ no-time = 0.00005
 -- accepts a loop without an end beside a task only if it could be cancelled.
 #[diverges]
 listen: Desk -> Server r -> F64 -> [IO, Cancel r, Channel, Foreign r] Server r
-listen desk engine since = case poll-cancel () of
+listen desk engine since = case pollCancel () of
   True -> engine
   False -> do
     (next, later) <- listen-once desk engine since
@@ -223,7 +225,8 @@ with-helper socket engine = do
     helper <- spawn s (help loop-thread chores findings)
     last <- listen (Desk { socket, chores, findings }) engine now
     channel/close chores
-    ignore (joinAllOrCancel s helper)
+    ended <- joinAllOrCancel s helper
+    ignore ended
     last)
 
 -- | More jobs than there is time for in a turn.
@@ -240,7 +243,8 @@ work-until desk end engine count = do
       let (wanted, waiting) = server/take-chore engine
       case wanted of
         Some chore -> do
-          ignore (channel/try-send desk.chores chore)
+          sent <- channel/try-send desk.chores chore
+          ignore sent
           found <- finding-by desk (add-f64 now moment) most-turns
           case found of
             Some finding -> do
@@ -266,7 +270,8 @@ send-each socket messages = case messages of
   Cons (client, raw) others -> do
     let (host, port) = split-client client
     -- A client that has gone away is no trouble to the others.
-    ignore (net/udp-send-to socket host port raw)
+    sent <- net/udp-send-to socket host port raw
+    ignore sent
     send-each socket others
 
 -- | A client is an address, a colon and a port.

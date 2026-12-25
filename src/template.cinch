@@ -10,7 +10,7 @@ import memory
 export size, users
 export image, image-size, pointers, pointer-count
 export names, name-count, control-count, unit-count
-export main, is-forgotten, edition
+export whole, is-forgotten, edition
 
 size: I64
 size = 128
@@ -50,8 +50,8 @@ unit-count t = offset t 72
 
 -- | The template of the whole definition, if this one is for a variant. Otherwise this
 -- one itself.
-main: Ptr Template -> Ptr (Ptr Template)
-main t = offset t 80
+whole: Ptr Template -> Ptr (Ptr Template)
+whole t = offset t 80
 
 -- | Set by the audio thread when a client frees the definition or the variant. The
 -- table still has it until the control side sends another.

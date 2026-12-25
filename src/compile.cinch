@@ -129,7 +129,7 @@ plan controls wires parts =
     -- A plugin that takes a control-rate wire for an audio-rate one reads its value
     -- with aligned vector instructions. With each value on a 32-byte boundary the
     -- plugin reads nonsense, where it would otherwise crash.
-    lead = distance (null ()) (wire/scalar (null ()))
+    lead = address (wire/scalar (null ()))
     wires-start = word/sub (word/align-up (word/add lead (word/add rates (word/mul p 4))) 32) lead
     table = word/add wires-start (word/mul (to-word wires) wire/size)
     active = word/add table (word/mul u 8)

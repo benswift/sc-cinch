@@ -9,7 +9,7 @@ import console as console
 import data/bytes as bytes
 import data/map as table
 import data/string as string
-import memory (Ptr)
+import memory (Ptr, address)
 import parsing as parsing
 import pattern as pattern
 import prim/sys as sys
@@ -137,8 +137,7 @@ names-in opened found count =
     next <- c-readdir opened
     if next == 0 then found
       else do
-        let (Ptr place) = entry/name (Ptr next)
-        name <- text-at place
+        name <- text-at (address (entry/name (Ptr next)))
         names-in opened (maybe found (\s -> s : found) name) (word/sub count 1)
   else found
 
@@ -157,7 +156,8 @@ read name = case sys/open-read name of
   Err _ -> None
   Ok file -> do
     found <- contents file
-    _ <- ignore (sys/close file)
+    closed <- sys/close file
+    ignore closed
     found
 
 contents: I64 -> [IO] Option Bytes

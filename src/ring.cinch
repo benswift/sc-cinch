@@ -41,7 +41,7 @@ send r parcel = do
   after <- observe (received r)
   if word/ge (word/sub before after) places then Some parcel
     else do
-      poke (slot r places before) (distance (null ()) (open parcel))
+      poke (slot r places before) (address (open parcel))
       publish (sent r) (word/add before 1)
       None
 

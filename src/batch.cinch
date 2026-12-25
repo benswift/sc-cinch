@@ -81,7 +81,7 @@ write-records r orders one = case orders of
     poke (record/operation r) o.operation
     poke (record/id r) o.id
     poke (record/place r) o.place
-    poke (record/target r) o.target
+    poke (record/other r) o.other
     poke (record/count r) (entries o)
     poke (record/label r) (name-number o.definition)
     case one.brings of
@@ -232,9 +232,8 @@ dispose-samples: Ptr Buffer -> [IO, ..Engine] List I64
 dispose-samples old = do
   samples <- peek (buffer/contents old)
   count <- peek (buffer/samples old)
-  let (Ptr address) = samples
   if is-null samples then []
-    else if count > many then [address]
+    else if count > many then [address samples]
     else do
       allocation/free samples
       []

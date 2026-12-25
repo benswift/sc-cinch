@@ -102,11 +102,11 @@ requests-of reach name m =
   "/n_mapa" -> on-controls (map-pairs AudioBus) arguments
   "/n_mapn" -> on-controls (map-ranges ControlBus) arguments
   "/n_mapan" -> on-controls (map-ranges AudioBus) arguments
-  "/n_before" -> pairs (\id target -> Order { ..order MoveBeside id, place = Before, target }) arguments
-  "/n_after" -> pairs (\id target -> Order { ..order MoveBeside id, place = After, target }) arguments
+  "/n_before" -> pairs (\id target -> Order { ..order MoveBeside id, place = Before, other = target }) arguments
+  "/n_after" -> pairs (\id target -> Order { ..order MoveBeside id, place = After, other = target }) arguments
   "/n_query" -> each-node DescribeNode arguments
-  "/g_head" -> pairs (\target id -> Order { ..order MoveInto id, place = First, target }) arguments
-  "/g_tail" -> pairs (\target id -> Order { ..order MoveInto id, place = Last, target }) arguments
+  "/g_head" -> pairs (\target id -> Order { ..order MoveInto id, place = First, other = target }) arguments
+  "/g_tail" -> pairs (\target id -> Order { ..order MoveInto id, place = Last, other = target }) arguments
   "/n_order" -> order-nodes arguments
   "/g_freeAll" -> each-node EmptyGroup arguments
   "/g_deepFree" -> each-node DeepFreeGroup arguments
@@ -126,7 +126,7 @@ requests-of reach name m =
   "/b_get" -> ask-one ReadSamples "/b_set" (singles numbered-place) arguments
   "/b_getn" -> ask-one ReadSamples "/b_setn" (ranges 1 numbered-place) arguments
   "/b_query" -> map describe-buffers (all whole arguments)
-  "/b_gen" -> generate arguments
+  "/b_gen" -> run-generator arguments
   "/b_allocRead" -> load-sound reach every-channel arguments
   "/b_allocReadChannel" -> load-sound reach leading-numbers arguments
   "/b_read" -> read-sound reach every-channel arguments
@@ -402,7 +402,7 @@ trees reply arguments = map (map (tree reply)) (in-twos arguments)
 
 tree: (Bool -> Next) -> (I64, I64) -> Request
 tree reply (id, flag) = Request {
-  orders = [Order { ..order ListTree id, target = flag, room = most-entries }],
+  orders = [Order { ..order ListTree id, other = flag, room = most-entries }],
   next = reply (flag /= 0)
 }
 
@@ -443,7 +443,7 @@ unit-command: Message -> Result Refusal (List Request)
 unit-command m = do
   (node, others) <-? next-whole m.arguments
   (unit, named) <-? next-whole others
-  Ok (ordered [for-plugin (Order { ..order RunUnitCommand node, target = unit }) (command-name named) m])
+  Ok (ordered [for-plugin (Order { ..order RunUnitCommand node, other = unit }) (command-name named) m])
 
 -- Synths and groups
 
@@ -455,7 +455,7 @@ new-synth arguments = case arguments of
     (target, settings) <-? next-whole c
     place <-? place-of n
     items <-? set-pairs settings
-    Ok (ordered [Order { ..order MakeSynth id, place, target, definition, items }])
+    Ok (ordered [Order { ..order MakeSynth id, place, other = target, definition, items }])
   _ -> Err WrongArguments
 
 new-groups: List Argument -> Result Refusal (List Request)
@@ -473,7 +473,7 @@ groups-from limit arguments =
       (target, others) <-? next-whole b
       place <-? place-of n
       later <-? groups-from (limit - 1) others
-      Ok (Order { ..order MakeGroup id, place, target } : later)
+      Ok (Order { ..order MakeGroup id, place, other = target } : later)
 
 order-nodes: List Argument -> Result Refusal (List Request)
 order-nodes arguments = do
@@ -482,7 +482,7 @@ order-nodes arguments = do
   place <-? if n == 4 then Err (WrongPlace n) else place-of n
   ids <-? all whole nodes
   Ok [Request {
-    orders = [Order { ..order OrderNodes 0, place, target, items = map (\id -> numbered id 0.0) ids }],
+    orders = [Order { ..order OrderNodes 0, place, other = target, items = map (\id -> numbered id 0.0) ids }],
     next = WarnMissing
   }]
 
@@ -658,8 +658,8 @@ samples operation items-from arguments = do
   items <-? items-from others
   Ok (ordered [Order { ..order operation buffer, items }])
 
-generate: List Argument -> Result Refusal (List Request)
-generate arguments = case arguments of
+run-generator: List Argument -> Result Refusal (List Request)
+run-generator arguments = case arguments of
   Cons buffer (Cons (Text name) others) -> do
     b <-? need (whole buffer)
     Ok [later (Generate b name (osc/encode-arguments others))]

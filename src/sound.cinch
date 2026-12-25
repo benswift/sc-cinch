@@ -254,7 +254,9 @@ read-frames sound form start count address channels = case sound of
   Sound borrowed -> do
     let file = copyOut borrowed
     _ <- sf-seek file start 0
-    if is-empty channels then ignore (sf-readf-float file address count)
+    if is-empty channels then do
+        _ <- sf-readf-float file address count
+        ()
       else read-parts file form.channels (room-for form.channels) count address channels most-parts
 
 -- | How many frames to read or write at a time through a copy.
@@ -327,11 +329,16 @@ hand-over: Sound %1 -> I64
 hand-over (Sound file) = file
 
 close: Sound %1 -> [IO] Unit
-close (Sound file) = ignore (sf-close file)
+close (Sound file) = do
+  _ <- sf-close file
+  ()
 
 -- | Close the file that a buffer has open, if there is one. `record` is the address of the
 -- control side's record of the buffer.
 close-file-of: (record: I64) -> [IO] Unit
 close-file-of record = do
   file <- buffer-take-file record
-  if file == 0 then () else ignore (sf-close file)
+  if file == 0 then ()
+    else do
+      _ <- sf-close file
+      ()

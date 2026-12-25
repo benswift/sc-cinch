@@ -11,7 +11,7 @@ import data/nat as nat
 import data/string as string
 import effect/test (assert)
 import effect/test as test
-import effect/test/property (Gen, PropConfig, gen-list, gen-map, gen-nat, gen-pair, prop-check-with, prop-seed)
+import effect/test/property (Gen, PropConfig, gen-bind, gen-list, gen-map, gen-nat, prop-check-with, prop-seed)
 import synthdef (UnitSpec, Audio, Scalar, Control, Demand, Output)
 import synthdef as synthdef
 import text/binary (u16, u32, BigEndian)
@@ -27,11 +27,15 @@ data Sketch = {
   rates: List Nat
 }
 
+-- | The library has `gen-pair`, but a compiled package can't have it.
+both: forall a b. Gen a -> Gen b -> Gen (a, b)
+both first second = gen-bind first (\a -> gen-map (\b -> (a, b)) second)
+
 gen-sketch: Gen Sketch
 gen-sketch =
   gen-map
     (\(reads, rates) -> Sketch { reads, rates = map (\n -> if n > 3 then 2 else n) rates })
-    (gen-pair (gen-list 5 (gen-nat 1000)) (gen-list 4 (gen-nat 9)))
+    (both (gen-list 5 (gen-nat 1000)) (gen-list 4 (gen-nat 9)))
 
 -- | The definition as a file.
 encoded: Nat -> List Sketch -> Bytes
@@ -145,4 +149,4 @@ trials: PropConfig
 trials = PropConfig 500 4096 200 (prop-seed 1)
 
 sketches: Gen (Nat, List Sketch)
-sketches = gen-pair (gen-nat 4) (gen-list 30 gen-sketch)
+sketches = both (gen-nat 4) (gen-list 30 gen-sketch)

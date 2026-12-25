@@ -25,7 +25,7 @@ numbered: I64 -> Parcel
 numbered n = seal (Ptr n)
 
 number-of: Parcel %1 -> I64
-number-of parcel = distance (null ()) (open parcel)
+number-of parcel = address (open parcel)
 
 -- | How much the small queues can hold.
 room: I64
@@ -257,15 +257,11 @@ two-threads = do
   values <- allocation/allocate 120
   count-up values (offset values 64) 16
   stop <- allocation/allocate 8
-  let (Ptr ring-address) = r
-  let (Ptr events-address) = q
-  let (Ptr values-address) = values
-  let (Ptr stop-address) = stop
-  start-sending ring-address stop-address
+  start-sending (address r) (address stop)
   received <- receive-all r 0 0
   publish stop 1
   wait-for-writer
-  start-writing events-address values-address
+  start-writing (address q) (address values)
   noted <- read-all q 0 0 0 0
   wait-for-writer
   allocation/free r

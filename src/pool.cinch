@@ -198,8 +198,7 @@ take pool bytes = do
           poke (before (offset chunk size)) top
           insert pool chunk spare
           top
-      let (Ptr address) = (offset taken header-size: Ptr Chunk)
-      Some (Block address)
+      Some (Block (word/add (address taken) header-size))
 
 -- | Return a block to the pool, joined to any free space on either side.
 give: Ptr Pool -> Block %1 -> Engine Unit

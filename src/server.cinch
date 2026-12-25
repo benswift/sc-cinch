@@ -18,6 +18,7 @@ import command as command
 import console as console
 import data/bytes as bytes
 import data/map as table
+import data/option (is-none)
 import data/string as string
 import decimal as decimal
 import event (Event, Printed, Asked, Relay)
@@ -228,11 +229,14 @@ plan reach client quiet messages = case messages of
       drafts = map (\r -> (errand-for client asked.name quiet r, Draft { ..draft r.orders, client })) asked.requests
     in append drafts (plan reach client (foldl quieter quiet asked.requests) others)
 
+definition-of: Order -> String
+definition-of o = o.definition
+
 errand-for: String -> String -> Bool -> Request -> Errand
 errand-for client name quiet r = Errand {
   client,
   name,
-  definition = string/concat-all (map (\o -> o.definition) r.orders),
+  definition = string/concat-all (map definition-of r.orders),
   quiet,
   duty = Follow r.next
 }
@@ -384,7 +388,7 @@ finish server errand b = do
       Server { ..server, labels = foldl (\labels v -> table/delete (address-of v) labels) server.labels versions }
 
 address-of: Version -> I64
-address-of v = distance (null ()) v.template
+address-of v = address v.template
 
 follow: Server r -> Errand -> Next -> Ptr Batch -> [IO, Foreign r] Server r
 follow server errand next b = case next of
@@ -493,9 +497,10 @@ tell server message = case message of
   None -> server
   Some (address, arguments) ->
     if is-empty server.members then server
-    else
-      let raw = osc/encode address arguments
-      in Server { ..server, outbox = foldl (\outbox m -> (m.client, raw) : outbox) server.outbox server.members }
+    else Server { ..server, outbox = foldl (add-copy (osc/encode address arguments)) server.outbox server.members }
+
+add-copy: Bytes -> List (String, Bytes) -> Member -> List (String, Bytes)
+add-copy raw outbox m = (m.client, raw) : outbox
 
 -- Jobs
 
@@ -749,7 +754,7 @@ third-stage server relay =
   else do
     let errand = errand-of relay
     let last = Errand { ..errand, duty = Proceed relay }
-    let third = draft [Order { ..order RunStage relay.third, target = relay.subject }]
+    let third = draft [Order { ..order RunStage relay.third, other = relay.subject }]
     after <- completing server.reach errand relay.completion
     send server server.now (
       if is-empty after then [(last, third)]
@@ -760,9 +765,6 @@ third-stage server relay =
 is-message: Relay -> Bool
 is-message relay =
   relay.third == 0 && relay.fourth == 0 && is-none relay.completion && is-none relay.name
-
-is-none: forall a. Option a -> Bool
-is-none found = maybe True (\_ -> False) found
 
 after-fourth: Server r -> Relay -> Bool -> [IO, Foreign r] Server r
 after-fourth server relay agreed = do
@@ -775,7 +777,7 @@ after-fourth server relay agreed = do
 clean-up: Server r -> Relay -> [IO, Foreign r] Server r
 clean-up server relay =
   if relay.clean-up == 0 then server
-  else send server server.now [(housekeeping, draft [Order { ..order CleanUp relay.clean-up, target = relay.subject }])]
+  else send server server.now [(housekeeping, draft [Order { ..order CleanUp relay.clean-up, other = relay.subject }])]
 
 -- Members
 

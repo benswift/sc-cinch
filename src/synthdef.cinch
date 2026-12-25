@@ -143,7 +143,7 @@ definition version input = do
   (names, g) <-? map-err Damaged (reader/many name-count (control-name version) f)
   (unit-count, h) <-? map-err Damaged (count version g)
   (raw-units, i) <-? map-err Damaged (reader/many unit-count (unit version) h)
-  units <-? resolve name constant-count control-count raw-units
+  units <-? checked-units name constant-count control-count raw-units
   (variant-count, j) <-? map-err Damaged (reader/count16 i)
   (variants, end) <-? map-err Damaged (reader/many variant-count (variant control-count) j)
   Ok (SynthDef { name, constants, controls, names, units, variants }, end)
@@ -194,8 +194,8 @@ index version input = case version of
     (n, end) <-? reader/i16 input
     Ok (i16-to-i32 n, end)
 
-resolve: String -> Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
-resolve def constant-count control-count raw = do
+checked-units: String -> Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
+checked-units def constant-count control-count raw = do
   let counts = array/from-list (map (\u -> length-nat u.raw-outputs) raw)
   units <-? resolve-from def constant-count counts 0 raw
   case find (\(_, u) -> not (controls-exist control-count u)) (with-positions 0 units) of

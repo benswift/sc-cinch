@@ -49,7 +49,7 @@ render engine rate events block-size channels = do
       let samples = (Ptr (word/add (bytes/bytes-data file) (bytes/len-i64 header)): Ptr F32)
       let clock = Clock { step, pace = div-f64 (i64-to-f64 rate) audio/second }
       last <- run-blocks engine clock events samples block-bytes channels 0 blocks
-      ignore (server/shut-down last)
+      _ <- server/shut-down last
       keep file
       Ok file
 

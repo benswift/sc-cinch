@@ -30,9 +30,6 @@ allocate world bytes = do
     None -> 0
     Some block -> address (adopt block)
 
-address: Ptr Anything -> I64
-address p = distance (null ()) p
-
 reallocate: I64 -> I64 -> I64 -> Engine I64
 reallocate world old bytes = do
   new <- allocate world bytes
@@ -74,14 +71,14 @@ find-node: I64 -> I64 -> Engine I64
 find-node world id = do
   s <- state/of-world (Ptr world)
   n <- nodes/find s id
-  distance (null ()) n
+  address n
 
 find-synth: I64 -> I64 -> Engine I64
 find-synth world id = do
   s <- state/of-world (Ptr world)
   n <- nodes/find s id
   group <- if is-null n then True else tree/is-group n
-  if group then 0 else distance (null ()) n
+  if group then 0 else address n
 
 foreign export ccall "engine_run_node" run-node: I64 -> I64 -> Engine Unit
 foreign export ccall "engine_end_node" end-node: I64 -> Engine Unit

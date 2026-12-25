@@ -61,7 +61,7 @@ add q due parcel = do
       poke (arrivals q) (word/add n 1)
       poke (length q) (word/add count 1)
       i <- rise q count due deepest
-      write (entry q i) due n (distance (null ()) (open parcel))
+      write (entry q i) due n (address (open parcel))
       None
 
 write: Ptr Entry -> I64 -> I64 -> I64 -> Engine Unit

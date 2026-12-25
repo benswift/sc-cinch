@@ -2,6 +2,7 @@
 
 import data/bytes as bytes
 import data/bytes/build as build
+import data/list as list
 import data/string as string
 import reader (Input, Malformed, Unsupported)
 import reader as reader
@@ -178,7 +179,7 @@ tag-of argument = case argument of
   Precise _ -> "d"
   Text _ -> "s"
   Blob _ -> "b"
-  Array items -> string/concat-all ["[", string/concat-all (map tag-of items), "]"]
+  Array items -> string/concat-all ["[", string/concat-all (list/map tag-of items), "]"]
   Other tag _ -> char-string tag
 
 data-of: Argument -> Bytes
@@ -188,7 +189,7 @@ data-of argument = case argument of
   Precise x -> u64 BigEndian (f64-bits x)
   Text x -> padded (string/to-bytes x)
   Blob x -> build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 x)), x, bytes/new (saturating-sub 4 (bytes/len x % 4) % 4)]
-  Array items -> build/concat (map data-of items)
+  Array items -> build/concat (list/map data-of items)
   Other _ content -> content
 
 -- | A string's bytes, a zero, and zeros up to a multiple of four.

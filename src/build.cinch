@@ -132,7 +132,7 @@ fill p x count =
 start-generators: Ptr Random -> I64 -> I64 -> [IO] Unit
 start-generators p i limit =
   if word/lt i limit then do
-    random-start (distance (null ()) p) (word/add i 1)
+    random-start (address p) (word/add i 1)
     start-generators (offset p random/size) (word/add i 1) limit
   else ()
 

@@ -12,7 +12,7 @@ import data/machine
 
 export Engine
 export Ptr (..), Stored, peek, poke, stride
-export null, is-null, offset, at, load, store, cast, distance
+export null, is-null, offset, at, load, store, cast, address, distance
 export copy, clear
 export publish, observe
 
@@ -46,6 +46,11 @@ offset (Ptr p) bytes = Ptr (wrapping-add-i64 p bytes)
 #[inline(always)]
 cast: forall a b. Ptr a -> Ptr b
 cast (Ptr p) = Ptr p
+
+-- | The address as a number, for C.
+#[inline(always)]
+address: forall a. Ptr a -> I64
+address (Ptr p) = p
 
 -- | Bytes from the first address to the second.
 #[inline(always)]
@@ -154,7 +159,7 @@ prim copy-bytes: I64 -> I64 -> I64 -> Engine Unit
   unsafe llvm {
     %to = inttoptr i64 %0 to ptr
     %from = inttoptr i64 %1 to ptr
-    call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %2, i1 false)
+    call void @llvm.memmove.p0.p0.i64(ptr %to, ptr %from, i64 %2, i1 false)
     ret void
   }
 

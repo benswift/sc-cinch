@@ -20,7 +20,7 @@ slots = 200
 mark: Ptr I64 -> I64 -> I64 -> Engine Unit
 mark p words i =
   if word/lt i words then do
-    store p i (word/add (distance (null ()) p) i)
+    store p i (word/add (address p) i)
     mark p words (word/add i 1)
   else ()
 
@@ -29,7 +29,7 @@ intact: Ptr I64 -> I64 -> I64 -> Engine Bool
 intact p words i =
   if word/lt i words then do
     x <- load p i
-    if word/eq x (word/add (distance (null ()) p) i) then intact p words (word/add i 1) else False
+    if word/eq x (word/add (address p) i) then intact p words (word/add i 1) else False
   else True
 
 -- | Bytes in the blocks that the table holds, or -1 if one has been overwritten.
@@ -52,9 +52,9 @@ step pool table seed = do
   let slot = word/mul (word/shr (word/mul (below seed 1024) slots) 10) 2
   let shape = below (advance seed) 16
   let bytes = word/add 8 (word/mul 8 (below (advance (advance seed)) (word/shl 1 shape)))
-  address <- load table slot
-  if word/ne address 0 then do
-      give pool (reclaim (Ptr address: Ptr I64))
+  occupant <- load table slot
+  if word/ne occupant 0 then do
+      give pool (reclaim (Ptr occupant: Ptr I64))
       store table slot 0
       True
     else do
@@ -66,11 +66,10 @@ step pool table seed = do
           word/lt largest (word/add bytes (word/shr bytes 3))
         Some block -> do
           let p = adopt block
-          let (Ptr where-it-is) = p
           mark p (word/shr bytes 3) 0
-          store table slot where-it-is
+          store table slot (address p)
           store table (word/add slot 1) bytes
-          word/eq (word/and where-it-is 63) 0
+          word/eq (word/and (address p) 63) 0
 
 #[decreases(n)]
 run: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> Engine Bool

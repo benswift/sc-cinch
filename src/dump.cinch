@@ -1,7 +1,7 @@
 -- Printing the messages that arrive, for `/dumpOSC`.
 
 import data/bytes as bytes
-import data/list (concat)
+import data/list as list
 import data/string as string
 import decimal as decimal
 import osc (
@@ -18,9 +18,9 @@ indented indent p = case p of
   Single m -> string/concat indent (message-text m)
   Bundle time packets ->
     let
-      inside = map (indented (string/concat indent "  ")) packets
+      inside = list/map (indented (string/concat indent "  ")) packets
       start = string/concat-all [indent, "[ \"#bundle\", ", string/from-u64 time, ", \n"]
-    in string/concat-all (concat [[start], intersperse ",\n" inside, ["\n", indent, "]"]])
+    in string/concat-all (list/concat [[start], intersperse ",\n" inside, ["\n", indent, "]"]])
 
 message-text: Message -> String
 message-text m =
@@ -30,7 +30,7 @@ message-text m =
       Numbered n -> string/from-i64 (i32-to-i64 n)
     items = intersperse ", " (address : map argument-text m.arguments)
     end = if is-empty m.arguments then ", ]" else " ]"
-  in string/concat-all (concat [["[ "], items, [end]])
+  in string/concat-all (list/concat [["[ "], items, [end]])
 
 argument-text: Argument -> String
 argument-text a = case a of
@@ -39,7 +39,7 @@ argument-text a = case a of
   Precise x -> decimal/general 6 x
   Text s -> quoted s
   Blob b -> string/concat-all ["DATA[", string/from-i64 (bytes/len-i64 b), "]"]
-  Array items -> string/concat-all (concat [["[ "], concat-map (\item -> [argument-text item, ", "]) items, ["]"]])
+  Array items -> string/concat-all (list/concat [["[ "], concat-map (\item -> [argument-text item, ", "]) items, ["]"]])
   Other tag content -> other-text tag content
 
 other-text: Char -> Bytes -> String

@@ -20,4 +20,4 @@ allocate bytes = do
       Ptr address
 
 free: forall a. Ptr a -> [IO] Unit
-free p = c-free (distance (null ()) p)
+free p = c-free (address p)

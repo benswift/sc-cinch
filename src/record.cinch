@@ -12,7 +12,7 @@ import word as word
 export Batch, Record, Assign, Operation (..), Place (..), Source (..), Outcome (..)
 export batch-size, header-size, assign-size
 export time, length, next, remaining, ticket, outcome, culprit, lateness, asked, records, following
-export operation, used, id, place, target, pointer, count, label, assigns, arguments, assigns-for
+export operation, used, id, place, other, pointer, count, label, assigns, arguments, assigns-for
 export source, extra, name, precise, index, number, bus, missing
 
 opaque type Batch: Type
@@ -170,8 +170,10 @@ id r = offset r 16
 place: Ptr Record -> Ptr Place
 place r = offset r 24
 
-target: Ptr Record -> Ptr I64
-target r = offset r 32
+-- | A second ID or number: the node to go beside or into, the index of a unit, the edition
+-- of the definitions, or what a plugin's function is for.
+other: Ptr Record -> Ptr I64
+other r = offset r 32
 
 -- | A buffer or a table to swap in, or the client that a plugin's command is from.
 pointer: forall a. Ptr Record -> Ptr (Ptr a)
