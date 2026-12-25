@@ -7,10 +7,10 @@ import abi/entry as entry
 import abi/types
 import data/bytes as bytes
 import data/list (concat)
-import data/map as table
 import data/string as string
 import loop as loop
 import memory (Ptr, cast)
+import names as names
 import outside as outside
 import parsing as parsing
 import pattern as pattern
@@ -87,9 +87,9 @@ list folder = do
   opened <- outside/with-c-string folder c-opendir
   if opened == 0 then []
     else do
-      names <- names-in opened [] most-names
+      found <- names-in opened [] most-names
       _ <- c-closedir opened
-      table/keys (table/from-pairs (map (\name -> (name, ())) names))
+      names/in-order found
 
 most-names: I64
 most-names = 1000000

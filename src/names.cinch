@@ -4,12 +4,13 @@
 -- names. Whatever order some names are in, their numbers are in none.
 
 import data/bytes as bytes
+import data/map as table
 import data/string as string
 import memory
 import outside as outside
 import word as word
 
-export number
+export number, in-order
 
 number: String -> I64
 number name = number-of (string/to-bytes name)
@@ -26,3 +27,11 @@ number-at address size = do
   number-of name
 
 foreign export ccall "name_number" number-at: I64 -> I64 -> [IO, ..Engine] I64
+
+-- | The same names in order, without repeats. The library's `sort` can't be in a program that
+-- has tasks, and its map isn't balanced, so names that are in order already have to go in by
+-- their numbers first.
+in-order: List String -> List String
+in-order names =
+  let mixed = table/values (table/from-pairs (map (\name -> (number name, name)) names))
+  in table/keys (table/from-pairs (map (\name -> (name, ())) mixed))
