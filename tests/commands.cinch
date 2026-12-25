@@ -12,6 +12,8 @@
 -- - a synth in the root group that frees its group takes the root group away
 -- - a synth that is paused before its first block doesn't wake again in that block, and one
 --   that is paused twice crashes
+-- - a synth that ends or pauses itself while it is traced goes on, and so does a traced group
+--   that a synth in it ends
 -- - `/n_fill` reads its last value as zero
 
 import data/list as list
@@ -83,7 +85,7 @@ controls: Gen String
 controls = one-of "k extra 0 1 missing 99 -5"
 
 buses: Gen String
-buses = one-of "0 1 2 -1"
+buses = one-of "0 1 2 -1 -2"
 
 settings: Gen String
 settings = gen-map (\pairs -> join " " pairs) (lists 0 2 (phrase [controls, quarter]))
@@ -195,7 +197,7 @@ commands = gen-one-of [
 type Script = List (Nat, List String)
 
 scripts: Gen Script
-scripts = gen-map (\script -> pause-once (numbered 5000 (list/sort-by earlier script))) (lists 0 12 (both (gen-range 0 24) (lists 1 5 commands)))
+scripts = gen-map (\script -> trace-or-end (pause-once (numbered 5000 (list/sort-by earlier script)))) (lists 0 12 (both (gen-range 0 24) (lists 1 5 commands)))
 
 earlier: (Nat, List String) -> (Nat, List String) -> Ordering
 earlier (a, _) (b, _) = if a < b then LT else if b < a then GT else EQ
@@ -215,6 +217,14 @@ numbered-batch next batch = case batch of
       (last, messages) -> (last, string/concat-all [before, int next, after] : messages)
     _ -> case numbered-batch next others of
       (last, messages) -> (last, m : messages)
+
+-- | Leave out the traces if there are synths that end or pause something on their own.
+trace-or-end: Script -> Script
+trace-or-end script =
+  let
+    starts = \name -> any (string/has-prefix (string/concat "/s_new " name)) (concat-map snd script)
+    others = \batch -> filter (\m -> not (string/has-prefix "/n_trace" m)) batch
+  in if any starts ["ending", "remote", "pauser"] then list/map (\(step, batch) -> (step, others batch)) script else script
 
 -- | What to remember about synths that have been paused: when each was made, those that
 -- were paused since, the newest node, and whether a group has been paused.

@@ -108,6 +108,7 @@ shouldn't or loses track of something.
 | pausing a synth and waking it again before its first block | the synth stays paused | the synth runs |
 | pausing a synth twice before its first block | crashes when the synth wakes | the synth wakes |
 | a synth that ends or pauses itself while its units are set up | the synth goes on | it ends or pauses after its first block |
+| `/n_trace` in the block in which a synth ends or pauses itself, or ends its group | what was traced goes on | it ends or pauses |
 | an asynchronous command from a plugin that gives no function to clean up with | crashes | works |
 | a plugin that sends a message between threads, in a score | crashes | the message arrives at once |
 | the completion message of a plugin's asynchronous command, in a score | carried out while the plugin's function waits | carried out when the function has returned, and before the next block if a synth started the command |

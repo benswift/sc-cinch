@@ -104,6 +104,14 @@ pausing-twice-before-the-first-block () = do
   (_, heard) <- play 1 [[one, "/n_run 1001 0", "/n_run 1001 0"], ["/n_run 1001 1"], []]
   assert-eq "order" "0 1 1" heard
 
+-- | In the second block, the synth pauses or frees itself or frees its group.
+#[test]
+tracing-the-last-block: Unit -> [IO] List Check
+tracing-the-last-block () = all-of [("1", "1001"), ("2", "1001"), ("14", "100")] (\(action, traced) -> do
+  (sound, heard) <- play 1 [
+    ["/g_new 100 0 0", fill "/s_new mark 1001 0 100 time 0.002667 action %" [action]], [fill "/n_trace %" [traced]], [], []]
+  [assert-eq (string/concat "action " action) "1 1 0 0" heard, assert-eq "traces" 1 (mentions "TRACE" sound)])
+
 #[test]
 filling-controls: Unit -> [IO] Check
 filling-controls () = do
