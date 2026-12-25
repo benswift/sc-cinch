@@ -114,10 +114,10 @@ carry-out w s r = do
     EmptyGroup -> with-group s r (\group -> nodes/empty w s group)
     DeepFreeGroup -> with-group s r (\group -> nodes/deep-free w s group)
     ForgetId -> forget-id s r
-    SetBuses -> set-buses w s r True
-    FillBuses -> set-buses w s r False
-    SetSamples -> set-samples w s r True
-    FillSamples -> set-samples w s r False
+    SetBuses -> on-buses w r (set-each s)
+    FillBuses -> on-buses w r fill-each
+    SetSamples -> on-samples w s r (set-each s)
+    FillSamples -> on-samples w s r fill-each
     SwapBuffer -> swap-buffer w s r
     SwapTemplates -> swap-templates s r
     ForgetTemplate -> forget-template s r
@@ -126,8 +126,8 @@ carry-out w s r = do
     DescribeNode -> with-node s r (\n -> nodes/tell w s Described n)
     TraceNode -> with-node s r nodes/trace
     ReadControls -> read-controls s r
-    ReadBuses -> read-buses w s r
-    ReadSamples -> read-samples w s r
+    ReadBuses -> on-buses w r (read-each s)
+    ReadSamples -> on-samples w s r (read-each s)
     ReadBuffer -> read-buffer w r
     ReadStatus -> read-status w s r
     ListTree -> list-tree w s r
@@ -484,39 +484,58 @@ assign-within w top n assigns count steps =
 assign-all: Ptr World -> Ptr Graph -> Ptr Assign -> I64 -> Engine Unit
 assign-all w g a count =
   if word/gt count 0 then do
-    control <- control-of g a
-    assign w g a control
+    index <- peek (record/index a)
+    run <- peek (record/run a)
+    controls <- peek (graph/control-count g)
+    -- A row can start before the first control, and be longer than there are controls.
+    let first = word/max 0 (word/sub 0 index)
+    assign-row w g a first (word/min (word/of-i32 run) (word/add first (word/of-u32 controls)))
     assign-all w g (offset a record/assign-size) (word/sub count 1)
   else ()
 
--- | The index of the control that an entry is about, which may not exist.
-control-of: Ptr Graph -> Ptr Assign -> Engine I64
-control-of g a = do
-  name <- peek (record/name a)
-  index <- peek (record/index a)
-  if word/lt name 0 then index else synth/find-control g name index
+-- | Set the controls in an entry's row from place `i` up to `end`.
+#[decreases(end - i)]
+assign-row: Ptr World -> Ptr Graph -> Ptr Assign -> I64 -> I64 -> Engine Unit
+assign-row w g a i end =
+  if word/lt i end then do
+    control <- control-of g a i
+    source <- peek (record/source a)
+    number <- peek (record/number a)
+    first <- peek (record/bus a)
+    -- -1 is for controls that go back to their own values, however many there are.
+    let bus = if eq-i32 first (-1) then -1 else word/add (word/of-i32 first) i
+    case source of
+      Value -> synth/set-control g control number
+      ControlBus -> synth/map-to-control-bus w g control bus
+      AudioBus -> synth/map-to-audio-bus w g control bus
+    assign-row w g a (word/add i 1) end
+  else ()
 
-assign: Ptr World -> Ptr Graph -> Ptr Assign -> I64 -> Engine Unit
-assign w g a control = do
-  source <- peek (record/source a)
-  number <- peek (record/number a)
-  bus <- peek (record/bus a)
-  case source of
-    Value -> synth/set-control g control number
-    ControlBus -> synth/map-to-control-bus w g control (word/of-i32 bus)
-    AudioBus -> synth/map-to-audio-bus w g control (word/of-i32 bus)
+-- | The index of the control at a place in an entry's row, which may not exist.
+control-of: Ptr Graph -> Ptr Assign -> I64 -> Engine I64
+control-of g a i = do
+  name <- peek (record/name a)
+  first <- peek (record/index a)
+  let index = word/add first i
+  if word/lt name 0 then index else synth/find-control g name index
 
 -- Buses and samples
 
-set-buses: Ptr World -> Ptr State -> Ptr Record -> Bool -> Engine Bool
-set-buses w s r strict = do
+-- | Going through some entries that are about numbers, given where those are and how many
+-- there are.
+type Pass = Ptr F32 -> I64 -> Ptr Assign -> I64 -> Engine Bool
+
+#[inline(always)]
+on-buses: Ptr World -> Ptr Record -> Pass -> Engine Bool
+on-buses w r pass = do
   buses <- peek (world/control-bus w)
   limit <- peek (world/control-buses w)
   count <- peek (record/count r)
-  set-each s r strict buses (word/of-u32 limit) (record/assigns r) count
+  pass buses (word/of-u32 limit) (record/assigns r) count
 
-set-samples: Ptr World -> Ptr State -> Ptr Record -> Bool -> Engine Bool
-set-samples w s r strict = do
+#[inline(always)]
+on-samples: Ptr World -> Ptr State -> Ptr Record -> Pass -> Engine Bool
+on-samples w s r pass = do
   i <- peek (record/id r)
   b <- find-buffer w i
   if is-null b then fail s OutOfRange i
@@ -524,20 +543,33 @@ set-samples w s r strict = do
       samples <- peek (buffer/contents b)
       limit <- peek (buffer/samples b)
       count <- peek (record/count r)
-      set-each s r strict samples (word/of-i32 limit) (record/assigns r) count
+      pass samples (word/of-i32 limit) (record/assigns r) count
 
--- | Store each number at its index. An index out of range is a failure if `strict`,
--- and makes no difference if not.
+-- | Store each number at its index.
 #[decreases(count)]
-set-each: Ptr State -> Ptr Record -> Bool -> Ptr F32 -> I64 -> Ptr Assign -> I64 -> Engine Bool
-set-each s r strict numbers limit a count =
+set-each: Ptr State -> Pass
+set-each s numbers limit a count =
   if word/gt count 0 then do
     index <- peek (record/index a)
+    if word/lt index 0 || word/ge index limit then fail s OutOfRange index
+      else do
+        number <- peek (record/number a)
+        store numbers index number
+        set-each s numbers limit (offset a record/assign-size) (word/sub count 1)
+  else True
+
+-- | Store each number in some places in a row. Those out of range make no difference.
+#[decreases(count)]
+fill-each: Pass
+fill-each numbers limit a count =
+  if word/gt count 0 then do
+    index <- peek (record/index a)
+    run <- peek (record/run a)
     number <- peek (record/number a)
-    let inside = word/ge index 0 && word/lt index limit
-    if inside then store numbers index number else ()
-    if strict && not inside then fail s OutOfRange index
-      else set-each s r strict numbers limit (offset a record/assign-size) (word/sub count 1)
+    let first = word/max index 0
+    let end = word/min (word/add index (word/of-i32 run)) limit
+    fill (at numbers first) (word/sub end first) number
+    fill-each numbers limit (offset a record/assign-size) (word/sub count 1)
   else True
 
 -- What the control side prepares
@@ -647,33 +679,15 @@ read-controls s r = do
 read-each-control: Ptr Graph -> Ptr Assign -> I64 -> Engine Unit
 read-each-control g a count =
   if word/gt count 0 then do
-    i <- control-of g a
+    i <- control-of g a 0
     value <- synth/control-value g i
     poke (record/number a) value
     read-each-control g (offset a record/assign-size) (word/sub count 1)
   else ()
 
-read-buses: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
-read-buses w s r = do
-  buses <- peek (world/control-bus w)
-  limit <- peek (world/control-buses w)
-  count <- peek (record/count r)
-  read-each s buses (word/of-u32 limit) (record/assigns r) count
-
-read-samples: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
-read-samples w s r = do
-  i <- peek (record/id r)
-  b <- find-buffer w i
-  if is-null b then fail s OutOfRange i
-    else do
-      samples <- peek (buffer/contents b)
-      limit <- peek (buffer/samples b)
-      count <- peek (record/count r)
-      if is-null samples then fail s OutOfRange i
-        else read-each s samples (word/of-i32 limit) (record/assigns r) count
-
+-- | Copy the number at each index into its entry.
 #[decreases(count)]
-read-each: Ptr State -> Ptr F32 -> I64 -> Ptr Assign -> I64 -> Engine Bool
+read-each: Ptr State -> Pass
 read-each s numbers limit a count =
   if word/gt count 0 then do
     index <- peek (record/index a)

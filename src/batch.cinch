@@ -109,6 +109,7 @@ write-items a items = case items of
           At i -> (-1, i)
           Called name -> (name-number name, 0)
     poke (record/source a) item.source
+    poke (record/run a) item.run
     poke (record/name a) name
     poke (record/index a) (word/add first item.offset)
     poke (record/number a) item.number

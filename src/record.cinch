@@ -13,7 +13,7 @@ export Batch, Record, Assign, Operation (..), Place (..), Source (..), Outcome (
 export batch-size, header-size, assign-size
 export time, length, next, remaining, ticket, outcome, culprit, lateness, asked, records, following
 export operation, used, id, place, other, pointer, count, label, assigns, assign, arguments, assigns-for
-export source, source-of, extra, name, precise, index, number, bus, missing
+export source, source-of, run, extra, name, precise, index, number, bus, missing
 
 data Batch
 
@@ -207,6 +207,10 @@ assigns-for bytes = word/shr (word/add bytes (word/sub assign-size 1)) 5
 source: Ptr Assign -> Ptr Source
 source a = offset a 0
 
+-- | How many controls, buses or samples in a row it is about.
+run: Ptr Assign -> Ptr I32
+run a = offset a 4
+
 -- | How many entries for controls come after this one, in a list of nodes.
 extra: Ptr Assign -> Ptr I64
 extra a = offset a 0
@@ -351,10 +355,10 @@ source-word s = case s of
 
 instance Stored Source
   peek p = do
-    word <- peek (cast p: Ptr I64)
-    source-of word
-  poke p x = poke (cast p: Ptr I64) (source-word x)
-  stride _ = 8
+    word <- peek (cast p: Ptr I32)
+    source-of (word/of-i32 word)
+  poke p x = poke (cast p: Ptr I32) (word/to-i32 (source-word x))
+  stride _ = 4
 
 outcome-of: I64 -> Outcome
 outcome-of word = case word of

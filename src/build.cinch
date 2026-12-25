@@ -78,8 +78,8 @@ build o real-time sample-rate = do
       poke (world/audio-touched w) audio-touched
       poke (world/control-touched w) control-touched
       -- No bus has been written to in any block yet.
-      fill audio-touched (-1) o.audio-buses
-      fill control-touched (-1) o.control-buses
+      fill audio-touched o.audio-buses (-1)
+      fill control-touched o.control-buses (-1)
       poke (world/buffer-count w) (word/to-u32 o.buffers)
       poke (world/buffers w) buffers
       poke (world/buffer-mirror w) mirror
@@ -118,14 +118,6 @@ build o real-time sample-rate = do
           nodes/register s (tree/as-node root) 0
           poke (world/root w) root
           w
-
-#[decreases(count)]
-fill: Ptr I32 -> I32 -> I64 -> Engine Unit
-fill p x count =
-  if word/gt count 0 then do
-    poke p x
-    fill (at p 1) x (word/sub count 1)
-  else ()
 
 #[decreases(limit - i)]
 start-generators: Ptr Random -> I64 -> I64 -> [IO] Unit

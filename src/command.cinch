@@ -100,7 +100,7 @@ requests-of reach name m =
   "/n_run" -> pairs (\id flag -> order (if flag == 0 then PauseNode else WakeNode) id) arguments
   "/n_set" -> on-controls set-pairs arguments
   "/n_setn" -> on-controls (rows controls) arguments
-  "/n_fill" -> on-controls (fills most-controls controls) arguments
+  "/n_fill" -> on-controls (fills control-key) arguments
   "/n_map" -> on-controls (map-pairs ControlBus) arguments
   "/n_mapa" -> on-controls (map-pairs AudioBus) arguments
   "/n_mapn" -> on-controls (map-ranges ControlBus) arguments
@@ -118,7 +118,7 @@ requests-of reach name m =
   "/g_dumpTree" -> trees PrintTree arguments
   "/c_set" -> map (buses SetBuses) (index-pairs arguments)
   "/c_setn" -> map (buses SetBuses) (rows numbers arguments)
-  "/c_fill" -> map (buses FillBuses) (fills most-samples numbers arguments)
+  "/c_fill" -> map (buses FillBuses) (fills index arguments)
   "/c_get" -> ask-buses "/c_set" (singles numbered-place arguments)
   "/c_getn" -> ask-buses "/c_setn" (ranges 1 numbered-place arguments)
   "/b_alloc" -> allocate-buffer arguments
@@ -126,7 +126,7 @@ requests-of reach name m =
   "/b_zero" -> on-buffer ZeroBuffer arguments
   "/b_set" -> samples SetSamples index-pairs arguments
   "/b_setn" -> samples FillSamples (rows numbers) arguments
-  "/b_fill" -> samples FillSamples (fills most-samples numbers) arguments
+  "/b_fill" -> samples FillSamples (fills index) arguments
   "/b_get" -> ask-one ReadSamples "/b_set" (singles numbered-place) arguments
   "/b_getn" -> ask-one ReadSamples "/b_setn" (ranges 1 numbered-place) arguments
   "/b_query" -> map describe-buffers (need (traverse whole arguments))
@@ -176,15 +176,16 @@ completion arguments = case arguments of
 
 -- Single arguments
 
+-- | A whole number, which has 32 bits in OSC. No sum of a few of them is too large.
 whole: Argument -> Option I64
-whole a = case a of
-  Integer n -> Some (i32-to-i64 n)
-  Number x -> Some (saturating-f32-to-i64 x)
-  Precise x -> Some (saturating-f64-to-i64 x)
+whole a = map i32-to-i64 (case a of
+  Integer n -> Some n
+  Number x -> Some (saturating-f32-to-i32 x)
+  Precise x -> Some (saturating-f64-to-i32 x)
   Text _ -> None
   Blob _ -> None
   Array _ -> None
-  Other tag _ -> map i32-to-i64 (osc/truth tag)
+  Other tag _ -> osc/truth tag)
 
 real: Argument -> Option F32
 real a = case a of
@@ -204,7 +205,10 @@ text a = case a of
 control-key: Argument -> Option Key
 control-key a = case a of
   Text name -> Some (Called name)
-  _ -> map At (whole a)
+  _ -> index a
+
+index: Argument -> Option Key
+index a = map At (whole a)
 
 -- | An item for a control, which has a value of its own or follows a bus. A bus is a
 -- letter and a number, as in "c3". Any other text is no use to a control.
@@ -214,10 +218,10 @@ level key offset a = case a of
     if string/has-prefix "c" s then map (follow ControlBus key offset) (bus-number s)
     else if string/has-prefix "a" s then map (follow AudioBus key offset) (bus-number s)
     else None
-  _ -> map (\number -> Item { key, offset, source = Value, number, bus = 0 }) (real a)
+  _ -> map (\number -> Item { ..numbered 0 number, key, offset }) (real a)
 
 follow: Source -> Key -> I64 -> I32 -> Item
-follow source key offset bus = Item { key, offset, source, number = 0.0, bus }
+follow source key offset bus = Item { ..numbered 0 0.0, key, offset, source, bus }
 
 bus-number: String -> Option I32
 bus-number s = do
@@ -551,27 +555,17 @@ rows-from limit row arguments =
       Ok (append first later)
     _ -> Ok []
 
--- | Rows that each have a place, a count and one value for all of it. No row is longer than
--- `most`.
-fills: Nat -> Row -> List Argument -> Result Refusal (List Item)
-fills most row arguments = case arguments of
+-- | Rows that each have a place, a count and one number for all of it. There can be
+-- millions of samples, so a row is one item.
+fills: (Argument -> Option Key) -> List Argument -> Result Refusal (List Item)
+fills key-from arguments = case arguments of
   Cons which (Cons count (Cons value others)) -> do
+    key <-? need (key-from which)
     n <-? need (whole count)
-    first <-? row which (replicate (at-most most (word/to-nat n)) value)
-    later <-? fills most row others
-    Ok (append first later)
+    x <-? need (real value)
+    later <-? fills key-from others
+    Ok (Item { ..numbered 0 x, key, run = saturating-i64-to-i32 n } : later)
   _ -> Ok []
-
--- | No synth has more controls than this, so a larger count does nothing more.
-most-controls: Nat
-most-controls = 65536
-
--- | Not many buffers have more samples than this.
-most-samples: Nat
-most-samples = 16777216
-
-at-most: Nat -> Nat -> Nat
-at-most limit n = if n <= limit then n else limit
 
 map-pairs: Source -> List Argument -> Result Refusal (List Item)
 map-pairs source arguments = case arguments of
@@ -589,18 +583,9 @@ map-ranges source arguments = case arguments of
     first <-? need (whole bus)
     n <-? need (whole count)
     later <-? map-ranges source others
-    Ok (append (follow-each source key first (at-most most-controls (word/to-nat n)) 0) later)
+    let item = follow source key 0 (saturating-i64-to-i32 first)
+    Ok (Item { ..item, run = saturating-i64-to-i32 n } : later)
   _ -> Ok []
-
-#[decreases(count)]
-follow-each: Source -> Key -> I64 -> Nat -> I64 -> List Item
-follow-each source key bus count offset =
-  if count == 0 then []
-  else
-    -- Unmapping is the same for every control in the range.
-    let next = if bus < 0 then bus else word/add bus 1 in
-    follow source key offset (saturating-i64-to-i32 bus)
-      : follow-each source key next (count - 1) (word/add offset 1)
 
 -- Buses and samples
 

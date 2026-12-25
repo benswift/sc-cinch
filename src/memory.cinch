@@ -12,7 +12,7 @@
 export Engine
 export Ptr (..), Stored, peek, poke, stride
 export null, is-null, offset, at, load, store, cast, address, distance
-export copy, clear
+export copy, clear, fill
 export publish, observe
 
 -- | What code on the audio thread may do.
@@ -290,3 +290,12 @@ copy (Ptr to) (Ptr from) bytes = copy-bytes to from bytes
 #[inline(always)]
 clear: forall a. Ptr a -> I64 -> Engine Unit
 clear (Ptr p) bytes = clear-bytes p bytes
+
+-- | Store the same thing in some places in a row.
+#[decreases(count)]
+fill: forall a. (Stored a) => Ptr a -> I64 -> a -> Engine Unit
+fill p count x =
+  if gt-i64 count 0 then do
+    poke p x
+    fill (at p 1) (wrapping-sub-i64 count 1) x
+  else ()

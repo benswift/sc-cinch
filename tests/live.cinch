@@ -105,7 +105,7 @@ commands: Gen String
 commands =
   let
     bus = integer 0 5
-    any-bus = integer -1 5
+    any-bus = integer -2 5
     small = integer 0 3
   in gen-one-of [
     new-nodes,
@@ -275,6 +275,26 @@ slow-jobs pair = do
     assert-eq (name-of server) "/n_go /done" (join " " (concat-map (\reply -> list/take 1 (string-words reply)) heard)))
   after <- agrees "the buffer" pair [["/b_get 0 5000000 19999999"], ["/b_free 0"]]
   after : checks
+
+-- | However many samples there are, filling them is a single thing to do and takes no memory.
+#[test]
+filling-a-big-buffer: Unit -> [IO] List Check
+filling-a-big-buffer () = sharing [\pair -> do
+  _ <- same pair [["/b_alloc 0 4000000 1"]]
+  checks <- each (pair-of pair) (\server -> do
+    before <- peak-of server
+    _ <- ask server ["/b_fill 0 -5 1000005 0.25 1000000 2000000000 0.5 10000000000000000000.0 10 0.75"]
+    after <- peak-of server
+    assert (string/concat (name-of server) " needs no memory") (word/lt (word/sub after before) 1000))
+  samples <- agrees "the samples" pair [["/b_get 0 0 999999 1000000 3999999"], ["/b_free 0"]]
+  samples : checks]
+
+-- | The most memory that a server has had, in kilobytes.
+peak-of: Server -> [IO] I64
+peak-of server = do
+  number <- process-of server
+  text <- succeed (fill "awk '/^VmHWM/ { printf $2 }' /proc/%/status" [number])
+  whole text
 
 -- Trees
 
