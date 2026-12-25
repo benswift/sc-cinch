@@ -105,6 +105,7 @@ shouldn't or loses track of something.
 | a bundle inside a bundle | read as another command | carried out |
 | replacing a node | clients don't hear that it has ended | `/n_end` |
 | `/n_order` | clients don't hear that the first node has moved | `/n_move` for each node |
+| `/tr`, `SendReply` and messages about nodes, all from one block | sorted by kind: a synth's `/tr` comes before its `/n_go` | in the order that things happened |
 | `/g_dumpTree` while the root group is paused, or twice at once | nothing is printed, or only one tree | each tree is printed |
 | `/b_alloc` when there isn't enough memory | no reply | `/fail` |
 | `/b_alloc` with a negative number of frames and of channels | a buffer with a negative size | `/fail` |

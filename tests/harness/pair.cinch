@@ -11,7 +11,8 @@ import tests/harness/servers (
 import tests/harness/system (each, give-up, sleep)
 import text/scan (join, string-split-on, string-starts-with, string-words)
 
-export definitions, other-definition, forget, reset, compared, same, same-until, together, sort-out, contrast
+export definitions, other-definition, forget, reset, compared, compared-at-once, same, same-until, together
+export sort-out, contrast
 export quiet-definition, loaded
 
 -- | `ending` does something to the nodes around it as soon as it starts, and `talker` sends
@@ -64,7 +65,7 @@ kind-of reply = case string-words reply of
     if elem address ["/n_go", "/n_end", "/n_on", "/n_off", "/n_move", "/n_info"] then "nodes"
     else if elem address ["/done", "/synced", "/d_removed"] then "jobs"
     else if address == "/fail" && any (\name -> elem name slow) (list/take 1 others) then "jobs"
-    else if elem address ["/tr", "/hey"] then "synths"
+    else if elem address ["/tr", "/hey"] then address
     else "answers"
   Nil -> "answers"
 
@@ -76,7 +77,7 @@ slow = [
 
 -- | Replies with those of each kind together.
 sort-out: List String -> List String
-sort-out heard = concat-map (\kind -> list/map steady (filter (\reply -> kind-of reply == kind) heard)) ["nodes", "jobs", "synths", "answers"]
+sort-out heard = concat-map (\kind -> list/map steady (filter (\reply -> kind-of reply == kind) heard)) ["nodes", "jobs", "/tr", "/hey", "answers"]
 
 -- | What a server printed. scsynth prints from more than one thread, so the order varies. The
 -- tests send `/sync` to find out when a server has finished, and whether a bundle is late
@@ -104,8 +105,21 @@ both-printed pair tries (before, earlier) = case pair of
 -- own time is only in order when a step is over. Returns what the servers said, or how that
 -- was different.
 compared: Pair -> List (List String) -> [IO] Result String (List String)
-compared pair steps = do
-  heard <- through pair steps []
+compared pair steps = compared-by tell pair steps
+
+-- | The same, with the messages of a step in one bundle. An audio block can start between two
+-- that are sent on their own, and a synth from the first then runs before the second.
+compared-at-once: Pair -> List (List String) -> [IO] Result String (List String)
+compared-at-once pair steps = compared-by tell-at-once pair steps
+
+tell-at-once: Server -> List String -> [IO] Unit
+tell-at-once server messages = case messages of
+  Cons _ (Cons _ _) -> tell-together server messages
+  _ -> tell server messages
+
+compared-by: (Server -> List String -> [IO] Unit) -> Pair -> List (List String) -> [IO] Result String (List String)
+compared-by send-step pair steps = do
+  heard <- through send-step pair steps []
   case heard of
     Err why -> Err why
     Ok replies -> do
@@ -113,17 +127,17 @@ compared pair steps = do
       if theirs == ours then Ok replies
         else Err (contrast "print different things" theirs ours)
 
-through: Pair -> List (List String) -> List String -> [IO] Result String (List String)
-through pair steps heard = case steps of
+through: (Server -> List String -> [IO] Unit) -> Pair -> List (List String) -> List String -> [IO] Result String (List String)
+through send-step pair steps heard = case steps of
   Nil -> Ok heard
   Cons step others -> case pair of
     (theirs, ours) -> do
-      tell theirs step
-      tell ours step
+      send-step theirs step
+      send-step ours step
       found <- replies-from-all [theirs, ours]
       case found of
         [a, b] ->
-          if sort-out a == sort-out b then through pair others (append heard a)
+          if sort-out a == sort-out b then through send-step pair others (append heard a)
           else Err (contrast (string/concat "answer differently to " (join "; " step)) (sort-out a) (sort-out b))
         _ -> give-up "there have to be two servers"
 
