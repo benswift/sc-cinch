@@ -9,26 +9,27 @@ import console as console
 import data/bytes as bytes
 import data/map as table
 import data/string as string
-import memory
+import memory (Ptr)
 import parsing as parsing
 import pattern as pattern
 import prim/sys as sys
 import word as word
 
-export matching, below, is-folder, exists, read, write
+export matching, below, is-folder, exists, read, write, with-c-string, text-at
 
 foreign import ccall "access" c-access: I64 -> I32 -> [IO] I32
 foreign import ccall "opendir" c-opendir: I64 -> [IO] I64
 foreign import ccall "readdir" c-readdir: I64 -> [IO] I64
 foreign import ccall "closedir" c-closedir: I64 -> [IO] I32
 foreign import ccall "strlen" c-strlen: I64 -> [IO] I64
+foreign import ccall "strncpy" c-strncpy: I64 -> I64 -> I64 -> [IO] I64
 
 -- | Only files with names like this are read.
 suffix: String
 suffix = ".scsyndef"
 
 -- | The files that there are for a path or a pattern, in order.
-matching: String -> [IO, ..Engine] List String
+matching: String -> [IO] List String
 matching wanted = do
   let steps = parsing/split '/' wanted
   found <- case steps of
@@ -46,7 +47,7 @@ only-existing names = case names of
 
 -- | Go down from some folders by the steps of a path. Each step can match more than
 -- one name.
-follow: List String -> List String -> [IO, ..Engine] List String
+follow: List String -> List String -> [IO] List String
 follow places steps = case steps of
   Nil -> places
   Cons step others -> case pattern/only-match step of
@@ -55,7 +56,7 @@ follow places steps = case steps of
       found <- names-like step places
       follow found others
 
-names-like: String -> List String -> [IO, ..Engine] List String
+names-like: String -> List String -> [IO] List String
 names-like wanted places = case places of
   Nil -> []
   Cons place others -> do
@@ -71,7 +72,7 @@ join place name =
   else string/concat-all [place, "/", name]
 
 -- | The files in some folders, and the folders in those.
-below: List String -> [IO, ..Engine] (List String, List String)
+below: List String -> [IO] (List String, List String)
 below folders = case folders of
   Nil -> ([], [])
   Cons folder others -> do
@@ -83,7 +84,7 @@ below folders = case folders of
     (append files later-files, append inner later-inner)
 
 -- | Separate files of definitions from folders.
-sort-out: List String -> [IO, ..Engine] (List String, List String)
+sort-out: List String -> [IO] (List String, List String)
 sort-out names = case names of
   Nil -> ([], [])
   Cons name others -> do
@@ -115,7 +116,7 @@ with-c-string s action = do
   result
 
 -- | The names in a folder, in order. `.` and `..` are there too.
-list: String -> [IO, ..Engine] Option (List String)
+list: String -> [IO] Option (List String)
 list folder = do
   opened <- with-c-string folder c-opendir
   if opened == 0 then None
@@ -128,23 +129,23 @@ most-names: I64
 most-names = 1000000
 
 #[decreases(count)]
-names-in: I64 -> List String -> I64 -> [IO, ..Engine] List String
+names-in: I64 -> List String -> I64 -> [IO] List String
 names-in opened found count =
   if word/gt count 0 then do
     next <- c-readdir opened
     if next == 0 then found
       else do
-        name <- text-at (entry/name (Ptr next))
+        let (Ptr place) = entry/name (Ptr next)
+        name <- text-at place
         names-in opened (maybe found (\s -> s : found) name) (word/sub count 1)
   else found
 
 -- | Text that ends with a zero. A name that isn't valid text is no use to anyone.
-text-at: Ptr U8 -> [IO, ..Engine] Option String
-text-at p = do
-  let (Ptr address) = p
+text-at: I64 -> [IO] Option String
+text-at address = do
   length <- c-strlen address
   let room = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 length))
-  copy (Ptr (bytes/bytes-data room)) p length
+  _ <- c-strncpy (bytes/bytes-data room) address length
   console/keep room
   string/from-bytes room
 

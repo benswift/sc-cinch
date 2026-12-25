@@ -90,6 +90,9 @@ class Engine:
     ) -> None:
         self.name = program.name
         self.log = log
+        # Where it writes a file that has no folder in its name.
+        self.folder = log.with_suffix("")
+        self.folder.mkdir()
         self.syncs = 0
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.port = free_port()
@@ -101,6 +104,7 @@ class Engine:
                     "stdbuf", "-oL", program, "-u", str(self.port), "-U", PLUGINS, "-D", "0",
                     "-R", "0", "-i", "2", "-o", "2", *options,
                 ],
+                cwd=self.folder,
                 env=environment,
                 stdout=output,
                 stderr=output,

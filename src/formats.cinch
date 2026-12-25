@@ -1,0 +1,71 @@
+-- The names that clients use for kinds of sound files.
+
+import data/char as char
+import data/string as string
+import word as word
+
+export number, has-table
+
+-- | libsndfile's number for a file format and a type of samples. Capital letters are the
+-- same as small ones.
+number: (header: String) -> (samples: String) -> Option I64
+number header samples = do
+  h <-? header-number (small header)
+  s <-? sample-number (small samples)
+  Some (word/or (word/shl h 16) s)
+
+-- | Whether the samples are µ-law or A-law.
+has-table: I64 -> Bool
+has-table kind = let samples = word/and kind 65535 in samples == 16 || samples == 17
+
+small: String -> String
+small name = string/pack (map char/to-lower-ascii (string/unpack name))
+
+header-number: String -> Option I64
+header-number name = case name of
+  "wav" -> Some 1
+  "wave" -> Some 1
+  "riff" -> Some 1
+  "aiff" -> Some 2
+  "aifc" -> Some 2
+  "next" -> Some 3
+  "sun" -> Some 3
+  "raw" -> Some 4
+  "paf" -> Some 5
+  "svx" -> Some 6
+  "nist" -> Some 7
+  "voc" -> Some 8
+  "ircam" -> Some 10
+  "w64" -> Some 11
+  "mat4" -> Some 12
+  "mat5" -> Some 13
+  "pvf" -> Some 14
+  "xi" -> Some 15
+  "htk" -> Some 16
+  "sds" -> Some 17
+  "avr" -> Some 18
+  "wavex" -> Some 19
+  "sd2" -> Some 22
+  "flac" -> Some 23
+  "caf" -> Some 24
+  "ogg" -> Some 32
+  "rf64" -> Some 34
+  "mpeg" -> Some 35
+  _ -> None
+
+sample-number: String -> Option I64
+sample-number name = case name of
+  "int8" -> Some 1
+  "int16" -> Some 2
+  "int24" -> Some 3
+  "int32" -> Some 4
+  "uint8" -> Some 5
+  "float" -> Some 6
+  "double" -> Some 7
+  "mulaw" -> Some 16
+  "ulaw" -> Some 16
+  "alaw" -> Some 17
+  "vorbis" -> Some 96
+  "opus" -> Some 100
+  "mp3" -> Some 130
+  _ -> None

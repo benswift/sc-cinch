@@ -12,7 +12,7 @@ import record (
   InsideItself, TooLong, NotScheduled, Cancelled)
 import request (
   Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Refusal, NoSuchCommand,
-  WrongArguments, WrongPlace, WrongCount, TooManyNumbers)
+  WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
 import word as word
 
 export Answer (..), Label (..), fill, tree, tree-text, event-message, outcome-text, refusal-text
@@ -202,3 +202,5 @@ refusal-text refusal = case refusal of
   WrongPlace n -> string/concat "unknown add action " (string/from-i64 n)
   WrongCount -> "index out of range"
   TooManyNumbers -> "buffer overflow"
+  UnknownFormat header samples ->
+    string/concat-all ["unknown sound file format ", header, " with samples ", samples]

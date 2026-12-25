@@ -5,10 +5,17 @@
 //
 //   Inspect.kr(buffer)     prints when it is constructed and when it first runs
 //   InspectTables.ir       prints checksums of the lookup tables
+//
+// The buffer generator "hold" keeps the host's lock for some seconds, as DiskIO's own
+// thread does, and then prints whether the control side's record of the buffer changed.
 
 #include "SC_PlugIn.h"
 
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <future>
+#include <thread>
 
 static InterfaceTable* ft;
 
@@ -170,9 +177,27 @@ static void InspectTables_Ctor(Unit* unit)
     OUT0(0) = 0.f;
 }
 
+static void hold(World* world, SndBuf* buffer, sc_msg_iter* arguments)
+{
+    const SndBuf* const record = world->mSndBufsNonRealTimeMirror + (buffer - world->mSndBufs);
+    const std::chrono::duration<float> time(arguments->getf());
+    std::promise<void> locked;
+    std::thread([=, &locked] {
+        (*ft->fNRTLock)(world);
+        const SndBuf before = *record;
+        locked.set_value();
+        std::this_thread::sleep_for(time);
+        const bool same = std::memcmp(&before, record, sizeof before) == 0;
+        (*ft->fNRTUnlock)(world);
+        Print("the record %s\n", same ? "stayed the same" : "changed");
+    }).detach();
+    locked.get_future().wait();
+}
+
 PluginLoad(Inspect)
 {
     ft = inTable;
     DefineSimpleUnit(Inspect);
+    (*ft->fDefineBufGen)("hold", &hold);
     (*ft->fDefineUnit)("InspectTables", sizeof(Unit), (UnitCtorFunc)&InspectTables_Ctor, 0, 0);
 }

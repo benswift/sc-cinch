@@ -14,7 +14,7 @@ import record as record
 import reply (Answer)
 import word as word
 
-export Draft (..), draft, pack, answers, first-id, ids, dispose
+export Draft (..), draft, pack, answers, first-id, ids, dispose, abandon
 
 -- | A batch before it is written down.
 data Draft = {
@@ -166,6 +166,11 @@ dispose b = do
   allocation/free b
   left
 
+-- | Free a batch that never got to the audio thread. That can still be using what the
+-- batch was going to replace, and part of what it brings, so those are left alone.
+abandon: Ptr Batch -> [IO] Unit
+abandon b = allocation/free b
+
 #[decreases(count)]
 dispose-records: Ptr Record -> I64 -> [IO, ..Engine] List I64
 dispose-records r count =
@@ -196,7 +201,8 @@ dispose-samples old = do
   samples <- peek (buffer/contents old)
   count <- peek (buffer/samples old)
   let (Ptr address) = samples
-  if count > many then [address]
+  if is-null samples then []
+    else if count > many then [address]
     else do
       allocation/free samples
       []

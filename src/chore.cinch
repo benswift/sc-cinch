@@ -10,6 +10,7 @@
 -- samples of buffers are the exception. C functions work on those, and all that a chore
 -- has is their address.
 
+import abi/buffer as buffer
 import abi/types
 import allocation as allocation
 import data/bytes as bytes
@@ -17,12 +18,15 @@ import data/string as string
 import console as console
 import files as files
 import memory
+import sound (Clip, Saving, Space)
+import sound as sound
 import synthdef (SynthDef)
 import synthdef as synthdef
 import word as word
 
 export Chore (..), Finding, Slow, slowly, pause, perform
 export read-synths, allocate-samples, clear-samples, run-generator, free-samples
+export load-sound, read-sound, write-sound, change-record
 
 data Chore
   -- | Read files of synth definitions.
@@ -35,6 +39,18 @@ data Chore
   -- | Let a plugin fill a buffer: the addresses of the world and the buffer, the name of
   -- the generator, and where its arguments are.
   | RunGenerator I64 I64 String I64 I64
+  -- | Give a buffer the contents of a sound file. This has the buffer's address.
+  | LoadSound Clip I64
+  -- | Read a sound file into a buffer, from one of the buffer's frames on. The file can
+  -- stay open.
+  | ReadSound Clip Space I64 Bool
+  -- | Write a sound file with some sample rate. It can stay open. The last address is that
+  -- of the buffer's record.
+  | WriteSound Saving Space F64 Bool I64
+  -- | Change the control side's record of a buffer, once no plugin's thread is using it.
+  -- This has its address, that of a record to copy, and whether to close the sound file
+  -- that it has open.
+  | ChangeRecord I64 I64 Bool
   -- | Free some memory, given its addresses.
   | FreeMemory (List I64)
 
@@ -42,6 +58,13 @@ data Finding
   -- | The definitions from each file, and what to print about the files that are no use.
   | Synths (List (List SynthDef)) (List String)
   | Allocated Bool
+  -- | Whether there was anything to read.
+  | Loaded Bool
+  -- | The address of a sound file, or zero if it isn't open any more, and its sample rate.
+  | HasRead (Option (I64, F64))
+  | HasWritten I64
+  -- | Why a sound file is no use.
+  | Trouble String
   | Done
 
 effect Slow
@@ -51,6 +74,7 @@ effect Slow
 
 foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
 foreign import ccall "buffer_generate" buffer-generate: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
+foreign import ccall "buffer_change" buffer-change: I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "memset" c-memset: I64 -> I32 -> I64 -> [IO] I64
 
 -- Asking
@@ -89,6 +113,43 @@ run-generator w b samples name arguments = do
 free-samples: List I64 -> [Slow] Unit
 free-samples addresses = ignore (slowly (FreeMemory addresses))
 
+-- | Fill in the record of a buffer from a sound file. Returns whether there was anything
+-- to read.
+load-sound: Clip -> Ptr Buffer -> [Slow] Result String Bool
+load-sound clip b = do
+  found <- slowly (LoadSound clip (address b))
+  case found of
+    Loaded is-any -> Ok is-any
+    Trouble reason -> Err reason
+    _ -> Ok False
+
+read-sound: Clip -> Space -> (place: I64) -> (stays-open: Bool) -> [Slow] Result String (Option (I64, F64))
+read-sound clip space place stays-open = do
+  found <- slowly (ReadSound clip space place stays-open)
+  case found of
+    HasRead outcome -> Ok outcome
+    Trouble reason -> Err reason
+    _ -> Ok None
+
+-- | Write a sound file. If this works, the one that the buffer has open is closed.
+write-sound: Saving -> Space -> (rate: F64) -> (stays-open: Bool) -> Ptr Buffer -> [Slow] Result String I64
+write-sound saving space rate stays-open record = do
+  found <- slowly (WriteSound saving space rate stays-open (address record))
+  case found of
+    HasWritten file -> Ok file
+    Trouble reason -> Err reason
+    _ -> Ok 0
+
+-- | Change the control side's record of a buffer. After that, nothing uses what only the
+-- old one had. A file that it had open is closed.
+change-record: Ptr Buffer -> Ptr Buffer -> [IO, Slow, ..Engine] Unit
+change-record record changed = do
+  before <- peek (buffer/file record)
+  after <- peek (buffer/file changed)
+  let closes-file = not (is-null before || distance before after == 0)
+  is-changed <- if closes-file then 0 else buffer-change (address record) (address changed) 0
+  if is-changed == 0 then ignore (slowly (ChangeRecord (address record) (address changed) closes-file)) else ()
+
 address: forall a. Ptr a -> I64
 address (Ptr p) = p
 
@@ -116,6 +177,25 @@ perform chore = case chore of
     let raw = string/to-bytes name
     buffer-generate w b (bytes/bytes-data raw) (bytes/len-i64 raw) arguments size
     console/keep raw
+    Done
+  LoadSound clip b -> do
+    loaded <- sound/load clip b
+    case loaded of
+      Ok is-any -> Loaded is-any
+      Err reason -> Trouble reason
+  ReadSound clip space place stays-open -> do
+    outcome <- sound/read clip space place stays-open
+    case outcome of
+      Ok found -> HasRead found
+      Err reason -> Trouble reason
+  WriteSound saving space rate stays-open record -> do
+    outcome <- sound/write saving space rate stays-open record
+    case outcome of
+      Ok file -> HasWritten file
+      Err reason -> Trouble reason
+  ChangeRecord record changed closes-file -> do
+    if closes-file then sound/close-file-of record else ()
+    _ <- buffer-change record changed 1
     Done
   FreeMemory addresses -> do
     free-each addresses

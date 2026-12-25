@@ -20,8 +20,10 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
 - Synths, groups, control and audio buses, buffers and buffer generators work,
   along with done actions, variants, bundles with times, completion messages and
   seeded noise. So do notifications, queries and the messages that synths send.
-- Commands that read or write sound files or go to a plugin (`/u_cmd`, `/cmd`) don't
-  work yet. Neither do `/n_trace`, the FFT units or the option `-P`.
+- Buffers can read and write sound files, and synths can stream them from and to the
+  disk.
+- Commands that go to a plugin (`/u_cmd`, `/cmd`) don't work yet. Neither do
+  `/n_trace`, the FFT units or the option `-P`.
 - It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
@@ -64,8 +66,8 @@ otherwise, and the inputs unless `SC_JACK_DEFAULT_INPUTS` does.
 
 ## Differences from scsynth
 
-These are deliberate. Each is somewhere that `scsynth` 3.13.0 crashes or loses
-track of something.
+These are deliberate. In most of them, `scsynth` 3.13.0 crashes, uses memory that it
+shouldn't or loses track of something.
 
 | Command or event | scsynth | sccinch |
 | --- | --- | --- |
@@ -88,11 +90,25 @@ track of something.
 | `/d_loadDir` with a symbolic link to nowhere in the folder | the folder's definitions aren't loaded | the link is skipped |
 | a definition with the same name as a variant of another | the variant is lost | the variant can be used once the definition is freed |
 | `/s_getn` with a negative count | a reply that can't be decoded | error |
+| `/b_allocRead` when there is nothing to read | the buffer goes on using memory that was freed | the buffer is empty |
+| `/b_read` to a frame after the buffer's end | the buffer's sample rate becomes 0 | nothing happens |
+| `/b_read` to a negative frame | writes to memory outside the buffer | nothing happens |
+| `/b_read` into a buffer that has no memory | the buffer's sample rate becomes infinite | error |
+| `/b_readChannel` with more or fewer channels than the buffer has | samples end up in the wrong place, or it hangs or crashes | error |
+| a negative channel, for `/b_readChannel` or `/b_allocReadChannel` | reads memory outside the file's samples | error |
+| a channel that isn't an integer | every channel is read | a float is rounded down, and anything else is an error |
+| a completion message where a frame or a number of frames could be | ignored | carried out |
+| `/b_write` from a negative frame | writes memory outside the buffer to the file | starts at frame 0 |
+| `/b_write` after `/b_read` | the file gets the sample rate that the buffer had before the `/b_read` | the file gets the buffer's sample rate |
+| `/b_write` of samples far beyond 1 or -1 as µ-law or A-law | crashes | clips them |
+| `/b_write` with a format that can't be written | a file with the same name is emptied | the file stays |
+| `/b_write` when the disk fills up | `/done` | `/fail` |
+| `/b_alloc` with a sample rate | ignored | used |
 
 sccinch also uses its own name in `/version.reply` and in JACK. It prints why it can't
-read a definition, and `/fail` says what is wrong with an unknown add action, where
-`scsynth` says `failed`. In a path for `/d_load`, a `?` stands for one character, and
-for one byte in `scsynth`.
+read a definition, and `/fail` says what is wrong with an unknown add action or sound file
+format, where `scsynth` says `failed`. In a path for `/d_load`, a `?` stands for one
+character, and for one byte in `scsynth`.
 
 After JACK skips a period, bundles can start up to a millisecond out of place for the
 next few seconds, because JACK's estimate of when each period begins has to settle
@@ -100,6 +116,9 @@ again. `scsynth` is accurate again within a second.
 
 A definition can still crash a plugin by giving a unit too few inputs, because
 plugins don't say how many they expect.
+
+In a score, `DiskOut` can lose samples, as it does in `scsynth`. It writes from a thread
+of its own, which a score doesn't wait for.
 
 ## Licence
 

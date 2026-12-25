@@ -5,6 +5,7 @@
 
 import data/bytes as bytes
 import data/string as string
+import formats as formats
 import order (Order, Item, Key, At, Called, order, numbered)
 import osc (Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Message)
 import osc as osc
@@ -18,9 +19,11 @@ import request as request
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
   Adjust, Refuse, Part, Given, FoundId, FoundInteger, FoundNumber, FoundPrecise, DefinitionCount, Job,
-  DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Sync, Notify,
-  Errors, Dumping, Quit, Refusal, NoSuchCommand, WrongArguments, WrongPlace, WrongCount, TooManyNumbers)
+  DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, LoadSound,
+  ReadSound, WriteSound, CloseSound, Sync, Notify, Errors, Dumping, Quit, Refusal, NoSuchCommand,
+  WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
 import parsing as parsing
+import sound (Clip, Saving)
 import word as word
 
 export Command (..), read, below
@@ -120,6 +123,12 @@ requests-of name arguments = case name of
   "/b_getn" -> ask-one ReadSamples "/b_setn" (ranges 1 numbered-place) arguments
   "/b_query" -> map describe-buffers (all whole arguments)
   "/b_gen" -> generate arguments
+  "/b_allocRead" -> load-sound (\others -> Ok ([], others)) arguments
+  "/b_allocReadChannel" -> load-sound leading-numbers arguments
+  "/b_read" -> read-sound (\others -> Ok ([], others)) arguments
+  "/b_readChannel" -> read-sound leading-numbers arguments
+  "/b_write" -> write-sound arguments
+  "/b_close" -> on-buffer CloseSound arguments
   "/clearSched" -> Ok [Request { orders = [order ClearSchedule 0], next = Nothing }]
   "/sync" -> map (\(n, _) -> [later (Sync n)]) (next-whole arguments)
   "/notify" -> notify arguments
@@ -222,6 +231,22 @@ next-whole arguments = case arguments of
   Cons a others -> do
     n <-? need (whole a)
     Ok (n, others)
+
+-- | The next argument as a whole number, or some other number if there is none. That is
+-- also when a completion message comes next.
+next-or: I64 -> List Argument -> Result Refusal (I64, List Argument)
+next-or otherwise arguments = case arguments of
+  Cons (Blob _) _ -> Ok (otherwise, arguments)
+  Cons _ _ -> next-whole arguments
+  Nil -> Ok (otherwise, [])
+
+next-text-or: String -> List Argument -> Result Refusal (String, List Argument)
+next-text-or otherwise arguments = case arguments of
+  Nil -> Ok (otherwise, [])
+  Cons (Blob _) _ -> Ok (otherwise, arguments)
+  Cons a others -> do
+    s <-? need (text a)
+    Ok (s, others)
 
 -- Lists of arguments
 
@@ -612,4 +637,61 @@ generate arguments = case arguments of
   Cons buffer (Cons (Text name) others) -> do
     b <-? need (whole buffer)
     Ok [later (Generate b name (osc/encode-arguments others))]
+  _ -> Err WrongArguments
+
+-- Sound files
+
+-- | The numbers that come before a completion message.
+leading-numbers: List Argument -> Result Refusal (List I64, List Argument)
+leading-numbers arguments = case arguments of
+  Cons (Blob _) _ -> Ok ([], arguments)
+  Cons a others -> do
+    n <-? need (whole a)
+    (ns, left) <-? leading-numbers others
+    Ok (n : ns, left)
+  Nil -> Ok ([], [])
+
+-- | How to read which channels a client wants.
+type Choice = List Argument -> Result Refusal (List I64, List Argument)
+
+load-sound: Choice -> List Argument -> Result Refusal (List Request)
+load-sound choice arguments = do
+  (buffer, path, a) <-? buffer-and-path arguments
+  (start, b) <-? next-or 0 a
+  (count, c) <-? next-or 0 b
+  (channels, d) <-? choice c
+  begin (LoadSound buffer (Clip { path, start, count = if count > 0 then Some count else None, channels })) d
+
+read-sound: Choice -> List Argument -> Result Refusal (List Request)
+read-sound choice arguments = do
+  (buffer, path, a) <-? buffer-and-path arguments
+  (start, b) <-? next-or 0 a
+  (count, c) <-? next-or (-1) b
+  (place, d) <-? next-or 0 c
+  (stays-open, e) <-? next-or 0 d
+  (channels, f) <-? choice e
+  begin (ReadSound buffer (Clip { path, start, count = up-to count, channels }) place (stays-open /= 0)) f
+
+write-sound: List Argument -> Result Refusal (List Request)
+write-sound arguments = do
+  (buffer, path, a) <-? buffer-and-path arguments
+  (header, b) <-? next-text-or "aiff" a
+  (samples, c) <-? next-text-or "int16" b
+  kind <-? case formats/number header samples of
+    Some n -> Ok n
+    None -> Err (UnknownFormat header samples)
+  (count, d) <-? next-or (-1) c
+  (start, e) <-? next-or 0 d
+  (stays-open, f) <-? next-or 0 e
+  begin (WriteSound buffer (Saving { path, kind, start, count = up-to count }) (stays-open /= 0)) f
+
+-- | A negative number of frames means all of them.
+up-to: I64 -> Option I64
+up-to count = if count < 0 then None else Some count
+
+buffer-and-path: List Argument -> Result Refusal (I64, String, List Argument)
+buffer-and-path arguments = case arguments of
+  Cons buffer (Cons (Text path) others) -> do
+    i <-? need (whole buffer)
+    Ok (i, path, others)
   _ -> Err WrongArguments

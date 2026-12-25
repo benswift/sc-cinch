@@ -24,8 +24,10 @@ import order (Order, order)
 import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
-  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, Discard, Sync, Notify,
-  Quit)
+  Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, LoadSound, ReadSound,
+  WriteSound, CloseSound, Discard, Sync, Notify, Quit)
+import sound (Clip, Saving, Space)
+import sound as sound
 import state as state
 import synthdef (SynthDef)
 import synthdef as synthdef
@@ -33,7 +35,7 @@ import template as template
 import word as word
 
 export Library, Definition, Version (..), Product (..), Failure (..), Progress (..), Change (..)
-export start, begin, add, clear-up, clear-up-all, definition-count, versions-of, in-use, free
+export start, begin, add, clear-up, clear-up-all, definition-count, versions-of, in-use, free, close-sounds
 
 data Library = {
   world: Ptr World,
@@ -86,14 +88,31 @@ data Change = {
 -- | What to tell the client, and what to print if that is not the same.
 data Failure = {
   reason: String,
-  note: Option String
+  note: Option String,
+  -- | The buffer that it is about, if the client hears that too.
+  buffer: Option I64,
+  -- | Whether a client can turn off reports of this.
+  can-mute: Bool
 }
 
 nothing: Product
 nothing = Product { swap = None, made = [], notes = [], failure = None }
 
 failed: String -> Product
-failed reason = Product { ..nothing, failure = Some (Failure { reason, note = None }) }
+failed reason = Product { ..nothing, failure = Some (Failure { reason, note = None, buffer = None, can-mute = True }) }
+
+no-memory: Product
+no-memory = Product {
+  ..nothing,
+  failure = Some (Failure { reason = "memory allocation failed", note = None, buffer = None, can-mute = False })
+}
+
+-- | A sound file is no use.
+no-sound: I64 -> String -> Product
+no-sound i problem = Product {
+  ..nothing,
+  failure = Some (Failure { reason = string/concat problem "\n", note = Some problem, buffer = Some i, can-mute = False })
+}
 
 start: Ptr World -> Engine Library
 start w = do
@@ -136,6 +155,10 @@ run library job = case job of
   FreeBuffer i -> on-buffer library i (clear-buffer library i)
   ZeroBuffer i -> on-buffer library i (zero-buffer library i)
   Generate i name arguments -> on-buffer library i (generate library i name arguments)
+  LoadSound i clip -> on-buffer library i (load-sound library i clip)
+  ReadSound i clip place stays-open -> on-buffer library i (read-sound library i clip place stays-open)
+  WriteSound i saving stays-open -> on-buffer library i (write-sound library i saving stays-open)
+  CloseSound i -> on-buffer library i (close-sound library i)
   Discard samples -> do
     chore/free-samples samples
     nothing
@@ -179,7 +202,10 @@ load library wanted names trouble =
     if is-empty product.made then Product { ..failed-to-load wanted trouble, notes = product.notes } else product
 
 failed-to-load: String -> String -> Product
-failed-to-load wanted trouble = Product { ..nothing, failure = Some (Failure { reason = wanted, note = Some trouble }) }
+failed-to-load wanted trouble = Product {
+  ..nothing,
+  failure = Some (Failure { reason = wanted, note = Some trouble, buffer = None, can-mute = False })
+}
 
 -- | Get the definitions from some files ready for use.
 define: Library -> List (List SynthDef) -> List String -> [IO, Slow, ..Engine] Product
@@ -354,7 +380,7 @@ mirror-of library i = do
 
 allocate: Library -> I64 -> I64 -> I64 -> F64 -> [IO, Slow, ..Engine] Product
 allocate library i frames channels rate = do
-  new <- allocation/allocate buffer/size
+  new <- copy-of library i
   own-rate <- peek (world/sample-rate library.world)
   is-enough <- if channels >= 1 && frames >= 1 && frames <= word/div 2147483647 channels then
       chore/allocate-samples new channels frames (if fgt-f64 rate 0.0 then rate else own-rate)
@@ -362,27 +388,37 @@ allocate library i frames channels rate = do
   if is-enough then replace-buffer library i new
     else do
       allocation/free new
-      failed "memory allocation failed"
+      no-memory
 
--- | A buffer that has been freed has the server's rate, even if it is freed again. One
--- that was never allocated has none.
-clear-buffer: Library -> I64 -> [IO, ..Engine] Product
+-- | A buffer that has been freed still has a sample rate.
+clear-buffer: Library -> I64 -> [IO, Slow, ..Engine] Product
 clear-buffer library i = do
-  empty <- allocation/allocate buffer/size
   mirror <- mirror-of library i
-  samples <- peek (buffer/contents mirror)
-  before <- peek (buffer/sample-rate mirror)
-  own-rate <- peek (world/sample-rate library.world)
-  let rate = if is-null samples then before else own-rate
-  poke (buffer/sample-rate empty) rate
-  poke (buffer/sample-duration empty) (if fgt-f64 rate 0.0 then div-f64 1.0 rate else 0.0)
+  rate <- peek (buffer/sample-rate mirror)
+  empty <- allocation/allocate buffer/size
+  set-rate empty rate
   replace-buffer library i empty
 
--- | Give the audio side a new buffer.
-replace-buffer: Library -> I64 -> Ptr Buffer -> [IO, ..Engine] Product
+set-rate: Ptr Buffer -> F64 -> Engine Unit
+set-rate b rate = do
+  poke (buffer/sample-rate b) rate
+  poke (buffer/sample-duration b) (if fgt-f64 rate 0.0 then div-f64 1.0 rate else 0.0)
+
+-- | A record like the one that a buffer has now. A sound file that it has open stays
+-- open until something closes it, whatever happens to the samples.
+copy-of: Library -> I64 -> [IO, ..Engine] Ptr Buffer
+copy-of library i = do
+  mirror <- mirror-of library i
+  new <- allocation/allocate buffer/size
+  copy new mirror buffer/size
+  new
+
+-- | Give the audio side a new record for a buffer. It can have the samples of the old
+-- one.
+replace-buffer: Library -> I64 -> Ptr Buffer -> [IO, Slow, ..Engine] Product
 replace-buffer library i new = do
   mirror <- mirror-of library i
-  copy mirror new buffer/size
+  chore/change-record mirror new
   Product { ..nothing, swap = Some (order SwapBuffer i, cast new) }
 
 zero-buffer: Library -> I64 -> [IO, Slow, ..Engine] Product
@@ -404,8 +440,7 @@ generate library i name arguments = do
   if word/eq known 0 then failed "buf gen routine not found"
     else if word/of-i32 samples >= 536870912 then failed "the buffer is too big"
     else do
-      new <- allocation/allocate buffer/size
-      copy new mirror buffer/size
+      new <- copy-of library i
       before <- peek (buffer/contents new)
       chore/run-generator library.world new (word/of-i32 samples) name arguments
       after <- peek (buffer/contents new)
@@ -415,3 +450,80 @@ generate library i name arguments = do
           allocation/free new
           nothing
         else replace-buffer library i new
+
+-- Sound files
+
+load-sound: Library -> I64 -> Clip -> [IO, Slow, ..Engine] Product
+load-sound library i clip = do
+  new <- copy-of library i
+  loaded <- chore/load-sound clip new
+  case loaded of
+    Ok True -> replace-buffer library i new
+    Ok False -> do
+      allocation/free new
+      clear-buffer library i
+    Err reason -> do
+      allocation/free new
+      no-sound i reason
+
+read-sound: Library -> I64 -> Clip -> I64 -> Bool -> [IO, Slow, ..Engine] Product
+read-sound library i clip place stays-open = do
+  space <- space-of library i
+  outcome <- chore/read-sound clip space place stays-open
+  case outcome of
+    Ok (Some (file, rate)) -> do
+      new <- copy-of library i
+      set-rate new rate
+      poke (buffer/file new) (Ptr file)
+      replace-buffer library i new
+    Ok None -> nothing
+    Err reason -> no-sound i reason
+
+write-sound: Library -> I64 -> Saving -> Bool -> [IO, Slow, ..Engine] Product
+write-sound library i saving stays-open = do
+  mirror <- mirror-of library i
+  rate <- peek (buffer/sample-rate mirror)
+  space <- space-of library i
+  outcome <- chore/write-sound saving space rate stays-open mirror
+  case outcome of
+    Ok file -> change-file library i (Ptr file)
+    Err reason -> no-sound i reason
+
+close-sound: Library -> I64 -> [IO, Slow, ..Engine] Product
+close-sound library i = change-file library i (null ())
+
+-- | Close every sound file that a buffer has open, so that the ones that were being
+-- written are complete. This is for when the server stops, and waits for the disk.
+close-sounds: Library -> [IO, ..Engine] Unit
+close-sounds library = do
+  count <- peek (world/buffer-count library.world)
+  close-first library (word/of-u32 count)
+
+#[decreases(count)]
+close-first: Library -> I64 -> [IO, ..Engine] Unit
+close-first library count =
+  if word/gt count 0 then do
+    mirror <- mirror-of library (word/sub count 1)
+    sound/close-file-of (distance (null ()) mirror)
+    close-first library (word/sub count 1)
+  else ()
+
+-- | Give a buffer another sound file, or none. The one that it has open is closed.
+change-file: Library -> I64 -> Ptr Anything -> [IO, Slow, ..Engine] Product
+change-file library i file = do
+  new <- copy-of library i
+  before <- peek (buffer/file new)
+  if is-null before && is-null file then do
+      allocation/free new
+      nothing
+    else do
+      poke (buffer/file new) file
+      replace-buffer library i new
+
+space-of: Library -> I64 -> Engine Space
+space-of library i = do
+  mirror <- mirror-of library i
+  samples <- peek (buffer/contents mirror)
+  channels <- peek (buffer/channels mirror)
+  frames <- peek (buffer/frames mirror)
+  Space { address = distance (null ()) samples, channels = word/of-i32 channels, frames = word/of-i32 frames }

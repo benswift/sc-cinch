@@ -367,9 +367,12 @@ def test_members(pair: Pair) -> None:
 def test_errors_turned_off(pair: Pair) -> None:
     reset(pair)
     wrong: Message = ("/n_free", MISSING)
-    same(pair, [("/error", 0), wrong], [wrong], [("/error", 1), wrong])
+    # These are reported all the same.
+    always: list[Message] = [("/nothing",), ("/s_new", "none", 1000, 0, 0), ("/d_load", "/none")]
+    always += [("/d_loadDir", "/none"), ("/notify", 1)]
+    same(pair, [("/error", 0), wrong], [wrong, *always], [("/error", 1), wrong])
     for messages in (
-        [("/error", -1), wrong, ("/c_get", 1)],
+        [("/error", -1), wrong, ("/c_get", 1), *always],
         [("/error", -1), wrong, ("/error", -2), wrong],
     ):
         for engine in pair:

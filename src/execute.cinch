@@ -545,7 +545,8 @@ find-buffer w i = do
   if word/ge i 0 && word/lt i (word/of-u32 limit) then offset buffers (word/mul i buffer/size)
     else null ()
 
--- | Exchange a buffer with the one that the record points to.
+-- | Exchange a buffer with the one that the record points to. If both have the same
+-- samples, those stay in use, so the old one gives them up.
 swap-buffer: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 swap-buffer w s r = do
   i <- peek (record/id r)
@@ -553,7 +554,10 @@ swap-buffer w s r = do
   if is-null b then fail s OutOfRange i
     else do
       new <- peek (record/pointer r)
-      swap-words (cast b) new (word/shr buffer/size 3)
+      swap-words (cast b) (cast new) (word/shr buffer/size 3)
+      samples <- peek (buffer/contents b)
+      old <- peek (buffer/contents new)
+      if word/eq (distance samples old) 0 then poke (buffer/contents new) (null ()) else ()
       True
 
 #[decreases(count)]

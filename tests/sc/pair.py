@@ -58,6 +58,13 @@ def steady(reply: Message) -> Message:
     return (*reply[:6], reply[8]) if reply[0] == "/status.reply" else reply
 
 
+SLOW = [
+    *("/b_alloc", "/b_allocRead", "/b_allocReadChannel", "/b_read", "/b_readChannel", "/b_write"),
+    *("/b_gen", "/d_load", "/d_loadDir", "/notify"),
+]
+"""Commands that can fail in a server's own time."""
+
+
 def queue(reply: Message) -> str:
     """What kind of thing a server sent. Each kind is in order, but there is no telling
     how the kinds will be mixed."""
@@ -65,7 +72,7 @@ def queue(reply: Message) -> str:
         return "nodes"
     if reply[0] in ("/done", "/synced", "/d_removed"):
         return "jobs"
-    if reply[0] == "/fail" and reply[1] in ("/b_gen", "/d_load", "/d_loadDir", "/notify"):
+    if reply[0] == "/fail" and reply[1] in SLOW:
         return "jobs"
     return "synths" if reply[0] in ("/tr", "/hey") else "answers"
 

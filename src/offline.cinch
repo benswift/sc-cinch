@@ -47,7 +47,8 @@ render engine rate events block-size channels = do
       let file = with-room header (u32-to-nat limit)
       let samples = (Ptr (word/add (bytes/bytes-data file) (bytes/len-i64 header)): Ptr F32)
       let clock = Clock { step, pace = div-f64 (i64-to-f64 rate) audio/second }
-      run-blocks engine clock events samples block-bytes channels 0 blocks
+      last <- run-blocks engine clock events samples block-bytes channels 0 blocks
+      ignore (server/shut-down last)
       keep file
       Ok file
 
@@ -71,7 +72,7 @@ data Clock = {
 }
 
 #[decreases(blocks - n)]
-run-blocks: Server r -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, Foreign r] Unit
+run-blocks: Server r -> Clock -> List Event -> Ptr F32 -> I64 -> I64 -> I64 -> I64 -> [IO, Foreign r] Server r
 run-blocks engine clock events out block-bytes channels n blocks =
   if word/lt n blocks then do
     let start = word/mul n clock.step
@@ -82,7 +83,7 @@ run-blocks engine clock events out block-bytes channels n blocks =
       else do
         run-block (server/world-of engine) out channels
         run-blocks engine clock events (offset out block-bytes) block-bytes channels (word/add n 1) blocks
-  else ()
+  else engine
 
 run-block: Ptr World -> Ptr F32 -> I64 -> Engine Unit
 run-block w out channels = do

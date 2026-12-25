@@ -11,7 +11,7 @@ import abi/types
 import abi/world as world
 import batch (Draft, draft)
 import batch as batch
-import chore (Chore, Finding, FreeMemory)
+import chore (Chore, Finding)
 import chore as chore
 import command (below)
 import command as command
@@ -40,7 +40,8 @@ import reply as reply
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
   Adjust, Refuse, Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer,
-  Generate, Discard, Sync, Notify, Quit, Errors, Dumping, NoSuchCommand)
+  Generate, LoadSound, ReadSound, WriteSound, CloseSound, Discard, Sync, Notify, Quit, Errors, Dumping,
+  NoSuchCommand)
 import returns as returns
 import ring as ring
 import state as state
@@ -72,7 +73,7 @@ data Server (r: Region) = {
   free-ids: List I64,
   most-members: I64,
   verbosity: I64,
-  -- | Whether to report failures.
+  -- | Whether to report the failures that clients can turn off.
   loud: Bool,
   -- | How to print the messages that arrive, if at all.
   dumping: I64,
@@ -273,9 +274,7 @@ discard: Ptr Batch -> I64 -> [IO, ..Engine] Unit
 discard b count =
   if word/gt count 0 then do
     next <- peek (record/next b)
-    samples <- batch/dispose b
-    -- There is no hurry any more.
-    ignore (chore/perform (FreeMemory samples))
+    batch/abandon b
     discard next (word/sub count 1)
   else ()
 
@@ -302,11 +301,13 @@ attend server = do
       finish-each told first count
   sweep next
 
--- | Free every node, and tell the clients. The audio thread has to have stopped.
+-- | Free every node and tell the clients, and close the sound files. The audio thread has
+-- to have stopped.
 shut-down: Server r -> [IO, Foreign r] Server r
 shut-down server = do
   root <- peek (world/root server.world)
   nodes/empty server.world server.state root
+  library/close-sounds server.library
   queue <- peek (state/events server.state)
   events <- event/take-all queue
   tell-all server events
@@ -390,10 +391,10 @@ follow server errand next b = case next of
     Dumping n -> Server { ..server, dumping = n }
   Refuse refusal -> do
     let reason = reply/refusal-text refusal
-    let note = case refusal of
-          NoSuchCommand _ -> Some (string/concat-all ["FAILURE IN SERVER: ", errand.name, " ", reason])
-          _ -> None
-    complain server errand reason [] note
+    case refusal of
+      NoSuchCommand _ ->
+        report server errand reason [] (Some (string/concat-all ["FAILURE IN SERVER: ", errand.name, " ", reason]))
+      _ -> complain server errand reason [] None
 
 label-of: Server r -> I64 -> Label
 label-of server address =
@@ -431,23 +432,24 @@ answer server errand address arguments =
 explain: Server r -> Errand -> Outcome -> I64 -> [IO] Server r
 explain server errand outcome culprit = do
   case outcome of
-    NoSuchTemplate ->
-      if errand.quiet || not server.loud then ()
-        else console/print-line (string/concat-all ["*** ERROR: SynthDef ", errand.definition, " not found"])
+    NoSuchTemplate -> console/print-line (string/concat-all ["*** ERROR: SynthDef ", errand.definition, " not found"])
     _ -> ()
   complain server errand (reply/outcome-text outcome culprit) [] None
 
--- | Tell the client about a failure, and print it. `note` is what to print if that
--- is something else.
+-- | Report a failure, unless clients don't want to know.
 complain: Server r -> Errand -> String -> List Argument -> Option String -> [IO] Server r
 complain server errand reason details note =
-  if errand.quiet || not server.loud then server
-  else do
-    console/print-line (maybe (string/concat-all ["FAILURE IN SERVER ", errand.name, " ", reason]) (\line -> line) note)
-    if errand.client == "" then server
-      else do
-        let raw = osc/encode "/fail" (Text errand.name : Text reason : details)
-        Server { ..server, outbox = (errand.client, raw) : server.outbox }
+  if errand.quiet || not server.loud then server else report server errand reason details note
+
+-- | Tell the client about a failure, and print it. `note` is what to print if that
+-- is something else.
+report: Server r -> Errand -> String -> List Argument -> Option String -> [IO] Server r
+report server errand reason details note = do
+  console/print-line (maybe (string/concat-all ["FAILURE IN SERVER ", errand.name, " ", reason]) (\line -> line) note)
+  if errand.client == "" then server
+    else do
+      let raw = osc/encode "/fail" (Text errand.name : Text reason : details)
+      Server { ..server, outbox = (errand.client, raw) : server.outbox }
 
 -- | Tell every member about what happened.
 tell-all: Server r -> List Event -> [IO] Server r
@@ -536,7 +538,10 @@ finish-job: Server r -> Hand r -> Product -> [IO, Foreign r] Server r
 finish-job server hand product = do
   print-each product.notes
   case product.failure of
-    Some failure -> complain server hand.errand failure.reason [] failure.note
+    Some failure -> do
+      let details = maybe [] (\i -> [Integer (saturating-i64-to-i32 i)]) failure.buffer
+      let tell = if failure.can-mute then complain else report
+      tell server hand.errand failure.reason details failure.note
     None -> do
       (next, change) <- take-in server product.made
       let give = \swap -> hand-over hand.errand swap (Retire change.retired)
@@ -599,6 +604,10 @@ done errand job =
     FreeBuffer i -> with-buffer i
     ZeroBuffer i -> with-buffer i
     Generate i _ _ -> with-buffer i
+    LoadSound i _ -> with-buffer i
+    ReadSound i _ _ _ -> with-buffer i
+    WriteSound i _ _ -> with-buffer i
+    CloseSound i -> with-buffer i
     Discard _ -> None
     Sync _ -> None
     Notify _ _ -> None
@@ -617,9 +626,9 @@ print-each lines = case lines of
 -- for the last parts of earlier jobs.
 join: Server r -> Errand -> Option I64 -> [IO] Server r
 join server errand wanted = case find-member errand.client server.members of
-  Some m -> complain server errand "notify: already registered\n" [Integer m.id] (Some "/notify : already registered")
+  Some m -> report server errand "notify: already registered\n" [Integer m.id] (Some "/notify : already registered")
   None -> case choose-id wanted server.free-ids of
-    None -> complain server errand "too many users\n" [] (Some "too many users")
+    None -> report server errand "too many users\n" [] (Some "too many users")
     Some id -> do
       let member = Member { client = errand.client, id = saturating-i64-to-i32 id }
       let next = Server {
@@ -638,7 +647,7 @@ choose-id wanted free = case free of
 
 leave: Server r -> Errand -> [IO] Server r
 leave server errand = case find-member errand.client server.members of
-  None -> complain server errand "not registered\n" [] (Some "not registered")
+  None -> report server errand "not registered\n" [] (Some "not registered")
   Some member -> do
     let next = Server {
           ..server,

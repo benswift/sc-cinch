@@ -217,12 +217,17 @@ nothing at run time. Nothing checks that an address is valid.
 Cinch can't call a C function through a pointer, so each call to a unit generator
 goes through a C function of two or three instructions.
 
-Memory from the pool and batches of commands have linear types, whose values have
-to be used exactly once. Losing one is a type error:
+Memory from the pool, batches of commands and open sound files have linear types,
+whose values have to be used exactly once. Losing one is a type error:
 
 ```text
 cinch: 5:6: multiplicity %1: p must be used exactly once on every path, but is never used (in never.cinch)
 ```
+
+That makes sure that every file is closed, but not in which order. If a buffer writes a
+file that it still has open, the old one has to be closed first, or its header replaces
+the new one. A random test found that. A file that stays open in a buffer is a pointer in
+one of SuperCollider's structs, and the type checker can't follow it there.
 
 ## Slow jobs
 
@@ -316,6 +321,8 @@ functions that can reach one with the mark.
   declaration it's fixed, so a type that stores a function with the effect `Engine`
   has a region as a parameter, as in `data Progress (r: Region)`.
 - A module of your own called `text` hides the library's `text/binary`.
+- `data/string` can't change capitals to small letters. `data/char` has
+  `to-lower-ascii` for one character.
 - `cinch check` finds type errors. Errors in inline LLVM only show up in
   `cinch build`.
 
@@ -374,6 +381,8 @@ has the first four in `970e0380`.
     0
   ```
 
+- A program that imports C's `memcpy` doesn't link. The generated code has a declaration
+  of its own, and clang reports `invalid redefinition of function 'memcpy'`.
 - Whether a loop in a task counts as one that can be cancelled depends on the order of
   the file, as described above.
 - A type of your own called `Task` gives an error about linear values. The error

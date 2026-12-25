@@ -1,0 +1,335 @@
+-- Sound files, through libsndfile.
+--
+-- Everything here can wait for a disk, so it is for the thread that does chores. It gets
+-- the samples of buffers as addresses.
+
+import console as console
+import data/bytes as bytes
+import data/bytes/build as build
+import data/nat as nat
+import data/string as string
+import files as files
+import formats as formats
+import text/binary (u32, LittleEndian)
+import word as word
+
+export Clip (..), Saving (..), Space (..), load, read, write, close-file-of
+
+-- | Part of a file to read.
+data Clip = {
+  path: String,
+  start: I64,
+  -- | How many frames, if not all of them.
+  count: Option I64,
+  -- | The channels to read, or none for all of them.
+  channels: List I64
+}
+
+-- | A file to write, and which frames of a buffer go in it.
+data Saving = {
+  path: String,
+  -- | libsndfile's number for this kind of file.
+  kind: I64,
+  start: I64,
+  count: Option I64
+}
+
+-- | Where the samples of a buffer are, and how many it has.
+data Space = {
+  address: I64,
+  channels: I64,
+  frames: I64
+}
+
+-- | An open file. It has to be closed, or handed over to a buffer for plugins to go on
+-- with. The type checker sees to that.
+#[repr(unboxed)]
+data %1 Sound
+  | Sound I64
+
+-- | What is in a file.
+data Form = {
+  frames: I64,
+  channels: I64,
+  rate: F64
+}
+
+foreign import ccall "sf_open" sf-open: I64 -> I32 -> I64 -> [IO] I64
+foreign import ccall "sf_format_check" sf-format-check: I64 -> [IO] I32
+foreign import ccall "sf_strerror" sf-strerror: I64 -> [IO] I64
+foreign import ccall "sf_command" sf-command: I64 -> I32 -> I64 -> I32 -> [IO] I32
+foreign import ccall "sf_seek" sf-seek: I64 -> I64 -> I32 -> [IO] I64
+foreign import ccall "sf_readf_float" sf-readf-float: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "sf_writef_float" sf-writef-float: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "sf_close" sf-close: I64 -> [IO] I32
+foreign import ccall "copy_channel" copy-channel: I64 -> I64 -> I64 -> I64 -> I64 -> [IO] Unit
+foreign import ccall "clip_samples" clip-samples: I64 -> I64 -> I64 -> [IO] Unit
+foreign import ccall "buffer_allocate" buffer-allocate: I64 -> I64 -> I64 -> F64 -> [IO] I64
+foreign import ccall "buffer_take_file" buffer-take-file: I64 -> [IO] I64
+
+-- | Give a buffer memory with the contents of a file. `record` is the address of its
+-- record. Returns whether there was anything to read.
+load: Clip -> (record: I64) -> [IO] Result String Bool
+load clip record = do
+  opened <- open clip.path
+  case opened of
+    Err problem -> Err problem
+    Ok (sound, form) -> do
+      loaded <- load-from (borrow sound) form clip record
+      close sound
+      loaded
+
+load-from: Ref r Sound -> Form -> Clip -> I64 -> [IO] Result String Bool
+load-from sound form clip record =
+  let
+    (start, count) = within clip.start clip.count form.frames
+    channels = width form clip
+  in
+    if any (\channel -> channel < 0 || channel >= form.channels) clip.channels then Err out-of-range
+    else if count == 0 then Ok False
+    else do
+      address <- if count > word/div 2147483647 channels then 0 else buffer-allocate record channels count form.rate
+      if address == 0 then Err "memory allocation failed"
+        else do
+          read-frames sound form start count address clip.channels
+          Ok True
+
+out-of-range: String
+out-of-range = "Channel index out of range."
+
+-- | Read a file into a buffer, from the buffer's frame `place` on. Returns the sample
+-- rate of the file, and its address if it stays open. There is nothing to return if the
+-- buffer has no such frame.
+read: Clip -> Space -> (place: I64) -> (stays-open: Bool) -> [IO] Result String (Option (I64, F64))
+read clip space place stays-open = do
+  opened <- open clip.path
+  case opened of
+    Err problem -> Err problem
+    Ok (sound, form) ->
+      if any (\channel -> channel < 0 || channel >= form.channels) clip.channels then do
+        close sound
+        Err out-of-range
+      else if width form clip /= space.channels then do
+        close sound
+        Err (mismatch form clip space.channels)
+      else if place < 0 || place >= space.frames then do
+        close sound
+        Ok None
+      else do
+        let (start, count) = within clip.start clip.count form.frames
+        let room = word/min count (word/sub space.frames place)
+        read-frames (borrow sound) form start room (frame-at space place) clip.channels
+        file <- finish sound stays-open
+        Ok (Some (file, form.rate))
+
+mismatch: Form -> Clip -> I64 -> String
+mismatch form clip channels =
+  let
+    chosen = if is-empty clip.channels then "" else string/concat-all [" (", string/from-i64 (size-of clip.channels), " chosen)"]
+  in string/concat-all [
+    "Channel mismatch. File '", clip.path, "' has ", string/from-i64 form.channels, " channels", chosen, ". Buffer has ",
+    string/from-i64 channels, " channels."]
+
+-- | Write some of a buffer to a new file. Returns the address of the file, or zero if it
+-- doesn't stay open. The buffer can have the same file open already. That one has to be
+-- closed first, because closing it writes over what the file says about itself.
+write: Saving -> Space -> (rate: F64) -> (stays-open: Bool) -> (record: I64) -> [IO] Result String I64
+write saving space rate stays-open record = do
+  created <- create saving space.channels rate
+  case created of
+    Err problem -> Err problem
+    Ok sound -> do
+      let (start, count) = within saving.start saving.count space.frames
+      problem <- write-frames (borrow sound) saving.kind space.channels (frame-at space start) count
+      case problem of
+        Some reason -> do
+          close sound
+          Err (string/concat-all ["File '", saving.path, "' could not be written: ", reason])
+        None -> do
+          close-file-of record
+          file <- finish sound stays-open
+          Ok file
+
+frame-at: Space -> I64 -> I64
+frame-at space i = word/add space.address (word/mul 4 (word/mul i space.channels))
+
+-- | How many channels a clip has.
+width: Form -> Clip -> I64
+width form clip = if is-empty clip.channels then form.channels else size-of clip.channels
+
+size-of: forall a. List a -> I64
+size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
+
+-- | The first frame, and how many there are, of what a client wants from a file or a
+-- buffer with so many frames.
+within: (start: I64) -> (count: Option I64) -> (frames: I64) -> (I64, I64)
+within start count frames =
+  let
+    first = word/min (word/max start 0) frames
+    left = word/sub frames first
+  in (first, maybe left (\n -> word/min (word/max n 0) left) count)
+
+-- Files
+
+-- | The modes of `sf_open`.
+to-read: I32
+to-read = 16
+
+to-write: I32
+to-write = 32
+
+-- | The command that makes libsndfile clip samples beyond 1 and -1. Without it, they come
+-- out as noise in a file of integers.
+set-clipping: I32
+set-clipping = 4288
+
+open: String -> [IO] Result String (Sound, Form)
+open path = do
+  let info = info-for 0.0 0 0
+  opened <- open-with path to-read info
+  case opened of
+    Err problem -> Err problem
+    Ok sound -> Ok (sound, form-of info)
+
+-- | Start a new file. This replaces one that is there already, but not if libsndfile can't
+-- write files of this kind.
+create: Saving -> (channels: I64) -> (rate: F64) -> [IO] Result String Sound
+create saving channels rate = do
+  let info = info-for rate channels saving.kind
+  is-possible <- sf-format-check (bytes/bytes-data info)
+  console/keep info
+  if is-possible == 0 then Err (unopened saving.path "Format not recognised.")
+    else do
+      opened <- open-with saving.path to-write info
+      case opened of
+        Err problem -> Err problem
+        Ok (Sound file) -> do
+          _ <- sf-command file set-clipping 0 1
+          Ok (Sound file)
+
+-- | Room for libsndfile's description of a file, which is a C struct. The number of
+-- frames comes first and has 64 bits. native/plugins.cpp checks where everything is.
+info-for: (rate: F64) -> (channels: I64) -> (kind: I64) -> Bytes
+info-for rate channels kind =
+  let word32 n = u32 LittleEndian (wrapping-i64-to-u32 n)
+  in build/concat [
+    word32 0, word32 0, word32 (saturating-f64-to-i64 rate), word32 channels, word32 kind,
+    word32 0, word32 0, word32 0]
+
+form-of: Bytes -> Form
+form-of info =
+  if 16 <= bytes/len info then Form {
+    frames = wrapping-u64-to-i64 (bytes/load-le64 info 0),
+    channels = word/of-u32 (bytes/load-le32 info 12),
+    rate = i64-to-f64 (word/of-u32 (bytes/load-le32 info 8))
+  }
+  else Form { frames = 0, channels = 0, rate = 0.0 }
+
+open-with: String -> I32 -> Bytes -> [IO] Result String Sound
+open-with path mode info = do
+  file <- files/with-c-string path (\p -> sf-open p mode (bytes/bytes-data info))
+  console/keep info
+  if file == 0 then do
+      reason <- trouble-with 0
+      Err (unopened path reason)
+    else Ok (Sound file)
+
+unopened: String -> String -> String
+unopened path reason = string/concat-all ["File '", path, "' could not be opened: ", reason]
+
+-- | What went wrong with an open file, or with the last one that didn't open if this is
+-- zero.
+trouble-with: I64 -> [IO] String
+trouble-with file = do
+  text <- sf-strerror file
+  found <- files/text-at text
+  maybe "unknown" (\reason -> reason) found
+
+-- | Read some frames and put them at an address. The next frame to read is then the one
+-- after those. `channels` has the ones to keep, or none for all of them.
+read-frames: Ref r Sound -> Form -> (start: I64) -> (count: I64) -> (address: I64) -> (channels: List I64) -> [IO] Unit
+read-frames sound form start count address channels = case sound of
+  Sound borrowed -> do
+    let file = copyOut borrowed
+    _ <- sf-seek file start 0
+    if is-empty channels then ignore (sf-readf-float file address count)
+      else read-parts file form.channels (room-for form.channels) count address channels most-parts
+
+-- | How many frames to read or write at a time through a copy.
+part-frames: I64
+part-frames = 8192
+
+room-for: I64 -> Bytes
+room-for channels = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 (word/mul (word/mul part-frames channels) 4)))
+
+-- | More parts than any buffer has room for.
+most-parts: I64
+most-parts = 1000000
+
+#[decreases(parts)]
+read-parts: I64 -> I64 -> Bytes -> I64 -> I64 -> List I64 -> I64 -> [IO] Unit
+read-parts file width part left address channels parts =
+  if word/gt parts 0 && word/gt left 0 then do
+    got <- sf-readf-float file (bytes/bytes-data part) (word/min part-frames left)
+    let kept = size-of channels
+    pick (bytes/bytes-data part) width address kept channels got
+    console/keep part
+    if word/lt got 1 then ()
+      else read-parts file width part (word/sub left got) (word/add address (word/mul 4 (word/mul got kept))) channels (word/sub parts 1)
+  else ()
+
+pick: I64 -> I64 -> I64 -> I64 -> List I64 -> I64 -> [IO] Unit
+pick from width to kept channels count = case channels of
+  Nil -> ()
+  Cons channel others -> do
+    copy-channel (word/add from (word/mul 4 channel)) width to kept count
+    pick from width (word/add to 4) kept others count
+
+-- | Returns the reason if not all of the frames could be written. For the kinds of
+-- samples that have a table, libsndfile doesn't clip, and a loud sample can crash it.
+write-frames: Ref r Sound -> (kind: I64) -> (channels: I64) -> (address: I64) -> (count: I64) -> [IO] Option String
+write-frames sound kind channels address count = case sound of
+  Sound borrowed -> do
+    let file = copyOut borrowed
+    written <- if formats/has-table kind then write-parts file channels (room-for channels) address count 0 most-parts
+      else sf-writef-float file address count
+    if written == count then None
+      else do
+        reason <- trouble-with file
+        Some reason
+
+-- | Write clipped copies of the samples, and return how many frames are in the file.
+#[decreases(parts)]
+write-parts: I64 -> I64 -> Bytes -> I64 -> I64 -> (before: I64) -> I64 -> [IO] I64
+write-parts file channels part address left before parts =
+  if word/gt parts 0 && word/gt left 0 then do
+    let count = word/min part-frames left
+    let samples = word/mul count channels
+    clip-samples address (bytes/bytes-data part) samples
+    written <- sf-writef-float file (bytes/bytes-data part) count
+    console/keep part
+    let total = word/add before written
+    if word/lt written count then total
+      else write-parts file channels part (word/add address (word/mul 4 samples)) (word/sub left count) total (word/sub parts 1)
+  else before
+
+-- | Close a file, or hand over its address if it stays open.
+finish: Sound %1 -> (stays-open: Bool) -> [IO] I64
+finish sound stays-open =
+  if stays-open then hand-over sound
+  else do
+    close sound
+    0
+
+hand-over: Sound %1 -> I64
+hand-over (Sound file) = file
+
+close: Sound %1 -> [IO] Unit
+close (Sound file) = ignore (sf-close file)
+
+-- | Close the file that a buffer has open, if there is one. `record` is the address of the
+-- control side's record of the buffer.
+close-file-of: (record: I64) -> [IO] Unit
+close-file-of record = do
+  file <- buffer-take-file record
+  if file == 0 then () else ignore (sf-close file)

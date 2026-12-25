@@ -6,6 +6,10 @@
 // registry of what they define, the function table, and a small function for
 // each kind of pointer that the engine calls. The engine is in src/.
 
+// SC_sndfile_stub.h needs this and doesn't include it.
+#include <sys/types.h>
+
+#include "SC_sndfile_stub.h"
 #include "audio_thread.hpp"
 #include "kind.hpp"
 #include "sc_msg_iter.h"
@@ -13,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +29,7 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Exported by src/callbacks.cinch. They run on the audio thread.
@@ -144,6 +150,12 @@ void clear_outputs(Unit* unit, int count)
         std::fill_n(unit->mOutBuf[i], count, 0.f);
     }
 }
+
+// Sound files
+
+// src/sound.cinch writes and reads this struct at these offsets.
+static_assert(sizeof(SF_INFO) == 32 && offsetof(SF_INFO, frames) == 0 && offsetof(SF_INFO, samplerate) == 8
+    && offsetof(SF_INFO, channels) == 12 && offsetof(SF_INFO, format) == 16);
 
 int no_sound_file(SF_INFO*, const char*, const char*) { return 1; }
 
@@ -316,7 +328,8 @@ void unit_destroy(Unit* unit)
 
 void random_start(RGen* generator, int64_t seed) { generator->init(static_cast<uint32>(seed)); }
 
-// Fill a buffer record and allocate its samples. Returns 0 if there is no memory.
+// Fill a buffer record and allocate its samples. If it has a sound file open, that stays.
+// Returns where the samples are, or 0 if there is no memory.
 int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate)
 {
     const int64_t samples = channels * frames;
@@ -333,7 +346,9 @@ int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double
     while (2LL * mask <= samples) {
         mask *= 2;
     }
+    void* const file = buffer->sndfile;
     *buffer = SndBuf { };
+    buffer->sndfile = file;
     buffer->samplerate = rate;
     buffer->sampledur = rate > 0 ? 1.0 / rate : 0.0;
     buffer->data = static_cast<float*>(data);
@@ -342,7 +357,45 @@ int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double
     buffer->frames = static_cast<int>(frames);
     buffer->mask = mask - 1;
     buffer->mask1 = mask - 2;
+    return reinterpret_cast<int64_t>(data);
+}
+
+// Change the control side's record of a buffer. DiskIO's own thread goes by those records
+// for what to read and write, and has this lock while it does. If it has the lock now, this
+// waits for it or returns 0.
+int64_t buffer_change(SndBuf* record, const SndBuf* changed, int64_t waits)
+{
+    std::unique_lock<std::mutex> guard(non_real_time, std::defer_lock);
+    if (waits) {
+        guard.lock();
+    } else if (!guard.try_lock()) {
+        return 0;
+    }
+    *record = *changed;
     return 1;
+}
+
+// Take the open file from the control side's record of a buffer, once DiskIO's own thread
+// isn't using it.
+void* buffer_take_file(SndBuf* record)
+{
+    const std::lock_guard<std::mutex> guard(non_real_time);
+    return std::exchange(record->sndfile, nullptr);
+}
+
+// Copy a channel. The steps are from one of its samples to the next.
+void copy_channel(const float* from, int64_t from_step, float* to, int64_t to_step, int64_t count)
+{
+    for (int64_t i = 0; i < count; ++i) {
+        to[i * to_step] = from[i * from_step];
+    }
+}
+
+void clip_samples(const float* from, float* to, int64_t count)
+{
+    for (int64_t i = 0; i < count; ++i) {
+        to[i] = std::fmin(std::fmax(from[i], -1.0f), 1.0f);
+    }
 }
 
 void flush_tiny_numbers()

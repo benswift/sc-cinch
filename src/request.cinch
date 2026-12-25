@@ -2,6 +2,7 @@
 
 import order (Order)
 import osc (Argument)
+import sound (Clip, Saving)
 
 export Request (..), Next (..), Part (..), Job (..), Setting (..), Refusal (..)
 
@@ -55,6 +56,14 @@ data Job
   | FreeBuffer I64
   | ZeroBuffer I64
   | Generate I64 String Bytes
+  -- | Make a buffer from a sound file.
+  | LoadSound I64 Clip
+  -- | Read a sound file into a buffer that is there already, from one of its frames on.
+  -- The file can stay open, for a plugin to read more of it.
+  | ReadSound I64 Clip I64 Bool
+  -- | Write a buffer to a sound file, which can stay open for a plugin to write more.
+  | WriteSound I64 Saving Bool
+  | CloseSound I64
   -- | Free the samples of buffers that nothing uses any more, given their addresses.
   | Discard (List I64)
   -- | Nothing but a reply, once everything before it is done.
@@ -75,3 +84,5 @@ data Refusal
   | WrongCount
   -- | More than fit in a reply.
   | TooManyNumbers
+  -- | The names of a sound file format and a type of samples.
+  | UnknownFormat String String
