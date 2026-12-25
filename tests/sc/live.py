@@ -51,19 +51,21 @@ def jack_server(period: int = PERIOD, priority: int = 0) -> Generator[str]:
     its thread and the audio threads of its clients are real-time threads.
 
     JACK has places for eight servers on a computer. One that was killed keeps its place
-    until somebody deletes /dev/shm/jack-shm-registry."""
+    until somebody deletes /dev/shm/jack-shm-registry, so this one gets a signal to stop if
+    the tests are killed."""
     name = f"sccinch-test-{os.getpid()}-{period}"
     environment = jack_environment(name)
     real_time = ["-R", "-P", str(priority)] if priority else ["-r"]
+    command = ["setpriv", "--pdeathsig", "TERM", JACK_ROOT / "bin/jackd", "-n", name, *real_time]
     # A client gets five seconds to answer, in case the machine is busy.
-    command = [JACK_ROOT / "bin/jackd", "-n", name, *real_time, "-t", "5000", "-d", "dummy"]
+    command += ["-t", "5000", "-d", "dummy", "-r", str(RATE), "-p", str(period)]
     check = [JACK_ROOT / "bin/jack_wait", "-s", name, "-c"]
     log = Path(tempfile.gettempdir()) / f"{name}.log"
     # A server that starts disturbs others that are starting too, and their clients.
     with alone():
         with log.open("wb") as output:
             server = subprocess.Popen(
-                [*command, "-r", str(RATE), "-p", str(period)],
+                command,
                 env=environment,
                 stdout=output,
                 stderr=output,
