@@ -8,14 +8,14 @@ import effect/test (Check, Pass, Fail, assert, assert-eq)
 import effect/test/property (gen-range)
 import stream (Stream, Whole, Part, Broken)
 import stream as stream
-import tests/harness/message (encoded, fill, int, real)
+import tests/harness/message (encoded, fill, int, real, sized)
 import tests/harness/numbers (from-to, i64-to-nat, nat-to-i64, upto, whole)
 import tests/harness/pair (same)
 import tests/harness/property (for-any, for-any-of, both, lists)
 import tests/harness/random (trials)
 import tests/harness/servers (
   Server, Setup, Pair, Protocol, Tcp, Both, Arrival, Arrived, Silence, Closed, setup, with-both, with-one,
-  with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, sized, tell,
+  with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, tell,
   tell-together, ask, ask-once, replies, until-printed, quit, name-of, port-text)
 import tests/harness/program (Theirs, Ours)
 import tests/harness/system (all-of, each, now, piece, shell, shortest-of, sleep)

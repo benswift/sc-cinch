@@ -7,13 +7,12 @@ import data/option as option
 import data/string as string
 import effect/test (Check, Pass, Fail)
 import tests/harness/definition (received)
-import tests/harness/message (encoded, fill, int, real)
+import tests/harness/message (bundle, encoded, fill, int, real, sized)
 import tests/harness/numbers (number, upto)
 import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/sound (Sound, float-at, sound-file)
 import tests/harness/system (
   each, give-up, own-folder, quoted, read, read-text, shell, succeed, u32-at, write)
-import text/binary (u32, u64, BigEndian)
 import text/scan (join, string-split-on, string-starts-with, string-strip)
 import word as word
 
@@ -68,25 +67,14 @@ looking-inside s = with-options [string/concat-all ["-U ", plugins, ":$root/.wor
 
 -- Encoding
 
--- | A bundle's time counts from the start of a score, in units of 2^-32 seconds.
-bundle: F64 -> List String -> [IO] Bytes
-bundle seconds messages = do
-  packets <- each messages (\m -> do
-    packet <- encoded m
-    sized packet)
-  let time = saturating-f64-to-u64 (add-f64 (mul-f64 seconds 4294967296.0) 0.5)
-  build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] packets)
-
-sized: Bytes -> Bytes
-sized packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
-
--- | The file that `scsynth -N` reads. The last message is only there to say when to stop.
+-- | The file that `scsynth -N` reads. A bundle's time counts from the start of the score. The
+-- last message is only there to say when to stop.
 encoded-score: Score -> [IO] Bytes
 encoded-score s = do
   let ordered = list/sort-by (\(a, _) (b, _) -> if flt-f64 a b then LT else if flt-f64 b a then GT else EQ) s.events
   bundles <- each (append ordered [(s.end, ["/c_set 0 0.0"])]) (\(seconds, messages) -> do
-    packet <- bundle seconds messages
-    sized packet)
+    packets <- each messages encoded
+    sized (bundle (saturating-f64-to-u64 (add-f64 (mul-f64 seconds 4294967296.0) 0.5)) packets))
   build/concat bundles
 
 -- Rendering

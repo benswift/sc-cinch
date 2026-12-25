@@ -33,6 +33,7 @@ import function/combinators as combinators
 import relation/eq as eq
 import relation/ord as ord
 import text/binary as binary
+import text/hex as hex
 import text/scan as scan
 import text/show as show
 

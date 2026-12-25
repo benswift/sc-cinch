@@ -12,9 +12,9 @@
     "__": [
       "data/list.find-map", "data/list.unzip", "data/map.delete", "data/map.empty",
       "data/map.from-pairs", "data/map.insert", "data/map.keys", "data/map.lookup",
-      "data/map.to-list", "data/map.values", "data/result.is-ok",
-      "data/result.partition-results", "data/result.to-option", "effect/test/property.gen-bind",
-      "effect/test/property.gen-map"
+      "data/map.to-list", "data/map.values", "data/result.errors", "data/result.is-ok",
+      "data/result.partition-results", "data/result.results", "data/result.to-option",
+      "effect/test/property.gen-bind", "effect/test/property.gen-map"
     ],
     "___": [
       "data/list.zip-with", "data/map.map", "data/result.map", "data/result.map-err"

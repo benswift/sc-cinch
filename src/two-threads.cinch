@@ -72,7 +72,7 @@ write-all-at: I64 -> I64 -> Engine Unit
 write-all-at q values = write-all (Ptr q) (Ptr values) total
 
 -- | Write events of many sizes. What is in each one follows from its number. After the
--- values come some letters, and then room for the five words of a relay.
+-- values come some letters, and then room for the six words of a relay.
 #[decreases(left)]
 write-all: Ptr Events -> Ptr F32 -> I64 -> Engine Unit
 write-all q values left =

@@ -21,20 +21,19 @@ import effect/process as process
 import effect/process (Child)
 import osc as osc
 import outside (with-c-string)
-import tests/harness/message (encoded, fill, int, shown)
+import tests/harness/message (bundle, encoded, fill, int, shown, sized)
 import tests/harness/numbers (nat-to-u32)
 import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/system (
   byte-at, each, give-up, lenient, now, own-folder, own-number, piece, quoted, read, read-text, setting, shell, sleep, write)
-import text/binary (u32, u64, BigEndian)
 import text/scan (join, string-contains, string-split-on, string-starts-with, string-words)
 import word as word
 
 export Server, Pair, run-in, with-pair, with-ours, with-both, with-one, with-successors
-export another, another-at, another-over-tcp, disconnect, Protocol (..), Arrival (..), packet-within, send-bytes, sized
+export another, another-at, another-over-tcp, disconnect, Protocol (..), Arrival (..), packet-within, send-bytes
 export Setup (..), Sound (..), setup, on-jack, until-the-end
-export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
-export printed, skip-printed, until-printed, line-with, quit, unplug, until-ended, is-running, process-of, connections, folder-of, name-of, port-text
+export send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
+export printed, skip-printed, until-printed, line-with, quit, unplug, until-ended, process-of, connections, folder-of, name-of, port-text
 
 foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
 foreign import ccall "close" c-close: I32 -> [IO] I32
@@ -519,10 +518,6 @@ send-bytes server raw = case server.line of
       Err _ -> ()
   _ -> ()
 
--- | What goes over TCP, and into a bundle, for a packet: how long it is, and then the packet.
-sized: Bytes -> Bytes
-sized packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
-
 -- | Send messages one by one. An audio block can start between two of them. `mise run pauses`
 -- makes sure of it for one of the servers, and finds the tests that depend on that.
 tell: Server -> List String -> [IO] Unit
@@ -551,11 +546,6 @@ tell-at server seconds messages = do
   packets <- each messages encoded
   -- OSC counts from 1900.
   send server (bundle (saturating-f64-to-u64 (mul-f64 (add-f64 seconds 2208988800.0) 4294967296.0)) packets)
-
--- | A bundle for a time in OSC's units, in which 1 is straight away.
-bundle: U64 -> List Bytes -> Bytes
-bundle time packets =
-  build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] (list/map sized packets))
 
 -- | The next thing that a server says, if it does within some time.
 next-within: F64 -> Server -> [IO] Option String

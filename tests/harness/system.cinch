@@ -15,7 +15,7 @@ import tests/harness/numbers (i64-to-nat)
 import text/scan (join, string-split-on)
 import word as word
 
-export say, give-up, must, each, all-of
+export say, give-up, each, all-of
 export quoted, words, shell, succeed
 export read, read-text, lenient, write, setting, own-folder, own-number
 export byte-at, u16-at, u32-at, piece
@@ -39,11 +39,6 @@ give-up why = do
 #[diverges]
 never: forall a. Nonempty a => Unit -> a
 never u = never u
-
-must: forall a. Nonempty a => String -> Option a -> [IO] a
-must why found = case found of
-  Some x -> x
-  None -> give-up why
 
 each: forall a b. List a -> (a -> [IO] b) -> [IO] List b
 each xs f = case xs of

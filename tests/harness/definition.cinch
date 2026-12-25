@@ -17,7 +17,7 @@ import data/list as list
 import data/map as map
 import data/option as option
 import data/string as string
-import tests/harness/message (blob)
+import tests/harness/message (blob, starts-with-digit)
 import tests/harness/numbers (nat-to-i64, nat-to-u32, i64-to-nat)
 import tests/harness/system (give-up)
 import text/binary (u16, u32, BigEndian)
@@ -83,7 +83,7 @@ tokens text = case text of
   Cons c others ->
     if c == ' ' then tokens others
     else if c == '\'' then
-      let (word, left) = split (\x -> x /= '\'') others in Name word : tokens (drop-first left)
+      let (word, left) = split (\x -> x /= '\'') others in Name word : tokens (list/drop 1 left)
     else if char/is-ascii-digit c then
       let (digits, left) = number-in text in
       Numeral (f64-from-decimal (string/to-bytes digits)) : tokens left
@@ -98,11 +98,6 @@ is-letter c = char/is-ascii-alpha-numeric c || c == '_'
 split: (Char -> Bool) -> List Char -> (String, List Char)
 split belongs text = case list/span belongs text of
   (first, left) -> (string/pack first, left)
-
-drop-first: List Char -> List Char
-drop-first text = case text of
-  Nil -> []
-  Cons _ others -> others
 
 -- | What is left after some characters, if the text starts with them.
 after: String -> List Char -> Option (List Char)
@@ -130,11 +125,6 @@ number-in text =
         let (digits, left) = split char/is-ascii-digit others in (string/concat "e" digits, left)
       _ -> ("", b)
   in (string/concat-all [whole, part, power], c)
-
-starts-with-digit: List Char -> Bool
-starts-with-digit text = case text of
-  Cons c _ -> char/is-ascii-digit c
-  Nil -> False
 
 -- | Lines of tokens. A line goes on if it ends with a comma or a bracket that opens.
 lines-in: String -> List (List Token)
@@ -178,12 +168,10 @@ finished-graphs rows open done = case rows of
     (_, None) -> Err "a definition has to start with def"
 
 with-variant: String -> List F32 -> Graph -> Graph
-with-variant title values g =
-  Graph { title = g.title, values = g.values, names = g.names, ugens = g.ugens, count = g.count, signals = g.signals, variants = append g.variants [(title, values)] }
+with-variant title values g = Graph { ..g, variants = append g.variants [(title, values)] }
 
 with-signal: String -> List Signal -> Graph -> Graph
-with-signal name found g =
-  Graph { title = g.title, values = g.values, names = g.names, ugens = g.ugens, count = g.count, signals = (name, found) : g.signals, variants = g.variants }
+with-signal name found g = Graph { ..g, signals = (name, found) : g.signals }
 
 -- | The definition's name and controls.
 started: String -> List Token -> Result String Graph
@@ -265,7 +253,7 @@ expression g row = do
 #[diverges]
 operators: List Signal -> Graph -> List Token -> Result String (List Signal, Graph, List Token)
 operators a g row = case row of
-  Cons (Symbol s) others -> case number-of s binary of
+  Cons (Symbol s) others -> case lookup s binary of
     None -> Ok (a, g, row)
     Some special -> do
       (b, next, left) <-? term g others
@@ -285,11 +273,6 @@ fastest: Nat -> Signal -> Nat
 fastest rate signal = case signal of
   Constant _ -> rate
   Wire _ _ other -> if other > rate then other else rate
-
-number-of: String -> List (String, I64) -> Option I64
-number-of name table = case table of
-  Nil -> None
-  Cons (key, n) others -> if key == name then Some n else number-of name others
 
 binary: List (String, I64)
 binary = [
@@ -319,7 +302,7 @@ single g row = case row of
   Cons (Symbol s) (Cons (Name n) others) | s == "-" && n == "inf" -> Ok ([Constant (f32-from-bits 4286578688)], g, others)
   Cons (Symbol s) others | s == "(" || s == "[" -> inputs-of g others []
   Cons (Name n) others | n == "inf" -> Ok ([Constant (f32-from-bits 2139095040)], g, others)
-  Cons (Name kind) (Cons (Symbol dot) (Cons (Name rate) others)) | dot == "." -> case number-of rate rates of
+  Cons (Name kind) (Cons (Symbol dot) (Cons (Name rate) others)) | dot == "." -> case lookup rate rates of
     None -> Err (string/concat "there is no rate " rate)
     Some r ->
       let
@@ -331,20 +314,15 @@ single g row = case row of
           (last, found) -> Ok (found, last, left)
   Cons (Name name) (Cons (Symbol s) others) | s == "(" -> do
     (inputs, next, left) <-? inputs-of g others []
-    (found, last) <-? case (number-of name unary, number-of name binary) of
+    (found, last) <-? case (lookup name unary, lookup name binary) of
       (Some special, _) -> operator next "UnaryOpUGen" special inputs
       (_, Some special) -> operator next "BinaryOpUGen" special inputs
       _ -> Err (string/concat "there is no function " name)
     Ok (found, last, left)
-  Cons (Name name) others -> case signals-of name g.signals of
+  Cons (Name name) others -> case lookup name g.signals of
     Some found -> Ok (found, g, others)
     None -> Err (string/concat "nothing has the name " name)
   _ -> Err "a value is missing"
-
-signals-of: String -> List (String, List Signal) -> Option (List Signal)
-signals-of name table = case table of
-  Nil -> None
-  Cons (key, found) others -> if key == name then Some found else signals-of name others
 
 -- | A number after a sign, if the sign comes next.
 option-after: String -> Nat -> List Token -> (Nat, List Token)
@@ -365,11 +343,8 @@ inputs-of g row found = case row of
 
 add: Graph -> String -> Nat -> I64 -> List Signal -> Nat -> (Graph, List Signal)
 add g kind rate special inputs outputs =
-  (Graph { title = g.title, values = g.values, names = g.names, ugens = Ugen { kind, rate, special, inputs, outputs } : g.ugens, count = g.count + 1, signals = g.signals, variants = g.variants },
-    list/map (\i -> Wire g.count i rate) (first-numbers outputs))
-
-first-numbers: Nat -> List Nat
-first-numbers n = if n == 0 then [] else append (first-numbers (n - 1)) [n - 1]
+  (Graph { ..g, ugens = Ugen { kind, rate, special, inputs, outputs } : g.ugens, count = g.count + 1 },
+    list/map (\i -> Wire g.count i rate) (iterate outputs (\i -> i + 1) 0))
 
 whole: F64 -> Nat
 whole x = i64-to-nat (saturating-f64-to-i64 x)
@@ -401,7 +376,7 @@ body version g =
       pascal u.kind, bytes/from-u8s [wrapping-i64-to-u8 (nat-to-i64 u.rate)],
       count (length-nat u.inputs), count u.outputs, u16 BigEndian (wrapping-i64-to-u16 u.special),
       build/concat (list/map source u.inputs),
-      bytes/from-u8s (list/map (\_ -> wrapping-i64-to-u8 (nat-to-i64 u.rate)) (first-numbers u.outputs))]
+      bytes/from-u8s (replicate u.outputs (wrapping-i64-to-u8 (nat-to-i64 u.rate)))]
     variant = \(name, values) ->
       build/concat [pascal (string/concat-all [g.title, ".", name]), build/concat (list/map float values)]
   in build/concat [

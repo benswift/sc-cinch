@@ -23,13 +23,14 @@ import osc (
   Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message)
 import osc as osc
 import tests/harness/numbers (nat-to-u32)
-import text/binary (u32, BigEndian)
+import text/binary (u32, u64, BigEndian)
+import text/hex as hex
 import text/scan (join, string-contains, string-split-on)
 import tests/harness/system (give-up)
 import word as word
 
-export fill, int, real, blob, hex
-export parsed, encoded, shown
+export fill, int, real, blob
+export parsed, encoded, shown, bundle, sized, starts-with-digit
 
 -- | Put some texts in the places of the percent signs.
 fill: String -> List String -> String
@@ -50,21 +51,16 @@ real x =
   in if text == "NaN" then "nan" else text
 
 blob: Bytes -> String
-blob raw = string/concat-all ["<", hex raw, ">"]
+blob raw = string/concat-all ["<", hex/encode raw, ">"]
 
-hex: Bytes -> String
-hex raw = string/pack (hex-digits raw 0 (bytes/len-i64 raw))
+-- | A bundle for a time in OSC's units, in which 1 is straight away.
+bundle: U64 -> List Bytes -> Bytes
+bundle time packets =
+  build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] (list/map sized packets))
 
-#[decreases(end - i)]
-hex-digits: Bytes -> I64 -> I64 -> List Char
-hex-digits raw i end =
-  if word/lt i end then
-    let byte = if 0 <= i && i < bytes/len-i64 raw then u8-to-nat (bytes/get-u8-at raw i) else 0
-    in hex-digit (byte / 16) : hex-digit (byte % 16) : hex-digits raw (word/add i 1) end
-  else []
-
-hex-digit: Nat -> Char
-hex-digit n = option/from '?' (char/from-code (if n < 10 then 48 + n else 87 + n))
+-- | What goes over TCP, and into a bundle, for a packet: how long it is, and then the packet.
+sized: Bytes -> Bytes
+sized packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
 
 -- Reading
 
@@ -200,7 +196,7 @@ shown-argument: Argument -> String
 shown-argument a = case a of
   Integer n -> int (i32-to-i64 n)
   Number x -> shortest x 6 3
-  Precise x -> string/concat "#" (hex (big-endian (f64-bits x)))
+  Precise x -> string/concat "#" (hex/encode (big-endian (f64-bits x)))
   Text s -> if is-plain s then s else string/concat-all ["'", s, "'"]
   Blob raw -> blob raw
   Array items -> string/concat-all ["[", join " " (list/map shown-argument items), "]"]
