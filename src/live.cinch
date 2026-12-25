@@ -140,10 +140,20 @@ most-turns = 1000000
 -- | Go on with a job if its chore is done.
 take-finding: Desk -> Server r -> [IO, Channel, Foreign r] Server r
 take-finding desk engine = do
-  found <- channel/try-recv desk.findings
+  found <- finding-by desk 0.0 1
   case found of
-    Ok finding -> server/carry-on engine finding
-    Err _ -> engine
+    Some finding -> server/carry-on engine finding
+    None -> engine
+
+-- | What comes of a chore, if it's done by some time.
+#[decreases(turns)]
+finding-by: Desk -> F64 -> I64 -> [IO, Channel] Option Finding
+finding-by desk end turns = do
+  found <- channel/try-recv desk.findings
+  now <- steady-seconds
+  case found of
+    Ok finding -> Some finding
+    Err _ -> if word/gt turns 0 && flt-f64 now end then finding-by desk end (word/sub turns 1) else None
 
 -- | Give the helper the chore that a job is waiting for.
 give-out: Desk -> Server r -> [Channel] Server r
@@ -157,6 +167,11 @@ give-out desk engine = do
 -- | How many seconds the loop can spend on jobs before it goes round again.
 turn: F64
 turn = 0.001
+
+-- | How many seconds the loop waits for the helper. Most chores are done by then, and the
+-- loop can go on with the next one.
+moment: F64
+moment = 0.0001
 
 -- | How long jobs can wait while there are packets to hear.
 patience: F64
@@ -191,7 +206,7 @@ listen-once desk engine since = do
   attended <- server/attend heard
   helped <- take-finding desk attended
   let wait = is-behind && flt-f64 (sub-f64 now since) patience
-  worked <- if wait then helped else work-until (add-f64 now turn) helped most-jobs
+  worked <- if wait then helped else work-until desk (add-f64 now turn) helped most-jobs
   given <- give-out desk worked
   sent <- send-all desk.socket given
   (sent, if wait then since else now)
@@ -215,14 +230,28 @@ with-helper socket engine = do
 most-jobs: I64
 most-jobs = 100000
 
+-- | Do jobs until there is nothing to do or it's time to go round again.
 #[decreases(count)]
-work-until: F64 -> Server r -> I64 -> [IO, Foreign r] Server r
-work-until end engine count =
-  if word/gt count 0 && server/has-work engine then do
-    next <- server/work engine
-    now <- steady-seconds
-    if flt-f64 now end then work-until end next (word/sub count 1) else next
-  else engine
+work-until: Desk -> F64 -> Server r -> I64 -> [IO, Channel, Foreign r] Server r
+work-until desk end engine count = do
+  now <- steady-seconds
+  if word/le count 0 || fge-f64 now end then engine
+    else do
+      let (wanted, waiting) = server/take-chore engine
+      case wanted of
+        Some chore -> do
+          ignore (channel/try-send desk.chores chore)
+          found <- finding-by desk (add-f64 now moment) most-turns
+          case found of
+            Some finding -> do
+              next <- server/carry-on waiting finding
+              work-until desk end next (word/sub count 1)
+            None -> waiting
+        None ->
+          if server/has-work waiting then do
+            next <- server/work waiting
+            work-until desk end next (word/sub count 1)
+          else waiting
 
 -- | Send what the server has for its clients.
 send-all: net/UdpSocket -> Server r -> [IO] Server r
