@@ -43,7 +43,7 @@ of the two.
 On x86-64 Ubuntu 26.04, install [mise](https://mise.jdx.dev/) and these packages:
 
 ```sh
-sudo apt install git build-essential clang-21 supercollider-server supercollider-dev \
+sudo apt install curl git build-essential clang-21 supercollider-server supercollider-dev \
     jackd2 jack-example-tools
 ```
 

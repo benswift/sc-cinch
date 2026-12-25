@@ -9,16 +9,16 @@ import data/bytes/build as build
 import data/map as table
 import data/nat as nat
 import data/string as string
-import effect/test (assert)
-import effect/test as test
-import effect/test/property (Gen, PropConfig, gen-bind, gen-list, gen-map, gen-nat, prop-check-with, prop-seed)
+import effect/test (Check, Pass, Fail)
+import effect/test/property (
+  Gen, PropConfig, PropFailure, gen-bind, gen-list, gen-map, gen-nat, prop-check-with, prop-seed)
 import synthdef (UnitSpec, Audio, Scalar, Control, Demand, Output)
 import synthdef as synthdef
+import tests/harness/random (first-seed, trials)
 import text/binary (u16, u32, BigEndian)
 import wiring (Wiring)
 import wiring as wiring
-
-export cases
+import word as word
 
 -- | A unit before it is known how many wires there are for it to read: any numbers
 -- for its inputs, and the rates of its outputs.
@@ -136,17 +136,31 @@ holds (constants, sketches) = case synthdef/decode (encoded constants sketches) 
     in length-nat specs == length-nat sketches && intact (wiring/wire constants specs) specs
   _ -> False
 
-cases: List test/Case
-cases = [
-  test/Case "wiring: random definitions" (\_ ->
-    [assert "every input finds what it reads" (case prop-check-with trials sketches holds of
-      Ok _ -> True
-      Err _ -> False)])]
+#[test]
+random-definitions: Unit -> [IO] Check
+random-definitions () = do
+  count <- trials
+  seed <- first-seed
+  -- A trial that ran out of choices would be skipped, so there are more than the largest
+  -- definition needs.
+  let config = PropConfig (unsigned (word/mul count 10)) 4096 200 (prop-seed (unsigned seed))
+  case prop-check-with config sketches holds of
+    Ok _ -> Pass "every input finds what it reads"
+    Err (PropFailure _ _ smallest _ _) -> Fail "every input finds what it reads" (described smallest)
 
--- | A trial that ran out of choices would be skipped, so there are more than the
--- largest definition needs.
-trials: PropConfig
-trials = PropConfig 500 4096 200 (prop-seed 1)
+unsigned: I64 -> U64
+unsigned n = wrapping-i64-to-u64 n
+
+described: (Nat, List Sketch) -> String
+described (constants, sketches) =
+  string/join (string/concat (string/from-nat constants) " constants" : map described-unit sketches) "; "
+
+described-unit: Sketch -> String
+described-unit sketch =
+  string/concat-all ["reads ", numbers sketch.reads, ", rates ", numbers sketch.rates]
+
+numbers: List Nat -> String
+numbers ns = string/join (map string/from-nat ns) " "
 
 sketches: Gen (Nat, List Sketch)
 sketches = both (gen-nat 4) (gen-list 30 gen-sketch)

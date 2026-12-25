@@ -1,0 +1,34 @@
+{
+  "units": {
+    "_": [
+      "data/list.break", "data/list.find-index", "data/list.group-by", "data/list.intercalate",
+      "data/list.intersperse", "data/list.nub", "data/list.sort", "data/list.sort-by",
+      "data/list.span", "data/option.from-list", "data/option.or-else", "data/option.to-list",
+      "effect/test.assert-eq", "effect/test/property.gen-element",
+      "effect/test/property.gen-list", "effect/test/property.gen-one-of",
+      "effect/test/property.gen-pure", "effect/test/property.gen-run-live",
+      "effect/test/property.gen-run-replay", "effect/test/property.prop-check-with"
+    ],
+    "__": [
+      "data/list.find-map", "data/list.unzip", "data/map.delete", "data/map.empty",
+      "data/map.from-pairs", "data/map.insert", "data/map.keys", "data/map.lookup",
+      "data/map.to-list", "data/map.values", "data/result.is-ok",
+      "data/result.partition-results", "data/result.to-option", "effect/test/property.gen-bind",
+      "effect/test/property.gen-map"
+    ],
+    "___": [
+      "data/list.zip-with", "data/map.map", "data/result.map", "data/result.map-err"
+    ],
+    "O_": [
+      "category/foldable.is-empty"
+    ]
+  },
+  "dictionaries": {
+    "_": [
+      "data/list.Ord_List", "data/option.Ord_Option"
+    ],
+    "__": [
+      "relation/eq.Eq_Tuple2", "relation/ord.Ord_Tuple2"
+    ]
+  }
+}

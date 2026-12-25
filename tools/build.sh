@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build the engine as .work/sccinch, its own tests as .work/test-cinch, and the
-# plugins that the comparison tests use to look at an engine from the inside. Set
-# OPT_LEVEL=0 for a quicker build.
+# Build what the tests need: the engine as .work/sccinch, .work/two-threads, which sends
+# traffic through the engine's queues, and the plugins that look at an engine from the
+# inside. Set OPT_LEVEL=0 for a quicker build.
 set -eu
 
 out=.work
@@ -40,10 +40,10 @@ fftw=$(clang++ -print-file-name=libfftw3f.so.3)
 # Compile the library along with the engine: an optimised program that links the
 # finished one can free a value twice (see CINCH.md).
 export CINCH_BASE_ARTIFACT=0
-cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/threads.o" \
-    --native-object "$libstdcxx" -o "$out/test-cinch" &
-tests=$!
+cinch build src/two-threads.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/threads.o" \
+    --native-object "$libstdcxx" -o "$out/two-threads" &
+traffic=$!
 cinch build src/main.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/plugins.o" \
     --native-object "$out/jack.o" --native-object "$libstdcxx" --native-object "$sndfile" \
     --native-object "$fftw" -o "$out/sccinch"
-wait "$tests"
+wait "$traffic"

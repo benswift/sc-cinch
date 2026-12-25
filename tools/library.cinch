@@ -1,0 +1,43 @@
+-- The modules of Cinch's library that the tests can import. tools/setup.sh compiles them
+-- once for the self-hosted compiler.
+
+import algebra/semigroup as semigroup
+import category/applicative as applicative
+import category/foldable as foldable
+import category/monad as monad
+import category/traversable as traversable
+import data/array as array
+import data/bool as bool
+import data/bytes as bytes
+import data/bytes/build as build
+import data/char as char
+import data/float as float
+import data/int as int
+import data/list as list
+import data/machine as machine
+import data/map as map
+import data/nat as nat
+import data/option as option
+import data/path as path
+import data/result as result
+import data/string as string
+import effect/clock as clock
+import effect/env as env
+import effect/file-utils as file-utils
+import effect/fs as fs
+import effect/net as net
+import effect/process as process
+import effect/test as test
+import effect/test/property as property
+import function/combinators as combinators
+import relation/eq as eq
+import relation/ord as ord
+import text/binary as binary
+import text/scan as scan
+import text/show as show
+
+export marker
+
+-- | The library's compiler wants the entry to have something in it.
+marker: Unit -> Unit
+marker unit = unit

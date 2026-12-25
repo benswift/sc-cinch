@@ -1,10 +1,10 @@
-// A second thread for the tests of the queues. It calls Cinch as the sound card's
-// thread does.
+// A second thread for src/two-threads.cinch. It calls Cinch as the sound card's thread
+// does.
 
 #include <cstdint>
 #include <thread>
 
-// Exported by src/test/queues.cinch.
+// Exported by src/two-threads.cinch.
 extern "C" {
 void test_send_all(int64_t ring, int64_t stop);
 void test_write_all(int64_t events, int64_t values);

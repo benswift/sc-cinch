@@ -11,6 +11,9 @@ writing Cinch.
 - Use `mise exec --` for project commands. Run `mise run lint` and
   `mise run test` before a commit, and `mise run search` after changing how
   commands or nodes behave.
+- Write tests in Cinch, as `#[test]` functions in `tests/*.cinch` with helpers in
+  `tests/harness`. `mise exec -- sh tools/test.sh WORD` runs those with WORD in their
+  names. The Python tests are being ported: move them instead of adding to them.
 - Audio code has the effect `Engine` and no other. It never waits, allocates from
   the heap or uses `#[diverges]`. Import C functions for the control side with
   `[IO]`: the type checker lets audio code call anything that has a `Foreign`

@@ -2,6 +2,7 @@
 rust = "1.100.1"
 python = "3.14"
 uv = "latest"
+jq = "latest"
 shellcheck = "latest"
 "aqua:rhysd/actionlint" = "latest"
 
@@ -11,24 +12,27 @@ SC_ROOT = "{{ get_env(name='SC_ROOT', default=config_root ~ '/.work/sc/usr') }}"
 _.path = ["/usr/lib/llvm-21/bin", ".work/llvm/usr/lib/llvm-21/bin", ".work/cinch/seed/target/release"]
 
 [tasks.setup]
-description = "Fetch and build the compiler and the reference SuperCollider"
+description = "Fetch and build the compilers and the reference SuperCollider"
 run = "sh tools/setup.sh"
 
 [tasks.build]
-description = "Build the engine and its tests in .work"
+description = "Build the engine, and the programs that the tests need, in .work"
 run = "sh tools/build.sh"
 sources = ["src/**/*.cinch", "native/*", "tests/native/*", "tools/build.sh", "tools/cinch-revision"]
-outputs = [".work/sccinch", ".work/test-cinch", ".work/inspect/inspect.so", ".work/inspect/commands.so"]
+outputs = [".work/sccinch", ".work/two-threads", ".work/inspect/inspect.so", ".work/inspect/commands.so"]
 
 [tasks.test]
 description = "Run the Cinch tests and compare the engine with scsynth"
 depends = ["build"]
-run = [".work/test-cinch", "uv run --locked pytest"]
+run = ["sh tools/test.sh", "uv run --locked pytest"]
 
 [tasks.search]
 description = "Look for new differences between the engine and scsynth"
 depends = ["build"]
-run = "uv run --locked pytest --hypothesis-profile=search"
+run = [
+  "SCCINCH_TRIALS=800 SCCINCH_SEED=$(date +%s) sh tools/test.sh",
+  "uv run --locked pytest --hypothesis-profile=search",
+]
 
 [tasks.bench]
 description = "Time the engine and scsynth side by side"

@@ -1,0 +1,154 @@
+-- Programs, files and time. If something here can't work, the test ends.
+
+import data/bytes as bytes
+import data/char as char
+import data/list as list
+import data/machine
+import data/option as option
+import data/path (from-string)
+import data/string as string
+import effect/clock as clock
+import effect/env as env
+import effect/fs as fs
+import effect/process as process
+import text/scan (join, string-split-on)
+import word as word
+
+export give-up, must, each, all-of
+export quoted, words, shell, succeed
+export read, read-text, write, setting, with-folder, byte-at
+export now, today, sleep
+
+foreign import ccall "exit" c-exit: I32 -> [IO] Unit
+foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+
+-- | End the test, and say why.
+give-up: forall a. Nonempty a => String -> [IO] a
+give-up why = do
+  ioWrite (string/to-bytes (string/concat why "\n"))
+  c-exit 1
+  never ()
+
+#[diverges]
+never: forall a. Nonempty a => Unit -> a
+never u = never u
+
+must: forall a. Nonempty a => String -> Option a -> [IO] a
+must why found = case found of
+  Some x -> x
+  None -> give-up why
+
+each: forall a b. List a -> (a -> [IO] b) -> [IO] List b
+each xs f = case xs of
+  Nil -> []
+  Cons x others -> do
+    y <- f x
+    ys <- each others f
+    y : ys
+
+-- | The lists that come of each, one after the other.
+all-of: forall a b. List a -> (a -> [IO] List b) -> [IO] List b
+all-of xs f = do
+  found <- each xs f
+  list/concat found
+
+-- Programs
+
+-- | A word for the shell to take as it is.
+quoted: String -> String
+quoted word = string/concat-all ["'", join "'\\''" (string-split-on "'" word), "'"]
+
+words: List String -> String
+words ws = join " " (list/map quoted ws)
+
+-- | Run a shell command. Returns its exit status, and what it printed.
+shell: String -> [IO] (U64, String)
+shell line = do
+  let sh = process/command (from-string "/bin/sh") ["-c", string/concat line " 2>&1"]
+  done <- process/run sh ""
+  case done of
+    Ok (status, output) -> (status, lenient output)
+    Err _ -> give-up (string/concat "cannot run " line)
+
+-- | Run a shell command that has to work, and return what it printed.
+succeed: String -> [IO] String
+succeed line = do
+  (status, output) <- shell line
+  if status == 0 then output else give-up (string/concat-all [line, "\n", output])
+
+-- | Text with a question mark for each byte that is no part of a character.
+lenient: Bytes -> String
+lenient raw = case string/from-bytes raw of
+  Some text -> text
+  None -> string/pack (characters raw 0 (bytes/len-i64 raw))
+
+#[decreases(end - i)]
+characters: Bytes -> I64 -> I64 -> List Char
+characters raw i end =
+  if word/lt i end then character (byte-at raw i) : characters raw (word/add i 1) end else []
+
+character: U8 -> Char
+character byte = if byte < 128 then option/from '?' (char/from-code (u8-to-nat byte)) else '?'
+
+-- | One of the bytes, or nought if there aren't so many.
+byte-at: Bytes -> I64 -> U8
+byte-at raw i = if 0 <= i && i < bytes/len-i64 raw then bytes/get-u8-at raw i else 0
+
+-- Files
+
+read: String -> [IO] Bytes
+read name = do
+  found <- fs/read (from-string name)
+  case found of
+    Ok raw -> raw
+    Err _ -> give-up (string/concat "cannot read " name)
+
+read-text: String -> [IO] String
+read-text name = do
+  raw <- read name
+  lenient raw
+
+write: String -> Bytes -> [IO] Unit
+write name raw = do
+  done <- fs/write (from-string name) raw
+  case done of
+    Ok _ -> ()
+    Err _ -> give-up (string/concat "cannot write " name)
+
+-- | A variable of the environment, or something else if there is none.
+setting: String -> String -> [IO] String
+setting name otherwise = do
+  found <- env/get-or name otherwise
+  case found of
+    Ok value -> value
+    Err _ -> otherwise
+
+-- | Give a function the name of a folder that goes away afterwards.
+with-folder: forall a. (String -> [IO] a) -> [IO] a
+with-folder f = do
+  made <- succeed "mktemp -d \"${SCCINCH_TESTS:-/tmp}/test-XXXXXX\""
+  let folder = string/concat-all (string-split-on "\n" made)
+  result <- f folder
+  _ <- shell (string/concat "rm -rf " (quoted folder))
+  result
+
+-- Time, in seconds
+
+-- | The time since some moment, for measuring how long things take.
+now: [IO] F64
+now = do
+  ns <- clock/monotonic-ns
+  div-f64 (u64-to-f64 ns) 1.0e9
+
+-- | The time since 1970.
+today: [IO] F64
+today = do
+  ns <- clock/wall-ns
+  div-f64 (u64-to-f64 ns) 1.0e9
+
+sleep: F64 -> [IO] Unit
+sleep seconds =
+  if fgt-f64 seconds 0.0 then do
+    _ <- c-usleep (saturating-f64-to-u32 (mul-f64 seconds 1.0e6))
+    ()
+  else ()

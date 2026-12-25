@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fetch and build everything the project needs under .work, without root: the
-# pinned Cinch compiler, Clang 21, SuperCollider 3.13 as the reference, and a JACK
-# server for the tests of live audio.
+# pinned Cinch compiler, the self-hosted one that runs the tests, Clang 21,
+# SuperCollider 3.13 as the reference, and a JACK server for the tests of live audio.
 set -eu
 
 # Unpack Ubuntu packages into a directory, once for each list of names.
@@ -63,4 +63,52 @@ else
     cargo build --release --locked -j "$(getconf _NPROCESSORS_ONLN)" \
         --manifest-path "$seed/Cargo.toml" --bin cinch
     printf '%s\n' "$wanted" >"$stamp"
+fi
+
+# The self-hosted compiler, which has `cinch test`. It's the nightly build of the same
+# revision.
+hosted=.work/self-hosted/cinch
+read -r nightly digest <tools/cinch-nightly
+if ! printf '%s  %s\n' "$digest" "$hosted" | sha256sum --check --status 2>/dev/null; then
+    mkdir -p .work/self-hosted
+    curl -fsSL -o "$hosted" \
+        "https://github.com/iand675/cinch/releases/download/$nightly/cinch-x86_64-linux"
+    printf '%s  %s\n' "$digest" "$hosted" | sha256sum --check --quiet
+    chmod +x "$hosted"
+fi
+
+# The nightly comes without a compiled library, so compile the part of it that the tests
+# use. A generic function needs an object for each kind of type that it is used with:
+# owned, raw or tagged. Upstream's list has those that the compiler itself needs, and
+# tools/library-roots.json adds to it.
+library=.work/library
+wanted="$wanted $(cat tools/library.cinch tools/library-roots.json "$0" | sha256sum)"
+if [ "$(cat "$library/stamp" 2>/dev/null || true)" != "$wanted" ]; then
+    rm -rf "$library"
+    mkdir -p "$library"
+    cp tools/library.cinch "$library/entry.cinch"
+    jq --slurpfile ours tools/library-roots.json --rawfile entry tools/library.cinch '
+        ($entry | [scan("(?m)^import ([^ ]+)")[0]]) as $modules
+        | def imported: map(select(.symbol // .class | split(".")[0] | IN($modules[])));
+        def each_kind: [to_entries[] | .key as $kinds | .value[] as $symbol
+            | [$kinds | split("")[] | if . == "_" then ["O", "R", "T"] else [.] end]
+            | combinations | {symbol: $symbol, classes: add}];
+        .units = ((.units | imported) + ($ours[0].units | each_kind) | unique)
+        | .methods |= imported
+        | .dictionaries = ((.dictionaries | imported) + ($ours[0].dictionaries | each_kind) | unique)
+    ' .work/cinch/compiler/pins/library-object-roots.json >"$library/roots.json"
+    CINCH_BASE=.work/cinch/packages/stdlib "$seed/target/release/cinch" emit-object \
+        "$library/entry.cinch" --interface-package-only --interface-package-private entry \
+        --opt-level 0 --object-roots "$library/roots.json" -o "$library/library.o"
+    rm "$library/library.ll"
+    digest_of() { sha256sum "$1" | cut -d' ' -f1; }
+    jq -n --arg folder "$PWD/$library" --arg runtime "$PWD/$runtime" \
+        --arg interfaces "$(digest_of "$library/library.cpk")" \
+        --arg objects "$(digest_of "$library/library.o")" '{
+            schema: 1, target: "x86_64-unknown-linux-gnu",
+            metadata: "\($folder)/library.cpk", metadata_sha256: $interfaces,
+            object: "\($folder)/library.o", object_sha256: $objects,
+            runtime_archive: $runtime
+        }' >"$library/objects.json"
+    printf '%s\n' "$wanted" >"$library/stamp"
 fi

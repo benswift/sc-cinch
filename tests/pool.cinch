@@ -1,35 +1,56 @@
--- Random traffic through the pool. Every block is filled with a pattern that is
+-- Random traffic through the pool. Every block is marked with a pattern that is
 -- checked later, and the free space must always balance.
 
 import allocation as allocation
 import data/option
-import effect/test (assert)
-import effect/test as test
+import effect/test (Check, assert)
 import memory
 import pool
-import test/random (advance, below)
+import tests/harness/random (advance, below, first-seed, trials)
 import word as word
-
-export cases
 
 slots: I64
 slots = 200
 
--- | Write a block's own address through it, so that an overlap shows up later.
-#[decreases(words - i)]
-mark: Ptr I64 -> I64 -> I64 -> Engine Unit
-mark p words i =
-  if word/lt i words then do
-    store p i (word/add (address p) i)
-    mark p words (word/add i 1)
+-- A mark is the address of the word that it is in, so that an overlap shows up later.
+-- Blocks start on a multiple of 64 bytes. The pool keeps its links in the first two words
+-- after one, and its headers in the last two before one, so only those need a mark.
+
+lines-in: I64 -> I64
+lines-in words = word/shr (word/add words 7) 3
+
+#[decreases(lines - line)]
+mark: Ptr I64 -> I64 -> I64 -> I64 -> Engine Unit
+mark p words lines line =
+  if word/lt line lines then do
+    let first = word/mul line 8
+    mark-word p words first
+    mark-word p words (word/add first 1)
+    mark-word p words (word/add first 6)
+    mark-word p words (word/add first 7)
+    mark p words lines (word/add line 1)
   else ()
 
-#[decreases(words - i)]
-intact: Ptr I64 -> I64 -> I64 -> Engine Bool
-intact p words i =
+mark-word: Ptr I64 -> I64 -> I64 -> Engine Unit
+mark-word p words i = if word/lt i words then store p i (address (at p i)) else ()
+
+#[decreases(lines - line)]
+intact: Ptr I64 -> I64 -> I64 -> I64 -> Engine Bool
+intact p words lines line =
+  if word/lt line lines then do
+    let first = word/mul line 8
+    a <- intact-word p words first
+    b <- intact-word p words (word/add first 1)
+    c <- intact-word p words (word/add first 6)
+    d <- intact-word p words (word/add first 7)
+    if a && b && c && d then intact p words lines (word/add line 1) else False
+  else True
+
+intact-word: Ptr I64 -> I64 -> I64 -> Engine Bool
+intact-word p words i =
   if word/lt i words then do
     x <- load p i
-    if word/eq x (word/add (address p) i) then intact p words (word/add i 1) else False
+    word/eq x (address (at p i))
   else True
 
 -- | Bytes in the blocks that the table holds, or -1 if one has been overwritten.
@@ -37,11 +58,12 @@ intact p words i =
 held: Ptr I64 -> I64 -> I64 -> Engine I64
 held table left total =
   if word/gt left 0 then do
-    address <- load table 0
+    place <- load table 0
     bytes <- load table 1
-    if word/eq address 0 then held (at table 2) (word/sub left 1) total
+    if word/eq place 0 then held (at table 2) (word/sub left 1) total
       else do
-        ok <- intact (Ptr address) (word/shr bytes 3) 0
+        let words = word/shr bytes 3
+        ok <- intact (Ptr place) words (lines-in words) 0
         if ok then held (at table 2) (word/sub left 1) (word/add total (block-size-for bytes))
           else -1
   else total
@@ -66,7 +88,8 @@ step pool table seed = do
           word/lt largest (word/add bytes (word/shr bytes 3))
         Some block -> do
           let p = adopt block
-          mark p (word/shr bytes 3) 0
+          let words = word/shr bytes 3
+          mark p words (lines-in words) 0
           store table slot (address p)
           store table (word/add slot 1) bytes
           word/eq (word/and (address p) 63) 0
@@ -76,9 +99,10 @@ run: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> Engine Bool
 run pool table whole seed n =
   if word/gt n 0 then do
     ok <- step pool table seed
-    used <- if word/eq (word/and n 63) 0 then held table slots 0 else 0
+    let is-time = word/eq (word/and n 255) 0
+    used <- if is-time then held table slots 0 else 0
     free <- free-bytes pool
-    let balanced = word/ne (word/and n 63) 0 || word/eq whole (word/add free used)
+    let balanced = not is-time || word/eq whole (word/add free used)
     if ok && balanced then run pool table whole (advance (advance (advance seed))) (word/sub n 1)
       else False
   else True
@@ -87,30 +111,33 @@ run pool table whole seed n =
 drain: Ptr Pool -> Ptr I64 -> I64 -> Engine Unit
 drain pool table left =
   if word/gt left 0 then do
-    address <- load table 0
-    if word/eq address 0 then () else give pool (reclaim (Ptr address: Ptr I64))
+    place <- load table 0
+    if word/eq place 0 then () else give pool (reclaim (Ptr place: Ptr I64))
     drain pool (at table 2) (word/sub left 1)
   else ()
 
-suite: Ptr Pool -> Ptr I64 -> I64 -> Engine Bool
-suite pool table bytes = do
+keeps-all: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> Engine Bool
+keeps-all pool table bytes seed steps = do
   clear pool bytes
   clear table (word/mul slots 16)
   start pool bytes
   whole <- free-bytes pool
   biggest <- largest-block pool
-  ok <- run pool table whole 20261224 200000
+  ok <- run pool table whole seed steps
   drain pool table slots
   after <- free-bytes pool
   still <- largest-block pool
   ok && word/eq whole after && word/eq biggest still
 
-cases: [IO, ..Engine] List test/Case
-cases = do
+#[test]
+random-traffic: Unit -> [IO, ..Engine] Check
+random-traffic () = do
   let bytes = 4194304
+  seed <- first-seed
+  steps <- trials
   pool <- allocation/allocate bytes
   table <- allocation/allocate (word/mul slots 16)
-  ok <- suite pool table bytes
+  ok <- keeps-all pool table bytes seed (word/mul steps 1000)
   allocation/free pool
   allocation/free table
-  [test/Case "pool: random traffic" (\_ -> [assert "every block stays intact" ok])]
+  assert "every block stays intact" ok

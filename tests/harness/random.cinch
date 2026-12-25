@@ -1,0 +1,31 @@
+-- Random numbers, and how much of a search the tests that use them do.
+
+import data/bytes as bytes
+import data/string as string
+import tests/harness/system (setting)
+import word as word
+
+export first-seed, trials
+export advance, below
+
+-- | How many random cases to try. `mise run search` asks for more.
+trials: [IO] I64
+trials = number-in "SCCINCH_TRIALS" 60
+
+-- | Where the random cases start. It is the same in every run unless it is set, so that a
+-- failure in CI is about the change.
+first-seed: [IO] I64
+first-seed = number-in "SCCINCH_SEED" 20261224
+
+number-in: String -> I64 -> [IO] I64
+number-in name otherwise = do
+  text <- setting name (string/from-i64 otherwise)
+  saturating-f64-to-i64 (f64-from-decimal (string/to-bytes text))
+
+-- | The next state of a 64-bit linear congruential generator.
+advance: I64 -> I64
+advance seed = word/add (word/mul seed 6364136223846793005) 1442695040888963407
+
+-- | A number below `n`, a power of two, from the high bits of the state.
+below: I64 -> I64 -> I64
+below seed n = word/and (word/shr (word/and seed 9223372036854775807) 33) (word/sub n 1)

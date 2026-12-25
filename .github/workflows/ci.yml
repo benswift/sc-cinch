@@ -43,6 +43,13 @@ jobs:
             .work/cinch/seed/runtime/target/release/libcinchruntime.a
             ~/.cache/cinch-bootstrap/base-artifact
           key: cinch-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/cinch-revision', 'tools/setup.sh', 'mise.lock') }}
+      - name: Restore the test runner and its library
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .work/self-hosted
+            .work/library
+          key: tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/cinch-*', 'tools/library*', 'tools/setup.sh', 'mise.lock') }}
       - name: Build the Cinch compiler
         run: mise run setup
       - name: Build

@@ -1,0 +1,142 @@
+-- Traffic between the threads, and through the schedule. The parcels here are only
+-- numbers. Nothing in a queue looks at what is in a parcel.
+
+import allocation as allocation
+import data/option
+import effect/test (Check, Pass, Fail, assert)
+import memory
+import parcel (Parcel, open, seal)
+import ring (Ring)
+import ring as ring
+import schedule (Schedule)
+import schedule as schedule
+import tests/harness/random (advance, below, first-seed, trials)
+import tests/harness/system (shell)
+import word as word
+
+numbered: I64 -> Parcel
+numbered n = seal (Ptr n)
+
+number-of: Parcel %1 -> I64
+number-of parcel = address (open parcel)
+
+-- | How much the small queues can hold.
+room: I64
+room = 8
+
+-- | Send and receive at random. The next number has to come out, and the queue has
+-- to be full or empty just when it should be.
+#[decreases(steps)]
+run-ring: Ptr Ring -> I64 -> I64 -> I64 -> I64 -> Engine Bool
+run-ring r sent received seed steps =
+  if word/gt steps 0 then
+    if word/eq (below seed 2) 0 then do
+        refused <- ring/send r (numbered (word/add sent 1))
+        let full = word/eq (word/sub sent received) room
+        case refused of
+          None -> if full then False else run-ring r (word/add sent 1) received (advance seed) (word/sub steps 1)
+          Some back -> do
+            let same = word/eq (number-of back) (word/add sent 1)
+            if full && same then run-ring r sent received (advance seed) (word/sub steps 1) else False
+      else do
+        arrived <- ring/receive r
+        case arrived of
+          None -> if word/ne sent received then False else run-ring r sent received (advance seed) (word/sub steps 1)
+          Some parcel -> do
+            let next = word/eq (number-of parcel) (word/add received 1)
+            if next then run-ring r sent (word/add received 1) (advance seed) (word/sub steps 1) else False
+  else True
+
+-- The schedule has to agree with a list in no order, of times and numbers.
+
+time-at: Ptr I64 -> I64 -> Engine I64
+time-at held i = load held (word/mul i 2)
+
+number-at: Ptr I64 -> I64 -> Engine I64
+number-at held i = load held (word/add (word/mul i 2) 1)
+
+hold: Ptr I64 -> I64 -> I64 -> I64 -> Engine Unit
+hold held i time n = do
+  store held (word/mul i 2) time
+  store held (word/add (word/mul i 2) 1) n
+
+-- | The entry that has to come out first.
+#[decreases(count - i)]
+first-of: Ptr I64 -> I64 -> I64 -> I64 -> Engine I64
+first-of held best i count =
+  if word/lt i count then do
+    t <- time-at held i
+    n <- number-at held i
+    u <- time-at held best
+    m <- number-at held best
+    let sooner = word/lt t u || (word/eq t u && word/lt n m)
+    first-of held (if sooner then i else best) (word/add i 1) count
+  else best
+
+-- | Add parcels, and take out those that are due by some time, at random. `n` is the
+-- number of the next parcel.
+#[decreases(steps)]
+run-schedule: Ptr Schedule -> Ptr I64 -> I64 -> I64 -> I64 -> I64 -> Engine Bool
+run-schedule q held count n seed steps =
+  if word/gt steps 0 then do
+    let later = advance (advance seed)
+    -- With so few times, many are the same.
+    let time = below (advance seed) 32
+    if word/eq (below seed 2) 0 then do
+        refused <- schedule/add q time (numbered n)
+        case refused of
+          Some back -> do
+            let same = word/eq (number-of back) n
+            if same && word/eq count room then run-schedule q held count n later (word/sub steps 1) else False
+          None -> if word/ge count room then False
+            else do
+              hold held count time n
+              run-schedule q held (word/add count 1) (word/add n 1) later (word/sub steps 1)
+      else do
+        first <- first-of held 0 0 count
+        due <- time-at held first
+        wanted <- number-at held first
+        let expected = word/gt count 0 && word/le due time
+        taken <- schedule/take-due q time
+        case taken of
+          None -> if expected then False else run-schedule q held count n later (word/sub steps 1)
+          Some parcel -> do
+            let right = word/eq (number-of parcel) wanted
+            if not (expected && right) then False
+              else do
+                let left = word/sub count 1
+                t <- time-at held left
+                m <- number-at held left
+                hold held first t m
+                run-schedule q held left n later (word/sub steps 1)
+  else True
+
+#[test]
+traffic-in-a-queue: Unit -> [IO, ..Engine] Check
+traffic-in-a-queue () = do
+  r <- allocation/allocate (ring/size-for room)
+  ring/start r room
+  seed <- first-seed
+  steps <- trials
+  in-order <- run-ring r 0 0 seed (word/mul steps 5000)
+  allocation/free r
+  assert "parcels come out in order" in-order
+
+#[test]
+traffic-in-the-schedule: Unit -> [IO, ..Engine] Check
+traffic-in-the-schedule () = do
+  q <- allocation/allocate (schedule/size-for room)
+  schedule/start q room
+  held <- allocation/allocate (word/mul room 16)
+  seed <- first-seed
+  steps <- trials
+  on-time <- run-schedule q held 0 1 seed (word/mul steps 5000)
+  allocation/free q
+  allocation/free held
+  assert "parcels come out by time, then in order" on-time
+
+#[test]
+traffic-between-two-threads: Unit -> [IO] Check
+traffic-between-two-threads () = do
+  (status, output) <- shell ".work/two-threads"
+  if status == 0 then Pass "everything arrives in order" else Fail "everything arrives in order" output

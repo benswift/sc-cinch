@@ -1,128 +1,20 @@
--- Traffic between the threads, and through the schedule. The parcels here are only
--- numbers. Nothing in a queue looks at what is in a parcel.
+-- Traffic between two threads, for tests/queues.cinch. It's a program of its own so that
+-- the queues are compiled like the engine is, since the compiler decides what order the
+-- processor sees.
+--
+-- The type checker doesn't let a task of its own use engine memory, since nothing says
+-- that it is safe to share. The writers run on a thread from C, as the engine does.
 
 import allocation as allocation
 import data/bytes as bytes
-import data/machine
-import data/option
 import data/string as string
-import effect/test (assert)
-import effect/test as test
 import event (Events, Event, NodeChanged, Triggered, Replied, Printed, Asked)
 import event as event
 import memory
 import parcel (Parcel, open, seal)
 import ring (Ring)
 import ring as ring
-import schedule (Schedule)
-import schedule as schedule
-import test/random (advance, below)
 import word as word
-
-export cases
-
-numbered: I64 -> Parcel
-numbered n = seal (Ptr n)
-
-number-of: Parcel %1 -> I64
-number-of parcel = address (open parcel)
-
--- | How much the small queues can hold.
-room: I64
-room = 8
-
--- | Send and receive at random. The next number has to come out, and the queue has
--- to be full or empty just when it should be.
-#[decreases(steps)]
-run-ring: Ptr Ring -> I64 -> I64 -> I64 -> I64 -> Engine Bool
-run-ring r sent received seed steps =
-  if word/gt steps 0 then
-    if word/eq (below seed 2) 0 then do
-        refused <- ring/send r (numbered (word/add sent 1))
-        let full = word/eq (word/sub sent received) room
-        case refused of
-          None -> if full then False else run-ring r (word/add sent 1) received (advance seed) (word/sub steps 1)
-          Some back -> do
-            let same = word/eq (number-of back) (word/add sent 1)
-            if full && same then run-ring r sent received (advance seed) (word/sub steps 1) else False
-      else do
-        arrived <- ring/receive r
-        case arrived of
-          None -> if word/ne sent received then False else run-ring r sent received (advance seed) (word/sub steps 1)
-          Some parcel -> do
-            let next = word/eq (number-of parcel) (word/add received 1)
-            if next then run-ring r sent (word/add received 1) (advance seed) (word/sub steps 1) else False
-  else True
-
--- The schedule has to agree with a list in no order, of times and numbers.
-
-time-at: Ptr I64 -> I64 -> Engine I64
-time-at held i = load held (word/mul i 2)
-
-number-at: Ptr I64 -> I64 -> Engine I64
-number-at held i = load held (word/add (word/mul i 2) 1)
-
-hold: Ptr I64 -> I64 -> I64 -> I64 -> Engine Unit
-hold held i time n = do
-  store held (word/mul i 2) time
-  store held (word/add (word/mul i 2) 1) n
-
--- | The entry that has to come out first.
-#[decreases(count - i)]
-first-of: Ptr I64 -> I64 -> I64 -> I64 -> Engine I64
-first-of held best i count =
-  if word/lt i count then do
-    t <- time-at held i
-    n <- number-at held i
-    u <- time-at held best
-    m <- number-at held best
-    let sooner = word/lt t u || (word/eq t u && word/lt n m)
-    first-of held (if sooner then i else best) (word/add i 1) count
-  else best
-
--- | Add parcels, and take out those that are due by some time, at random. `n` is the
--- number of the next parcel.
-#[decreases(steps)]
-run-schedule: Ptr Schedule -> Ptr I64 -> I64 -> I64 -> I64 -> I64 -> Engine Bool
-run-schedule q held count n seed steps =
-  if word/gt steps 0 then do
-    let later = advance (advance seed)
-    -- With so few times, many are the same.
-    let time = below (advance seed) 32
-    if word/eq (below seed 2) 0 then do
-        refused <- schedule/add q time (numbered n)
-        case refused of
-          Some back -> do
-            let same = word/eq (number-of back) n
-            if same && word/eq count room then run-schedule q held count n later (word/sub steps 1) else False
-          None -> if word/ge count room then False
-            else do
-              hold held count time n
-              run-schedule q held (word/add count 1) (word/add n 1) later (word/sub steps 1)
-      else do
-        first <- first-of held 0 0 count
-        due <- time-at held first
-        wanted <- number-at held first
-        let expected = word/gt count 0 && word/le due time
-        taken <- schedule/take-due q time
-        case taken of
-          None -> if expected then False else run-schedule q held count n later (word/sub steps 1)
-          Some parcel -> do
-            let right = word/eq (number-of parcel) wanted
-            if not (expected && right) then False
-              else do
-                let left = word/sub count 1
-                t <- time-at held left
-                m <- number-at held left
-                hold held first t m
-                run-schedule q held left n later (word/sub steps 1)
-  else True
-
--- Two threads
---
--- The type checker doesn't let a task of its own use engine memory, since nothing
--- says that it is safe to share. The writers run on a thread from C, as the engine
--- does.
 
 foreign import ccall "usleep" usleep: I64 -> [IO] I32
 foreign import ccall "start_sending" start-sending: I64 -> I64 -> [IO] Unit
@@ -131,6 +23,12 @@ foreign import ccall "wait_for_writer" wait-for-writer: [IO] Unit
 
 foreign export ccall "test_send_all" send-all-at: I64 -> I64 -> Engine Unit
 foreign export ccall "test_write_all" write-all-at: I64 -> I64 -> Engine Unit
+
+numbered: I64 -> Parcel
+numbered n = seal (Ptr n)
+
+number-of: Parcel %1 -> I64
+number-of parcel = address (open parcel)
 
 -- | How many parcels or events go from one thread to the other.
 total: I64
@@ -248,8 +146,8 @@ count-up values letters count =
     count-up values letters i
   else ()
 
-two-threads: [IO, ..Engine] (I64, I64)
-two-threads = do
+main: [IO, ..Engine] Int
+main = do
   r <- allocation/allocate (ring/size-for 64)
   ring/start r 64
   q <- allocation/allocate (event/size-for 65536)
@@ -268,23 +166,6 @@ two-threads = do
   allocation/free q
   allocation/free values
   allocation/free stop
-  (received, noted)
-
-cases: [IO, ..Engine] List test/Case
-cases = do
-  r <- allocation/allocate (ring/size-for room)
-  ring/start r room
-  in-order <- run-ring r 0 0 20261224 200000
-  q <- allocation/allocate (schedule/size-for room)
-  schedule/start q room
-  held <- allocation/allocate (word/mul room 16)
-  on-time <- run-schedule q held 0 1 20261224 200000
-  allocation/free r
-  allocation/free q
-  allocation/free held
-  (received, noted) <- two-threads
-  [ test/Case "queues: random traffic" (\_ -> [assert "parcels come out in order" in-order]),
-    test/Case "schedule: random traffic" (\_ -> [assert "parcels come out by time, then in order" on-time]),
-    test/Case "queues: two threads" (\_ -> [
-      assert "every parcel arrives in order" (word/eq received total),
-      assert "every event arrives in order or is counted as lost" (word/eq noted total)])]
+  let counts = [string/from-i64 received, " parcels came in order, and ", string/from-i64 noted, " events\n"]
+  ioWrite (string/to-bytes (string/concat-all counts))
+  if word/eq received total && word/eq noted total then 0 else 1
