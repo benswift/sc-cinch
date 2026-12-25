@@ -12,7 +12,7 @@
 export Engine
 export Ptr (..), Stored, peek, poke, stride
 export null, is-null, offset, at, load, store, cast, address, distance
-export copy, clear, fill
+export copy, clear, fill, fetch
 export publish, observe
 
 -- | What code on the audio thread may do.
@@ -290,6 +290,27 @@ copy (Ptr to) (Ptr from) bytes = copy-bytes to from bytes
 #[inline(always)]
 clear: forall a. Ptr a -> I64 -> Engine Unit
 clear (Ptr p) bytes = clear-bytes p bytes
+
+prim fetch-line: I64 -> Engine Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    call void asm sideeffect "prefetcht0 ($0)", "r"(ptr %p)
+    ret void
+  } when arch x86_64
+  llvm {
+    ret void
+  }
+
+-- | Have the processor bring so many times 64 bytes into its caches, while other work goes
+-- on. The address can be any at all.
+#[inline(always)]
+#[decreases(lines)]
+fetch: forall a. Ptr a -> I64 -> Engine Unit
+fetch p lines =
+  if gt-i64 lines 0 then do
+    fetch-line (address p)
+    fetch (offset p 64: Ptr a) (wrapping-sub-i64 lines 1)
+  else ()
 
 -- | Store the same thing in some places in a row.
 #[decreases(count)]
