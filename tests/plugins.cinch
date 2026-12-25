@@ -9,10 +9,10 @@ import data/string as string
 import effect/test (Check, Pass, Fail, assert, assert-eq)
 import tests/harness/definition (received)
 import tests/harness/message (fill, int)
-import tests/harness/numbers (upto)
+import tests/harness/numbers (nat-to-i64, number, upto)
 import tests/harness/pair (reset, together)
 import tests/harness/pair as pair
-import tests/harness/score (Score, score, looking-inside, same, ours, lines-in)
+import tests/harness/score (Score, score, blocks, in-blocks, looking-inside, same, ours, lines-in)
 import tests/harness/servers (Pair, with-pair, with-ours, ask)
 import tests/harness/system (all-of, each)
 import text/scan (join, string-contains, string-starts-with, string-words)
@@ -31,18 +31,7 @@ new = "/s_new commanded 1000 0 0"
 
 -- | A score with each step in the middle of a block.
 in-steps: List (List String) -> Score
-in-steps steps = looking-inside (score 1 (blocks (number-of steps 1.0)) ((0.0, [commanded]) : at-steps steps 0.5))
-
-at-steps: List (List String) -> F64 -> List (F64, List String)
-at-steps steps block = case steps of
-  Nil -> []
-  Cons step others -> (blocks block, step) : at-steps others (add-f64 block 1.0)
-
-number-of: List (List String) -> F64 -> F64
-number-of steps start = foldl (\n _ -> add-f64 n 1.0) start steps
-
-blocks: F64 -> F64
-blocks n = div-f64 (mul-f64 n 64.0) 48000.0
+in-steps steps = looking-inside (score 1 (blocks (number (nat-to-i64 (length-nat steps + 1)))) ((0.0, [commanded]) : in-blocks steps))
 
 -- | What both engines print.
 heard: List (List String) -> [IO] List String
@@ -185,23 +174,13 @@ nothing-to-clean-up-with () = do
 completion-messages-from-synths: Unit -> [IO] List Check
 completion-messages-from-synths () = each ["1", "2"] (\asks -> do
   lines <- ours-prints [[string/concat "/s_new commanded 1000 0 0 asks " asks], []]
-  let after = list/drop 1 (dropped-until "unit 1 has asked" lines)
+  let after = list/drop 1 (snd (list/break (\line -> line == "unit 1 has asked") lines))
   let last = list/drop (saturating-sub (length-nat after) 5) after
   assert-eq asks "show; stage 4 of unit; clean up after unit" (join "; " (list/map first-part (list/take 3 last))))
 
-dropped-until: String -> List String -> List String
-dropped-until text lines = case lines of
-  Cons line others -> if line == text then lines else dropped-until text others
-  Nil -> []
-
 -- | What comes before a colon or a comma.
 first-part: String -> String
-first-part line = string/pack (first-letters (string/unpack line))
-
-first-letters: List Char -> List Char
-first-letters text = case text of
-  Cons c others -> if c == ':' || c == ',' then [] else c : first-letters others
-  Nil -> []
+first-part line = string/pack (fst (list/break (\c -> c == ':' || c == ',') (string/unpack line)))
 
 -- Live servers
 

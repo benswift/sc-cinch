@@ -20,6 +20,7 @@ import data/bytes as bytes
 import data/map as table
 import data/option as option
 import data/string as string
+import lookup as lookup
 import loop (gather)
 import memory
 import outside as outside
@@ -219,7 +220,7 @@ build w s def controls parts wiring = do
       poke (image-of b) image
       poke (list-of b) list
       let site = Site { world = w, state = s, builder = b, image, layout, wiring }
-      write-names (offset memory names-start) names
+      lookup/write (offset memory names-start) names
       write-graph site t def controls (word/length-of parts)
       write-constants site (synthdef/def-constants def) 0
       active <- write-units site parts 0 0 (offset image layout.units)
@@ -243,14 +244,6 @@ number-names controls names =
     place i = word/or (word/shl (word/of-nat (saturating-sub (end-of i) i)) 32) (word/of-nat i)
     -- This keeps the first of two controls with the same name, as scsynth does.
   in table/to-list (table/from-pairs (map (\(name, i) -> (name-number name, place i)) names))
-
-write-names: Ptr I64 -> List (I64, I64) -> Engine Unit
-write-names p names = case names of
-  Nil -> ()
-  Cons (number, i) others -> do
-    store p 0 number
-    store p 1 i
-    write-names (at p 2) others
 
 write-graph: Site -> Ptr Template -> SynthDef -> List F32 -> I64 -> Engine Unit
 write-graph site t def controls unit-count = do

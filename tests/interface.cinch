@@ -7,7 +7,7 @@ import data/string as string
 import effect/test (Check, Pass, assert-eq)
 import tests/harness/definition (received)
 import tests/harness/message (fill)
-import tests/harness/score (Score, score, looking-inside, with-options, at-rate, same, mentions)
+import tests/harness/score (Score, score, blocks, looking-inside, with-options, at-rate, same, mentions)
 import tests/harness/system (all-of, each)
 
 -- | A synth with units of every rate, more outputs than wires, and shared inputs.
@@ -31,9 +31,6 @@ agrees: Score -> [IO] Check
 agrees s = do
   _ <- same (looking-inside s)
   Pass "the plugin sees the same"
-
-blocks: F64 -> F64
-blocks n = div-f64 (mul-f64 n 64.0) 48000.0
 
 #[test]
 synths: Unit -> [IO] Check

@@ -25,7 +25,7 @@ import tests/harness/definition (received)
 import tests/harness/message (int, real)
 import tests/harness/numbers (nat-to-i64, number)
 import tests/harness/property (for-any, always, both, one-of, integer, quarter, filled, phrase, lists)
-import tests/harness/score (score, looking-inside, difference, growth)
+import tests/harness/score (score, blocks, looking-inside, difference, growth)
 import text/scan (join, string-split-on, string-words)
 import word as word
 
@@ -125,11 +125,10 @@ new-synths = gen-bind (one-of "plain ending remote pauser commanded commanded un
 
 -- | From half a block to six.
 times: Gen String
-times = one-of (join " " (list/map (\n -> real (blocks (i64-to-f64 n))) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]))
+times = one-of (join " " (list/map (\n -> real (half-blocks (i64-to-f64 n))) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]))
 
--- | Half blocks, in seconds.
-blocks: F64 -> F64
-blocks n = div-f64 (mul-f64 n 32.0) 48000.0
+half-blocks: F64 -> F64
+half-blocks n = blocks (mul-f64 n 0.5)
 
 moves: Gen String
 moves = gen-map
@@ -204,19 +203,14 @@ earlier (a, _) (b, _) = if a < b then LT else if b < a then GT else EQ
 
 -- | Put a number that nothing else has in the place of each `NEW`.
 numbered: I64 -> Script -> Script
-numbered next script = case script of
-  Nil -> []
-  Cons (step, batch) others -> case numbered-batch next batch of
-    (after, messages) -> (step, messages) : numbered after others
+numbered next script = snd (map-accum (\n (step, batch) ->
+  let (after, messages) = map-accum with-number n batch
+  in (after, (step, messages))) next script)
 
-numbered-batch: I64 -> List String -> (I64, List String)
-numbered-batch next batch = case batch of
-  Nil -> (next, [])
-  Cons m others -> case string-split-on "NEW" m of
-    [before, after] -> case numbered-batch (word/add next 1) others of
-      (last, messages) -> (last, string/concat-all [before, int next, after] : messages)
-    _ -> case numbered-batch next others of
-      (last, messages) -> (last, m : messages)
+with-number: I64 -> String -> (I64, String)
+with-number next m = case string-split-on "NEW" m of
+  [before, after] -> (word/add next 1, string/concat-all [before, int next, after])
+  _ -> (next, m)
 
 -- | Leave out the traces if there are synths that end or pause something on their own.
 trace-or-end: Script -> Script
@@ -238,13 +232,9 @@ data Paused = {
 -- | Leave out what would wake or pause a synth that has been paused before its first block.
 -- That comes later than usual if a group is paused.
 pause-once: Script -> Script
-pause-once script = kept-steps (Paused { born = [], paused = [], newest = "0", is-group-paused = False }) script
-
-kept-steps: Paused -> Script -> Script
-kept-steps before script = case script of
-  Nil -> []
-  Cons (step, batch) others -> case kept (nat/div step 2) before batch of
-    (after, messages) -> (step, messages) : kept-steps after others
+pause-once script = snd (map-accum (\before (step, batch) ->
+  let (after, messages) = kept (nat/div step 2) before batch
+  in (after, (step, messages))) (Paused { born = [], paused = [], newest = "0", is-group-paused = False }) script)
 
 kept: Nat -> Paused -> List String -> (Paused, List String)
 kept block before batch = case batch of
@@ -256,7 +246,7 @@ kept block before batch = case batch of
     ["/n_run", id, flag] ->
       let
         node = if id == "-1" then before.newest else id
-        made = birth node before.born
+        made = lookup node before.born
         is-paused = elem node before.paused
       in
         if is-paused && (made == Some block || before.is-group-paused) then kept block before others
@@ -269,20 +259,15 @@ kept block before batch = case batch of
 keep: String -> (Paused, List String) -> (Paused, List String)
 keep m (after, messages) = (after, m : messages)
 
-birth: String -> List (String, Nat) -> Option Nat
-birth node born = case born of
-  Nil -> None
-  Cons (name, block) others -> if name == node then Some block else birth node others
-
 events: Script -> List (F64, List String)
-events script = (0.0, ["/g_new 100 0 0"]) : list/map (\(step, batch) -> (blocks (add-f64 (number (nat-to-i64 step)) 0.5), batch)) script
+events script = (0.0, ["/g_new 100 0 0"]) : list/map (\(step, batch) -> (half-blocks (add-f64 (number (nat-to-i64 step)) 0.5), batch)) script
 
 described: Script -> String
 described script = join "\n" (list/map (\(step, batch) -> string/concat-all [string/from-nat step, ": ", join "; " batch]) script)
 
 #[test]
 random-commands: Unit -> [IO] Check
-random-commands () = for-any scripts described (\script -> difference (looking-inside (score 2 (blocks 64.0) ((0.0, [definitions]) : events script))))
+random-commands () = for-any scripts described (\script -> difference (looking-inside (score 2 (blocks 32.0) ((0.0, [definitions]) : events script))))
 
 #[test]
 random-commands-leave-nothing: Unit -> [IO] Check

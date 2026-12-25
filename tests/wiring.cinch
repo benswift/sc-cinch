@@ -90,19 +90,14 @@ data Memory = {
 
 intact: Wiring -> List UnitSpec -> Bool
 intact w specs =
-  let end = foldl (step w) (Memory { held = table/empty, right = True }) (numbered-from 0 specs)
+  let end = foldl (step w) (Memory { held = table/empty, right = True }) (indexed specs)
   in end.right
-
-numbered-from: forall a. Nat -> List a -> List (Nat, a)
-numbered-from n xs = case xs of
-  Nil -> []
-  Cons x others -> (n, x) : numbered-from (n + 1) others
 
 step: Wiring -> Memory -> (Nat, UnitSpec) -> Memory
 step w memory (position, unit) =
   let
     read = filter-map (buffered w) (map (wiring/wire-number w) (synthdef/unit-inputs unit))
-    outputs = numbered-from 0 (synthdef/unit-outputs unit)
+    outputs = indexed (synthdef/unit-outputs unit)
     audio = filter-map (\(n, rate) -> if is-audio rate then Some (wiring/wire-number w (Output position n)) else None) outputs
     written = filter-map (buffered w) audio
     found = all (\(wire, buffer) -> table/lookup buffer memory.held == Some wire) read

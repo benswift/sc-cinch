@@ -366,10 +366,11 @@ body version g =
     -- Version 1 has 16 bits for each number, and version 2 has 32.
     count = \n -> if version == 1 then u16 BigEndian (to-u16 n) else u32 BigEndian (nat-to-u32 n)
     ugens = reverse g.ugens
-    constants = distinct (concat-map (\u -> constants-in u.inputs) ugens) []
+    constants = list/nub (concat-map (\u -> constants-in u.inputs) ugens)
+    place-of = \x -> option/from 0 (find-index (\bits -> bits == f32-bits x) constants)
     source = \signal -> case signal of
       Wire unit output _ -> build/concat [count unit, count output]
-      Constant x -> build/concat [if version == 1 then u16 BigEndian 65535 else u32 BigEndian 4294967295, count (place-of x constants 0)]
+      Constant x -> build/concat [if version == 1 then u16 BigEndian 65535 else u32 BigEndian 4294967295, count (place-of x)]
     unit = \u -> build/concat [
       pascal u.kind, bytes/from-u8s [wrapping-i64-to-u8 (nat-to-i64 u.rate)],
       count (length-nat u.inputs), count u.outputs, u16 BigEndian (wrapping-i64-to-u16 u.special),
@@ -379,28 +380,15 @@ body version g =
       build/concat [pascal (string/concat-all [g.title, ".", name]), build/concat (list/map float values)]
   in build/concat [
     pascal g.title,
-    count (length-nat constants), build/concat (list/map float constants),
+    count (length-nat constants), build/concat (list/map (u32 BigEndian) constants),
     count (length-nat g.values), build/concat (list/map float g.values),
     count (length-nat g.names),
     build/concat (list/map (\(name, place) -> build/concat [pascal name, count place]) g.names),
     count (length-nat ugens), build/concat (list/map unit ugens),
     u16 BigEndian (to-u16 (length-nat g.variants)), build/concat (list/map variant g.variants)]
 
-constants-in: List Signal -> List F32
-constants-in signals = case signals of
-  Nil -> []
-  Cons (Constant x) others -> x : constants-in others
-  Cons _ others -> constants-in others
-
-same-bits: F32 -> F32 -> Bool
-same-bits a b = eq-u32 (f32-bits a) (f32-bits b)
-
-distinct: List F32 -> List F32 -> List F32
-distinct xs found = case xs of
-  Nil -> reverse found
-  Cons x others -> distinct others (if any (same-bits x) found then found else x : found)
-
-place-of: F32 -> List F32 -> Nat -> Nat
-place-of x xs i = case xs of
-  Nil -> i
-  Cons y others -> if same-bits x y then i else place-of x others (i + 1)
+-- | The bits of each constant.
+constants-in: List Signal -> List U32
+constants-in signals = filter-map (\signal -> case signal of
+  Constant x -> Some (f32-bits x)
+  _ -> None) signals

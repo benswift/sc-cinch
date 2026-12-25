@@ -3,6 +3,7 @@
 import data/bytes as bytes
 import data/bytes/build as build
 import data/list as list
+import data/option as option
 import data/path (from-string)
 import data/string as string
 import effect/fs as fs
@@ -152,9 +153,7 @@ command folder shapes numbers =
       in nth "" (pick 13 0 (word/sub (nat-to-i64 (length-nat kinds)) 1)) kinds
 
 nth: forall a. a -> I64 -> List a -> a
-nth otherwise i items = case items of
-  Nil -> otherwise
-  Cons x others -> if word/le i 0 then x else nth otherwise (word/sub i 1) others
+nth otherwise i items = option/from otherwise (list/nth (word/to-nat i) items)
 
 remainder: I64 -> I64 -> I64
 remainder a b = word/sub a (word/mul (word/div a b) b)

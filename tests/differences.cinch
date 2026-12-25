@@ -8,8 +8,8 @@ import data/string as string
 import effect/test (Check, assert-eq)
 import tests/harness/definition (received)
 import tests/harness/message (fill, int)
-import tests/harness/numbers (upto)
-import tests/harness/score (score, ours, mentions, says, never-says)
+import tests/harness/numbers (nat-to-i64, number, upto)
+import tests/harness/score (score, blocks, in-blocks, ours, mentions, says, never-says)
 import tests/harness/sound (Sound, sample, frames)
 import tests/harness/system (all-of)
 import text/scan (join, string-take)
@@ -38,20 +38,10 @@ three = "/s_new mark 1003 1 0 k 3"
 -- sample of every block.
 play: I64 -> List (List String) -> [IO] (Sound, String)
 play channels steps = do
-  sound <- ours (score channels (blocks-to (sub-f64 (count-of steps) 0.5)) ((0.0, [definitions]) : at-blocks steps 0.0))
+  let count = number (nat-to-i64 (length-nat steps))
+  sound <- ours (score channels (blocks (sub-f64 count 0.5)) ((0.0, [definitions]) : in-blocks steps))
   let heard = concat-map (\block -> list/map (\channel -> sample sound (word/mul block 64) channel) (upto channels)) (upto (word/shr (word/add (frames sound) 63) 6))
   (sound, join " " (list/map (\x -> int (saturating-f64-to-i64 (f32-to-f64 x))) heard))
-
-at-blocks: List (List String) -> F64 -> List (F64, List String)
-at-blocks steps i = case steps of
-  Nil -> []
-  Cons step others -> (if feq-f64 i 0.0 then 0.0 else blocks-to (add-f64 i 0.5), step) : at-blocks others (add-f64 i 1.0)
-
-blocks-to: F64 -> F64
-blocks-to n = div-f64 (mul-f64 n 64.0) 48000.0
-
-count-of: List (List String) -> F64
-count-of steps = foldl (\n _ -> add-f64 n 1.0) 0.0 steps
 
 #[test]
 beside-the-root: Unit -> [IO] List Check

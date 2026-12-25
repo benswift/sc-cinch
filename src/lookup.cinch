@@ -6,7 +6,16 @@
 import memory
 import word as word
 
-export find
+export write, find
+
+-- | Write a table. The pairs have to be in order.
+write: Ptr I64 -> List (I64, I64) -> Engine Unit
+write table pairs = case pairs of
+  Nil -> ()
+  Cons (key, value) others -> do
+    store table 0 key
+    store table 1 value
+    write (at table 2) others
 
 -- | The value that goes with a key, or -1. The table is pairs of words, a key and
 -- then its value, in order of the keys.

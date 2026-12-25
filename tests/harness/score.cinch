@@ -7,7 +7,7 @@ import data/string as string
 import effect/test (Check, Pass, Fail)
 import tests/harness/definition (received)
 import tests/harness/message (bundle, encoded, fill, int, real, sized)
-import tests/harness/numbers (number, upto)
+import tests/harness/numbers (nat-to-i64, number, upto)
 import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/sound (Sound, float-at, sound-file)
 import tests/harness/system (
@@ -15,7 +15,7 @@ import tests/harness/system (
 import text/scan (join, string-split-on, string-starts-with, string-strip)
 import word as word
 
-export Score, score, with-options, at-rate, with-variables, playing, written-as, looking-inside, processor-time
+export Score, score, blocks, in-blocks, with-options, at-rate, with-variables, playing, written-as, looking-inside, processor-time
 export same, difference, growth, ours, attempt, Ending (..), encoded-score
 export lines-in, same-wording, mentions, says, never-says
 
@@ -39,6 +39,14 @@ data Score = {
 score: I64 -> F64 -> List (F64, List String) -> Score
 score channels end events =
   Score { channels, end, events, rate = 48000, input = "_", format = floats, options = [], variables = [] }
+
+-- | How many seconds some blocks take.
+blocks: F64 -> F64
+blocks n = div-f64 (mul-f64 n 64.0) 48000.0
+
+-- | Messages for one block after another.
+in-blocks: List (List String) -> List (F64, List String)
+in-blocks steps = list/map (\(i, step) -> (blocks (add-f64 (number (nat-to-i64 i)) 0.5), step)) (indexed steps)
 
 -- | The only files that the tests take apart. The others are compared byte for byte.
 floats: String

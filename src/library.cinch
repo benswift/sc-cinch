@@ -18,6 +18,7 @@ import data/map as table
 import data/nat as nat
 import data/string as string
 import files as files
+import lookup as lookup
 import loop as loop
 import memory
 import order (Order, order)
@@ -332,17 +333,9 @@ change library definitions retired = do
   let count = word/length-of versions
   let edition = word/add library.edition 1
   pairs <- allocation/allocate (word/mul count 16)
-  write-pairs pairs versions
+  lookup/write (cast pairs) (map (\v -> (v.number, address v.template)) versions)
   let swap = Some (Order { ..order SwapTemplates count, other = edition }, pairs)
   (Library { ..library, definitions, edition }, Change { swap, retired })
-
-write-pairs: Ptr Anything -> List Version -> Engine Unit
-write-pairs p versions = case versions of
-  Nil -> ()
-  Cons v others -> do
-    poke (offset p 0) v.number
-    poke (offset p 8) v.template
-    write-pairs (offset p 16) others
 
 -- | Whether there are still synths that use a template.
 in-use: Version -> Engine Bool

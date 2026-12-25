@@ -17,7 +17,7 @@
       "effect/test/property.gen-bind", "effect/test/property.gen-map"
     ],
     "___": [
-      "data/list.zip-with", "data/map.map", "data/result.map", "data/result.map-err"
+      "data/list.map-accum", "data/list.zip-with", "data/map.map", "data/result.map", "data/result.map-err"
     ],
     "O_": [
       "category/foldable.is-empty", "foreign/managed.with-alive"
