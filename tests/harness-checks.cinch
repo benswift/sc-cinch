@@ -2,12 +2,16 @@
 
 import data/list as list
 import data/string as string
-import effect/test (Check, Fail, assert-eq)
+import effect/test (Check, Pass, Fail, assert-eq)
+import effect/test/property (gen-range)
 import osc as osc
 import synthdef (SynthDef)
 import synthdef as synthdef
 import tests/harness/definition (file-of)
 import tests/harness/message (parsed, shown)
+import tests/harness/numbers (whole)
+import tests/harness/property (for-any-from, lists)
+import text/scan (string-split-on)
 
 -- | Read a message and write it again.
 again: String -> String
@@ -56,3 +60,22 @@ words ws = string/join ws " "
 
 units: SynthDef -> String
 units def = words (list/map synthdef/unit-name (synthdef/def-units def))
+
+-- | A random test shows the simplest case that fails, and how to try it again.
+#[test]
+random-cases-that-fail: Unit -> [IO] List Check
+random-cases-that-fail () = do
+  let search = \seed count -> for-any-from seed count (lists 0 9 (gen-range 0 99)) (\xs -> words (list/map string/from-nat xs))
+        (\xs -> if any (\x -> x > 60) xs then Some "a number is too large" else None)
+  first <- search 7 100
+  let lines = lines-of first
+  let seed = concat-map (\line -> list/take 1 (list/drop 2 (string-split-on "SCCINCH_SEED=" line))) lines
+  again <- search (whole (words (concat-map (\text -> list/take 1 (string-split-on " " text)) seed))) 1
+  [
+    assert-eq "the simplest case" "61 / a number is too large" (string/join (list/take 2 lines) " / "),
+    assert-eq "the same again" (words (list/take 2 lines)) (words (list/take 2 (lines-of again)))]
+
+lines-of: Check -> List String
+lines-of check = case check of
+  Fail _ why -> string-split-on "\n" why
+  Pass _ -> ["it passes"]

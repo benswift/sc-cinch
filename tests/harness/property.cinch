@@ -15,7 +15,7 @@ import tests/harness/system (now)
 import text/scan (join, string-words)
 import word as word
 
-export for-any, for-any-of
+export for-any, for-any-of, for-any-from
 export always, both, in-turn, one-of, integer, quarter, filled, phrase, lists
 
 -- | Try random cases, and report one that has a problem, after making it as small as
@@ -28,23 +28,28 @@ for-any cases describe problem = do
 for-any-of: forall a. I64 -> Gen a -> (a -> String) -> (a -> [IO] Option String) -> [IO] Check
 for-any-of count cases describe problem = do
   seed <- first-seed
-  search cases describe problem seed count
+  for-any-from seed count cases describe problem
+
+for-any-from: forall a. I64 -> I64 -> Gen a -> (a -> String) -> (a -> [IO] Option String) -> [IO] Check
+for-any-from seed count cases describe problem = search cases describe problem seed count count
 
 #[decreases(left)]
-search: forall a. Gen a -> (a -> String) -> (a -> [IO] Option String) -> I64 -> I64 -> [IO] Check
-search cases describe problem seed left =
+search: forall a. Gen a -> (a -> String) -> (a -> [IO] Option String) -> I64 -> I64 -> I64 -> [IO] Check
+search cases describe problem seed count left =
   if word/gt left 0 then
     -- The seeds are far enough apart that the numbers after them aren't alike.
     case gen-run-live (prop-seed (wrapping-i64-to-u64 (word/mul (word/add seed left) 7046029254386353131))) 4096 cases of
-      None -> search cases describe problem seed (word/sub left 1)
+      None -> search cases describe problem seed count (word/sub left 1)
       Some (value, choices, _) -> do
         found <- problem value
         case found of
-          None -> search cases describe problem seed (word/sub left 1)
+          None -> search cases describe problem seed count (word/sub left 1)
           Some why -> do
             start <- now
             best <- smallest cases problem (add-f64 start 20.0) (Best { value, choices, why })
-            Fail "random cases" (string/concat-all [describe best.value, "\n", best.why])
+            let again = fill "SCCINCH_SEED=% SCCINCH_TRIALS=%, or only this case with SCCINCH_SEED=% SCCINCH_TRIALS=1" [
+                  int seed, int count, int (word/sub (word/add seed left) 1)]
+            Fail "random cases" (join "\n" [describe best.value, best.why, again])
   else Pass "random cases"
 
 -- | The simplest case with a problem that has been found, and the choices that make it.
