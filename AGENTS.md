@@ -13,7 +13,7 @@ writing Cinch.
   commands or nodes behave.
 - Write tests in Cinch, as `#[test]` functions in `tests/*.cinch` with helpers in
   `tests/harness`. `mise exec -- sh tools/test.sh WORD` runs those with WORD in their
-  names.
+  names. After changing a test that uses live servers, run `mise run pauses`.
 - Audio code has the effect `Engine` and no other. It never waits, allocates from
   the heap or uses `#[diverges]`. Import C functions for the control side with
   `[IO]`: the type checker lets audio code call anything that has a `Foreign`

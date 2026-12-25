@@ -457,14 +457,21 @@ send-bytes server raw = case server.line of
 sized: Bytes -> Bytes
 sized packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
 
--- | Send messages one by one.
+-- | Send messages one by one. An audio block can start between two of them. `mise run pauses`
+-- makes sure of it for one of the servers, and finds the tests that depend on that.
 tell: Server -> List String -> [IO] Unit
-tell server messages = case messages of
+tell server messages = do
+  slowed <- setting "SCCINCH_PAUSE" ""
+  tell-each (if server.name == slowed then 0.03 else 0.0) server messages
+
+tell-each: F64 -> Server -> List String -> [IO] Unit
+tell-each pause server messages = case messages of
   Nil -> ()
   Cons m others -> do
     packet <- encoded m
     send server packet
-    tell server others
+    if is-empty others then () else sleep pause
+    tell-each pause server others
 
 -- | Send messages to be carried out together, straight away.
 tell-together: Server -> List String -> [IO] Unit

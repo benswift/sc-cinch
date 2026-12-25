@@ -424,7 +424,7 @@ others pair = case pair of
 #[test]
 addresses: Unit -> [IO] List Check
 addresses () = with-both (Setup { ..setup 64 "" "", host = "127.45.67.89" }) (\pair -> do
-  _ <- same pair [[definitions, "/notify 1"]]
+  _ <- same pair [[definitions], ["/notify 1"]]
   other <- case pair of
     (theirs, ours) -> do
       a <- another-at "127.255.1.2" theirs
