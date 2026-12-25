@@ -43,6 +43,10 @@ fftw=$(clang++ -print-file-name=libfftw3f.so.3)
 # Compile the library along with the engine: an optimised program that links the
 # finished one can free a value twice (see CINCH.md).
 export CINCH_BASE_ARTIFACT=0
+# Start loops at multiples of 32 bytes. If the one over a synth's units lies across two
+# lines of the cache, each unit takes a cycle more, and any change of the code can move it.
+# Cinch has no option for this, but clang adds what is in this variable to its own.
+export CCC_OVERRIDE_OPTIONS="# +-falign-loops=32"
 cinch build src/two-threads.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/threads.o" \
     --native-object "$libstdcxx" -o "$out/two-threads" &
 traffic=$!
