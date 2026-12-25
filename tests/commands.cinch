@@ -1,0 +1,276 @@
+-- Random sequences of commands, compared with scsynth.
+--
+-- Every synth changes the bus in a way that depends on what ran before it, so the output
+-- shows which nodes ran and in what order.
+--
+-- The cases stay away from what scsynth gets wrong, since sccinch does something else there
+-- on purpose:
+--
+-- - placing a node beside the root group, or beside itself, takes it out of the tree
+-- - placing a group inside itself crashes
+-- - replacing a node by one with an ID that is taken makes the first node impossible to find
+-- - a synth in the root group that frees its group takes the root group away
+-- - a synth that is paused before its first block doesn't wake again in that block, and one
+--   that is paused twice crashes
+-- - `/n_fill` reads its last value as zero
+
+export scripts, described
+
+import data/list as list
+import data/nat as nat
+import data/string as string
+import effect/test (Check)
+import effect/test/property (Gen, gen-bind, gen-map, gen-one-of, gen-range)
+import tests/harness/definition (received)
+import tests/harness/message (int, real)
+import tests/harness/numbers (nat-to-i64, number)
+import tests/harness/property (for-any, always, both, one-of, integer, quarter, filled, phrase, lists)
+import tests/harness/score (Score, score, looking-inside, difference)
+import text/scan (join, string-split-on, string-words)
+import word as word
+
+-- | `remote` and `pauser` act on another node by its ID, which is out of reach of the
+-- commands that set ranges of controls. Unit 1 of `commanded` has commands. It's from the
+-- plugin in tests/native/commands.cpp.
+definitions: String
+definitions = received """
+  def plain(k = 1, extra = 0)
+  heard = In.ar(0)
+  level = k + extra
+  ReplaceOut.ar(0, heard * 0.75 + level)
+
+  def ending(k = 1, extra = 0, time = 0.005, action = 2)
+  heard = In.ar(0)
+  level = k + extra
+  ReplaceOut.ar(0, heard * 0.75 + level)
+  Line.kr(0, 1, time, action)
+
+  def remote(k = 1, extra = 0, gap = [0, 0], node = 1000, time = 0.4)
+  late = Line.kr(0, 1, 0.01, 0) > time
+  heard = In.ar(0)
+  level = k + extra
+  ReplaceOut.ar(0, heard * 0.75 + level)
+  Free.kr(late, node)
+
+  def pauser(k = 1, extra = 0, gap = [0, 0], node = 1000, time = 0.4)
+  early = Line.kr(0, 1, 0.01, 0) < time
+  heard = In.ar(0)
+  level = k + extra
+  ReplaceOut.ar(0, heard * 0.75 + level)
+  Pause.kr(early, node)
+
+  def commanded(k = 1, extra = 0)
+  Commanded.kr(k, 0, 0)
+  heard = In.ar(0)
+  level = k + extra
+  ReplaceOut.ar(0, heard * 0.75 + level)
+  """
+
+-- A group only goes into groups with a lower ID, and only beside nodes with a lower ID, so
+-- there can be no group inside itself. No node has the ID 77.
+
+groups: List I64
+groups = [100, 101, 102, 103]
+
+synths: List I64
+synths = [1000, 1001, 1002, 1003, 1004]
+
+some: List I64 -> Gen String
+some ids = one-of (join " " (list/map int ids))
+
+anything: Gen String
+anything = one-of "100 101 102 103 1000 1001 1002 1003 1004 2000 2001 0 -1 77"
+
+controls: Gen String
+controls = one-of "k extra 0 1 missing 99 -5"
+
+buses: Gen String
+buses = one-of "0 1 2 -1"
+
+settings: Gen String
+settings = gen-map (\pairs -> join " " pairs) (lists 0 2 (phrase [controls, quarter]))
+
+-- | An ID for a new node, an add action and the node that it goes to. An ID that nothing
+-- else has can be `NEW`.
+places: I64 -> Gen String
+places node =
+  let
+    is-synth = word/ge node 1000
+    lower = filter (\n -> word/lt n node || (is-synth && word/ne n node)) (append groups synths)
+    parents = 0 : append (filter (\n -> word/lt n node) groups) [77]
+    beside = \action -> gen-bind (some (append lower [77])) (\other ->
+      let taken = is-synth && string/byte-length other == 4 in
+      phrase [
+        if action /= "4" then always (int node) else if taken then one-of (string/concat "NEW " other) else always "NEW",
+        always (if action == "4" && not is-synth then "3" else action),
+        always other])
+  in gen-bind (integer 0 (if is-empty lower then 1 else 4)) (\action ->
+    if action == "0" || action == "1" then phrase [always (int node), always action, some parents]
+    else beside action)
+
+some-place: List I64 -> Gen String
+some-place nodes = gen-one-of (list/map places nodes)
+
+new-synths: Gen String
+new-synths = gen-bind (one-of "plain ending remote pauser commanded commanded unknown") (\name ->
+  gen-bind (integer 0 16) (\action ->
+    let
+      frees-group = name == "ending" && action == "14"
+      place = if frees-group then phrase [one-of "2000 2001", integer 0 1, some groups] else some-place synths
+      more =
+        if name == "ending" then phrase [always "action", always action, always "time", times]
+        else if name == "remote" || name == "pauser" then phrase [always "node", some (append groups (append synths [-1, 77]))]
+        else always ""
+    in phrase [always "/s_new", always name, place, settings, more]))
+
+-- | From half a block to six.
+times: Gen String
+times = one-of (join " " (list/map (\n -> real (blocks (i64-to-f64 n))) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]))
+
+-- | Half blocks, in seconds.
+blocks: F64 -> F64
+blocks n = div-f64 (mul-f64 n 32.0) 48000.0
+
+moves: Gen String
+moves = gen-map
+  (\place -> case string-words place of
+    [node, action, other] ->
+      if action == "0" then join " " ["/g_head", other, moved node]
+      else if action == "1" then join " " ["/g_tail", other, moved node]
+      else if action == "2" then join " " ["/n_before", moved node, other]
+      else join " " ["/n_after", moved node, other]
+    _ -> "")
+  (gen-bind (some (append groups (append synths [77]))) (\node ->
+    gen-map (\place -> string/concat-all [node, " ", join " " (list/drop 1 (string-words place))]) (places (number-in node))))
+
+moved: String -> String
+moved node = node
+
+number-in: String -> I64
+number-in text = saturating-f64-to-i64 (f64-from-decimal (string/to-bytes text))
+
+orders: Gen String
+orders = gen-bind (integer 0 3) (\action ->
+  phrase [
+    always "/n_order", always action,
+    one-of (if action == "0" || action == "1" then "0 100 101 102 103 77" else "100 101 102 103 77"),
+    gen-map (\nodes -> join " " (list/nub nodes)) (lists 1 4 (some (append synths [77])))])
+
+-- | The ones for a plugin print what they get. `act` does a done action, but not the one
+-- that frees the group, since that could be the root group.
+for-units: Gen String
+for-units = gen-one-of [
+  filled "/u_cmd % % show %" [anything, one-of "1 1 1 0 -1 99", quarter],
+  filled "/u_cmd % 1 act %" [some synths, one-of "0 1 2 3 4 5 6 7 8 9 10 11 12 13 15"],
+  filled "/u_cmd % 1 missing" [anything]]
+
+for-plugins: Gen String
+for-plugins = gen-one-of [
+  filled "/cmd % %" [one-of "show missing", quarter],
+  filled "/cmd relay a % %" [integer 0 7, integer 0 7],
+  filled "/cmd relay a % 0 0 {%}" [one-of "3 7 7",
+    gen-one-of [for-units, filled "/n_free %" [anything], filled "/n_set % % %" [anything, controls, quarter]]]]
+
+commands: Gen String
+commands = gen-one-of [
+  new-synths,
+  new-synths,
+  filled "/g_new %" [some-place groups],
+  moves,
+  orders,
+  filled "/n_free %" [anything],
+  filled "/n_run % %" [anything, integer 0 1],
+  filled "/n_set % %" [anything, settings],
+  filled "/n_setn % % 2 % %" [anything, controls, quarter, quarter],
+  filled "/n_fill % % % % missing 1 0.0" [anything, controls, integer 0 3, quarter],
+  filled "/n_map % % %" [anything, controls, buses],
+  filled "/n_mapn % % % %" [anything, controls, buses, integer 0 3],
+  filled "/s_noid %" [anything],
+  filled "/g_freeAll %" [anything],
+  filled "/g_deepFree %" [anything],
+  filled "/c_set % %" [integer 0 2, quarter],
+  for-units,
+  for-plugins]
+
+-- | Messages and when to send them, in half blocks.
+type Script = List (Nat, List String)
+
+scripts: Gen Script
+scripts = gen-map (\script -> pause-once (numbered 5000 (list/sort-by earlier script))) (lists 0 12 (both (gen-range 0 24) (lists 1 5 commands)))
+
+earlier: (Nat, List String) -> (Nat, List String) -> Ordering
+earlier (a, _) (b, _) = if a < b then LT else if b < a then GT else EQ
+
+-- | Put a number that nothing else has in the place of each `NEW`.
+numbered: I64 -> Script -> Script
+numbered next script = case script of
+  Nil -> []
+  Cons (step, batch) others -> case numbered-batch next batch of
+    (after, messages) -> (step, messages) : numbered after others
+
+numbered-batch: I64 -> List String -> (I64, List String)
+numbered-batch next batch = case batch of
+  Nil -> (next, [])
+  Cons m others -> case string-split-on "NEW" m of
+    [before, after] -> case numbered-batch (word/add next 1) others of
+      (last, messages) -> (last, string/concat-all [before, int next, after] : messages)
+    _ -> case numbered-batch next others of
+      (last, messages) -> (last, m : messages)
+
+-- | What to remember about synths that have been paused: when each was made, those that
+-- were paused since, the newest node, and whether a group has been paused.
+data Paused = {
+  born: List (String, Nat),
+  paused: List String,
+  newest: String,
+  is-group-paused: Bool
+}
+
+-- | Leave out what would wake or pause a synth that has been paused before its first block.
+-- That comes later than usual if a group is paused.
+pause-once: Script -> Script
+pause-once script = kept-steps (Paused { born = [], paused = [], newest = "0", is-group-paused = False }) script
+
+kept-steps: Paused -> Script -> Script
+kept-steps before script = case script of
+  Nil -> []
+  Cons (step, batch) others -> case kept (nat/div step 2) before batch of
+    (after, messages) -> (step, messages) : kept-steps after others
+
+kept: Nat -> Paused -> List String -> (Paused, List String)
+kept block before batch = case batch of
+  Nil -> (before, [])
+  Cons m others -> case string-words m of
+    Cons "/s_new" (Cons _ (Cons node _)) ->
+      let next = Paused { born = (node, block) : before.born, paused = filter (\n -> n /= node) before.paused, newest = node, is-group-paused = before.is-group-paused }
+      in keep m (kept block next others)
+    ["/n_run", id, flag] ->
+      let
+        node = if id == "-1" then before.newest else id
+        made = birth node before.born
+        is-paused = elem node before.paused
+      in
+        if is-paused && (made == Some block || before.is-group-paused) then kept block before others
+        else if flag == "1" then keep m (kept block before others)
+        else if is-some made then
+          keep m (kept block (Paused { born = before.born, paused = node : before.paused, newest = before.newest, is-group-paused = before.is-group-paused }) others)
+        else keep m (kept block (Paused { born = before.born, paused = before.paused, newest = before.newest, is-group-paused = True }) others)
+    _ -> keep m (kept block before others)
+
+keep: String -> (Paused, List String) -> (Paused, List String)
+keep m (after, messages) = (after, m : messages)
+
+birth: String -> List (String, Nat) -> Option Nat
+birth node born = case born of
+  Nil -> None
+  Cons (name, block) others -> if name == node then Some block else birth node others
+
+played: Script -> Score
+played script = looking-inside (score 2 (blocks 64.0) ((0.0, [definitions, "/g_new 100 0 0"]) : list/map (\(step, batch) -> (blocks (add-f64 (number (nat-to-i64 step)) 0.5), batch)) script))
+
+described: Script -> String
+described script = join "\n" (list/map (\(step, batch) -> string/concat-all [string/from-nat step, ": ", join "; " batch]) script)
+
+#[test]
+random-commands: Unit -> [IO] Check
+random-commands () = for-any scripts described (\script -> difference (played script))

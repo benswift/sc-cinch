@@ -1,0 +1,129 @@
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+--
+-- `mark` multiplies the bus by ten and adds its own number, so the output shows which nodes
+-- ran and in what order.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, assert-eq)
+import tests/harness/definition (received)
+import tests/harness/message (fill, int)
+import tests/harness/numbers (upto)
+import tests/harness/score (score, ours, mentions, says, never-says)
+import tests/harness/sound (Sound, sample, frames)
+import tests/harness/system (all-of)
+import text/scan (join, string-take)
+import word as word
+
+definitions: String
+definitions = received """
+  def mark(k = 1, action = 0, time = 100)
+  ReplaceOut.ar(0, In.ar(0) * 10 + k)
+  Line.kr(0, 1, time, action)
+
+  def level(a = 0, b = 0, c = 0)
+  Out.ar(0, DC.ar(0) + a, DC.ar(0) + b, DC.ar(0) + c)
+  """
+
+one: String
+one = "/s_new mark 1001 1 0 k 1"
+
+two: String
+two = "/s_new mark 1002 1 0 k 2"
+
+three: String
+three = "/s_new mark 1003 1 0 k 3"
+
+-- | Send some messages at the start of each block, and return what was printed and the first
+-- sample of every block.
+play: I64 -> List (List String) -> [IO] (Sound, String)
+play channels steps = do
+  sound <- ours (score channels (blocks-to (sub-f64 (count-of steps) 0.5)) ((0.0, [definitions]) : at-blocks steps 0.0))
+  let heard = concat-map (\block -> list/map (\channel -> sample sound (word/mul block 64) channel) (upto channels)) (upto (word/shr (word/add (frames sound) 63) 6))
+  (sound, join " " (list/map (\x -> int (saturating-f64-to-i64 (f32-to-f64 x))) heard))
+
+at-blocks: List (List String) -> F64 -> List (F64, List String)
+at-blocks steps i = case steps of
+  Nil -> []
+  Cons step others -> (if feq-f64 i 0.0 then 0.0 else blocks-to (add-f64 i 0.5), step) : at-blocks others (add-f64 i 1.0)
+
+blocks-to: F64 -> F64
+blocks-to n = div-f64 (mul-f64 n 64.0) 48000.0
+
+count-of: List (List String) -> F64
+count-of steps = foldl (\n _ -> add-f64 n 1.0) 0.0 steps
+
+#[test]
+beside-the-root: Unit -> [IO] List Check
+beside-the-root () = all-of ["/n_before 1001 0", "/n_after 1001 0", "/s_new mark 1003 4 0"] (\command -> do
+  (sound, heard) <- play 1 [[one, two], [command]]
+  [assert-eq command "12 12" heard, says "nothing can go beside the root group or replace it" sound])
+
+#[test]
+beside-itself: Unit -> [IO] List Check
+beside-itself () = all-of ["/n_before 1001 1001", "/n_after 1001 1001"] (\command -> do
+  (sound, heard) <- play 1 [[one, two], [command]]
+  [assert-eq command "12 12" heard, never-says "FAILURE" sound])
+
+#[test]
+group-inside-itself: Unit -> [IO] List Check
+group-inside-itself () = all-of ["/g_head", "/g_tail"] (\command -> do
+  (sound, heard) <- play 1 [
+    ["/g_new 100 0 0", "/g_new 101 0 100", "/s_new mark 1001 0 101"], [fill "% 100 100" [command]], [fill "% 101 100" [command]]]
+  [assert-eq command "1 1 1" heard,
+    assert-eq "errors" 2 (mentions "Node 100 cannot go inside or beside itself" sound)])
+
+-- | Synth 2 is both where the others go and one of those to move.
+#[test]
+order-around-itself: Unit -> [IO] Check
+order-around-itself () = do
+  (_, heard) <- play 1 [[one, two, three], ["/n_order 3 1002 1003 1002 1001"], ["/n_order 2 1002 1002 1003 1001"]]
+  assert-eq "order" "123 321 231" heard
+
+#[test]
+replacing-with-a-taken-id: Unit -> [IO] List Check
+replacing-with-a-taken-id () = do
+  (sound, heard) <- play 1 [[one, two], ["/s_new mark 1002 4 1001 k 5"], ["/n_free 1001"]]
+  [assert-eq "order" "12 12 2" heard, assert-eq "errors" 1 (mentions "FAILURE" sound), says "duplicate node ID" sound]
+
+#[test]
+ending-the-root-group: Unit -> [IO] List Check
+ending-the-root-group () = do
+  (sound, heard) <- play 1 [[one, "/s_new mark 1002 1 0 k 2 action 14 time 0"], [], [], [three]]
+  [assert-eq "order" "12 0 0 3" heard, never-says "FAILURE" sound]
+
+#[test]
+waking-before-the-first-block: Unit -> [IO] Check
+waking-before-the-first-block () = do
+  (_, heard) <- play 1 [[one, "/n_run 1001 0", "/n_run 1001 1"], []]
+  assert-eq "order" "1 1" heard
+
+#[test]
+pausing-twice-before-the-first-block: Unit -> [IO] Check
+pausing-twice-before-the-first-block () = do
+  (_, heard) <- play 1 [[one, "/n_run 1001 0", "/n_run 1001 0"], ["/n_run 1001 1"], []]
+  assert-eq "order" "0 1 1" heard
+
+#[test]
+filling-controls: Unit -> [IO] Check
+filling-controls () = do
+  (_, heard) <- play 3 [["/s_new level 1000 0 0", "/n_fill 1000 0 2 5.0 2 1 7.0"]]
+  assert-eq "controls" "5 5 7" heard
+
+#[test]
+buffer-numbers: Unit -> [IO] List Check
+buffer-numbers () = all-of ["-1", "1024", "5000"] (\number -> do
+  (sound, _) <- play 1 [[fill "/b_alloc % 10 1" [number]]]
+  [says "FAILURE IN SERVER /b_alloc buffer number out of range" sound])
+
+#[test]
+argument-types: Unit -> [IO] List Check
+argument-types () = do
+  (sound, heard) <- play 1 [[one, two], ["/n_free x"]]
+  [assert-eq "order" "12 12" heard, says "FAILURE IN SERVER /n_free wrong argument type" sound]
+
+#[test]
+damaged-definition: Unit -> [IO] List Check
+damaged-definition () = do
+  (sound, heard) <- play 1 [[one, two], [string/concat (string-take 200 definitions) ">"]]
+  [assert-eq "order" "12 12" heard, says "cannot read a synth definition" sound]

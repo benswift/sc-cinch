@@ -1,0 +1,247 @@
+-- Whole renders, compared with scsynth sample by sample.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, assert)
+import tests/harness/definition (received, in-version, file-of)
+import tests/harness/message (fill, int, real)
+import tests/harness/numbers (upto, number)
+import tests/harness/score (Score, score, with-options, same)
+import tests/harness/sound (loudest, is-silent)
+import tests/harness/system (each, own-folder, succeed, write)
+import word as word
+
+-- | A note that fades out and then frees itself.
+tone: String
+tone = """
+  def tone(freq = 440, amp = 0.1, pan = 0)
+  signal = SinOsc.ar(freq, 0) * EnvGen.kr(1, 1, 0, 1, 2, 0, 2, -99, -99, 1, 0.004, 1, 0, 0, 0.05, 5, -4)
+  Out.ar(0, Pan2.ar/2(signal, pan, amp))
+  """
+
+sounds: Score -> [IO] Check
+sounds s = do
+  sound <- same s
+  assert "it isn't silent" (not (is-silent sound))
+
+-- | Many short notes that overlap and start between samples.
+#[test]
+notes: Unit -> [IO] Check
+notes () = do
+  let note = \i -> (add-f64 0.001 (mul-f64 0.0041 (number i)), [fill "/s_new tone -1 % 1 freq % pan %" [
+    int (word/and i 1), real (add-f64 200.0 (mul-f64 37.5 (number i))),
+    real (sub-f64 (div-f64 (number (word/sub i (word/mul 5 (word/div i 5)))) 2.0) 1.0)]])
+  sound <- same (score 2 0.4 ((0.0, [received tone, "/g_new 1 0 0"]) : list/map note (upto 60)))
+  assert "it's loud enough" (fgt-f32 (loudest sound) 0.1)
+
+#[test]
+old-definitions: Unit -> [IO] Check
+old-definitions () = sounds (score 2 0.05 [(0.0, [in-version 1 tone, "/s_new tone 9 0 0"])])
+
+#[test]
+variants: Unit -> [IO] Check
+variants () = sounds (score 2 0.1 [
+  (0.0, [received (string/concat tone "\nvariant high(880, 0.2, -1)\nvariant low(110, 0.3, 1)"), "/s_new tone 1000 0 0 amp 0.25"]),
+  (0.02, ["/s_new tone.high 1001 0 0 amp 0.25"]),
+  (0.04, ["/s_new tone.low 1002 0 0 amp 0.25"]),
+  (0.06, ["/s_new tone.none 1003 0 0 amp 0.25"])])
+
+-- | Load definitions from a file and from a folder, and then replace one.
+#[test]
+definitions-from-files: Unit -> [IO] Check
+definitions-from-files () = do
+  folder <- own-folder
+  _ <- succeed (fill "mkdir %/defs && echo not a definition >%/defs/notes.txt" [folder, folder])
+  _ <- each [("tone", tone), ("defs/one", saw "one"), ("defs/two", saw "two")] (\(name, text) -> do
+    raw <- file-of text
+    write (string/concat-all [folder, "/", name, ".scsyndef"]) raw)
+  sounds (score 2 0.1 [
+    (0.0, [fill "/d_load %/tone.scsyndef {/s_new tone 1000 0 0}" [folder], fill "/d_loadDir %/defs" [folder]]),
+    (0.02, ["/s_new one 1001 0 0", "/s_new two 1002 0 0"]),
+    (0.04, [received "def two(level = 0.5)\nOut.ar(1, LFTri.ar(333, 0))", "/s_new two 1003 0 0"]),
+    (0.06, ["/d_free one tone", "/s_new one 1004 0 0", "/n_free 1001"]),
+    (0.08, ["/d_freeAll", "/s_new two 1005 0 0", "/n_free 1002"])])
+
+saw: String -> String
+saw name = fill "def %(level = 0.25)\nOut.ar(0, LFSaw.ar(300, 0) * level)" [name]
+
+-- | Route sound through groups, and controls through control and audio buses.
+#[test]
+buses: Unit -> [IO] Check
+buses () = sounds (score 2 0.2 [
+  (0.0, [received """
+    def source(out = 16, freq = 300)
+    Out.ar(out, SinOsc.ar(freq, 0))
+
+    def effect(bus = 16, gain = 0.5, time = 0.01)
+    dry = In.ar(bus)
+    Out.ar(0, CombL.ar(dry, 0.05, time, 0.3) * gain, dry)
+
+    def late
+    Out.ar(1, InFeedback.ar(0) * 0.5)
+
+    def control(bus = 5)
+    Out.kr(bus, LFTri.kr(30, 0))
+    """, "/g_new 1 0 0 2 3 1"]),
+  (0.01, ["/s_new effect 1000 0 2", "/s_new late 1001 0 0"]),
+  (0.02, ["/s_new source 1002 0 1", "/s_new control 1003 0 0"]),
+  (0.05, ["/n_map 1000 gain 5", "/n_mapa 1002 freq 0"]),
+  (0.10, ["/n_map 1000 gain -1", "/n_order 0 1 1000"]),
+  (0.12, ["/s_new source 1004 0 1 freq c5 out 1"]),
+  (0.15, ["/n_free 1002", "/n_set 1 freq 777.0"])])
+
+-- | The kinds of control unit, all mapped to an audio bus in turn.
+#[test]
+audio-rate-controls: Unit -> [IO] Check
+audio-rate-controls () = sounds (score 5 0.1 [
+  (0.0, [received """
+    def wave
+    Out.ar(20, SinOsc.ar(200, 0) + 2)
+
+    def controls(a = 1, t = 0, i = 3, k = 4) unread
+    k = Control.kr@0()
+    t = TrigControl.kr@1()
+    i = Control.ir@2()
+    lagged = LagControl.kr@3(0.02)
+    a = AudioControl.ar@0()
+    Out.ar(0, DC.ar(0) + k, DC.ar(0) + t, DC.ar(0) + i, DC.ar(0) + lagged, DC.ar(0) + a)
+    """, "/s_new wave 1 0 0"]),
+  (0.01, ["/s_new controls 1000 1 0 i 5.0 t 1.0 k 9.0"]),
+  (0.03, ["/n_set 1000 t 2.0 k 1.0 i 6.0", "/n_mapa 1000 a 20"]),
+  (0.05, ["/n_mapa 1000 k 20", "/n_mapa 1000 t 20"]),
+  (0.07, ["/n_mapa 1000 a -1", "/n_map 1000 k 3", "/c_set 3 0.5"])])
+
+#[test]
+starts-between-samples: Unit -> [IO] Check
+starts-between-samples () = do
+  let click = \i -> (add-f64 (mul-f64 0.003 (number i)) (mul-f64 0.0007 (number (word/sub i (word/mul 7 (word/div i 7))))), [fill "/s_new click % 0 0" [int (word/add 1000 i)]])
+  sounds (score 3 0.2 ((0.0, [received """
+    def click
+    Out.ar(0, Impulse.ar(0, 0))
+    OffsetOut.ar(1, Impulse.ar(0, 0))
+    place = SubsampleOffset.ir() + SubsampleOffset.ir()
+    OffsetOut.ar(2, Impulse.ar(0, 0) * place)
+    """]) : list/map click (upto 50)))
+
+-- | Fill buffers in every way there is, and play them.
+#[test]
+filled-buffers: Unit -> [IO] Check
+filled-buffers () = do
+  let ramp = string/join (list/map (\i -> real (div-f64 (number i) 64.0)) (upto 64)) " "
+  let play = \n -> (add-f64 0.02 (mul-f64 0.03 (number n)), [fill "/s_new play % 0 0 buffer %" [int (word/add 1000 n), int n]])
+  sounds (score 3 0.3 (append [
+    (0.0, received """
+      def play(buffer = 0, rate = 1)
+      played = PlayBuf.ar(buffer, rate, 1, 0, 1, 2)
+      Out.ar(0, played, Osc.ar(buffer, 440, 0))
+      Out.ar(2, DC.ar(0) + BufRd.kr(buffer, 5, 0, 1))
+      """ : list/map (\n -> fill "/b_alloc % 512 1" [int n]) (upto 8)),
+    (0.01, [
+      "/b_gen 0 sine1 7 1.0 0.5 0.25",
+      "/b_gen 1 sine2 7 1.0 1.0 2.5 0.5",
+      "/b_gen 2 sine3 7 1.0 1.0 0.1 3.0 0.5 0.2",
+      "/b_gen 3 cheby 7 1.0 0.5 0.25",
+      fill "/b_setn 4 0 64 %" [ramp],
+      "/b_fill 5 0 20 0.5 30 9 -0.25 510 40 0.75",
+      "/b_set 6 0 1.0 3 -1.0 511 0.5",
+      "/b_gen 7 copy 10 4 0 50",
+      "/b_gen 7 normalize 0.7"])]
+    (append (list/map play (upto 8)) [(0.2, ["/b_zero 5", "/b_alloc 4 100 1", "/b_free 6"])])))
+
+-- | A message to carry out when another is done, inside a third.
+#[test]
+message-in-a-message: Unit -> [IO] Check
+message-in-a-message () = do
+  let frames = received "def frames(buffer = 0)\nOut.ar(0, DC.ar(0) + BufFrames.kr(buffer))"
+  sound <- same (score 1 0.02 [(0.0, [string/concat frames " {/b_alloc 3 77 1 {/s_new frames 1000 0 0 buffer 3}}"])])
+  assert "it plays the number of frames" (feq-f32 (loudest sound) 77.0)
+
+-- | An address can be an integer instead of a name.
+#[test]
+numbered-commands: Unit -> [IO] Check
+numbered-commands () = sounds (score 2 0.05 [(0.0, [received tone, "9 tone 1000 0 0"]), (0.02, ["11 1000"])])
+
+-- | Seeded noise is the same in both, on any of the generators.
+#[test]
+random-generators: Unit -> [IO] Check
+random-generators () = sounds (score 6 0.1 ((0.0, [received """
+  def noise(seed = 1, id = 0)
+  RandID.ir(id)
+  RandSeed.ir(1, seed)
+  Out.ar(0, WhiteNoise.ar(), PinkNoise.ar(), BrownNoise.ar(), ClipNoise.ar())
+  Out.ar(4, Dust.ar(900), DC.ar(1) * ExpRand.ir(1, 9))
+  """]) : noises 0 ["5 id 0", "5 id 3", "5 id 63", "77777 id 0", "77777 id 3", "77777 id 63"]))
+
+noises: I64 -> List String -> List (F64, List String)
+noises i settings = case settings of
+  Nil -> []
+  Cons setting others ->
+    let
+      start = mul-f64 0.015 (number i)
+      node = int (word/add 1000 i)
+      play = (start, [fill "/s_new noise % 0 0 seed %" [node, setting]])
+      stop = (add-f64 start 0.013, [fill "/n_free %" [node]])
+    in play : stop : noises (word/add i 1) others
+
+-- | A paused synth is still set up in the first block that its group runs, so it takes its
+-- random numbers before the synths that come later.
+#[test]
+paused-from-the-start: Unit -> [IO] Check
+paused-from-the-start () = sounds (score 1 0.07 [
+  (0.0, [received """
+    def seed
+    RandSeed.ir(1, 99)
+
+    def random
+    Out.ar(0, DC.ar(0) + Rand.ir(0, 1))
+    """, "/g_new 1 0 0"]),
+  (0.0, ["/s_new seed 1000 0 0"]),
+  (0.01, ["/s_new random 1001 0 1", "/s_new random 1002 0 0", "/n_run 1 0", "/n_run 1001 0", "/n_run 1002 0"]),
+  (0.02, ["/s_new random 1003 0 0"]),
+  (0.03, ["/n_run 1002 1", "/n_free 1003"]),
+  (0.04, ["/n_run 1 1"]),
+  (0.05, ["/s_new random 1004 0 0"]),
+  (0.06, ["/n_run 1001 1"])])
+
+#[test]
+demand: Unit -> [IO] Check
+demand () = sounds (score 2 0.1 [(0.0, [received """
+  def demand
+  RandSeed.ir(1, 99)
+  steps = Dseq.dr(inf, Dseq.dr(2, 1, 2, 3), Dwhite.dr(2, 5, 9), 10)
+  pitch = Demand.ar(Impulse.ar(300, 0), 0, steps)
+  duty = Duty.ar(Dseq.dr(100, 0.001, 0.002), 0, 0, Dseries.dr(100, 0, 0.1))
+  Out.ar(0, pitch, duty)
+  """, "/s_new demand 1 0 0"])])
+
+-- | Feedback inside a synth, and a buffer of its own.
+#[test]
+local-buses: Unit -> [IO] Check
+local-buses () = sounds (score 2 0.2 [(0.0, [received """
+  def local
+  back = LocalIn.ar/2(0, 0)
+  first = Impulse.ar(20, 0) + (back[1] * 0.6)
+  LocalOut.ar(first, DelayN.ar(back[0], 0.02, 0.01))
+  MaxLocalBufs.ir(1)
+  buffer = LocalBuf.ir(1, 500)
+  ClearBuf.ir(buffer)
+  BufWr.ar(buffer, Phasor.ar(0, 1, 0, 500, 0), 1, first)
+  Out.ar(0, first, BufRd.ar(buffer, Phasor.ar(0, 0.7, 0, 500, 0), 1, 2))
+  """, "/s_new local 1 0 0"])])
+
+-- | Numbers too small for full precision count as zero, both as inputs and results.
+#[test]
+tiny-numbers: Unit -> [IO] Check
+tiny-numbers () = do
+  sound <- same (score 2 0.02 [(0.0, [received """
+    def tiny
+    Out.ar(0, DC.ar(1e-41) * 1e20, DC.ar(1e-20) * 1e-21)
+    """, "/s_new tiny 1 0 0"])])
+  assert "it's silent" (is-silent sound)
+
+#[test]
+block-sizes: Unit -> [IO] List Check
+block-sizes () = do
+  let note = \i -> (mul-f64 0.0071 (number i), [fill "/s_new tone % 0 0 freq %" [int (word/add 1000 i), int (word/add 300 (word/mul 50 i))]])
+  let notes = score 2 0.1 ((0.0, [received tone]) : list/map note (upto 10))
+  each ["1", "16", "256"] (\size -> sounds (with-options [string/concat "-z " size] notes))

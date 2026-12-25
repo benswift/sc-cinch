@@ -1,0 +1,261 @@
+-- Fourier transforms and the units that use them, compared with scsynth.
+
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Check, assert, assert-eq)
+import effect/test/property (Gen, gen-bind, gen-element, gen-map)
+import tests/harness/definition (received)
+import tests/harness/message (fill, int, real)
+import tests/harness/numbers (from-to)
+import tests/harness/property (for-any, always, both, in-turn, one-of, filled, lists)
+import tests/harness/score (Score, score, looking-inside, with-options, same, ours, difference, mentions, lines-in)
+import tests/harness/sound (is-silent)
+import tests/harness/system (each)
+import text/scan (join, string-split-on, string-starts-with, string-words)
+import word as word
+
+-- The transforms of the host
+
+-- | Have the plugin in tests/native do some transforms and print checksums. Each has a size,
+-- a window, a shape (-1 for a rectangle, 0 for a sine, 1 for Hann), whether it goes forward,
+-- and whether the result replaces the input.
+transforms: List String -> Score
+transforms jobs = looking-inside (score 1 0.1 [
+  (0.0, ["/b_alloc 0 1 1"]),
+  (0.01, list/map (string/concat "/b_gen 0 transform ") jobs)])
+
+-- | Every kind for the sizes from 8 to 262144. scsynth crashes with a sine or Hann window
+-- of 8.
+every-transform: List String
+every-transform = concat-map
+  (\power ->
+    let size = word/shl 1 power in
+    concat-map
+      (\window -> concat-map
+        (\shape -> if word/ge window 16 || (shape == "-1" && word/ge window 8) then
+            list/map (string/concat (fill "% % % " [int size, int window, shape])) ["0 0", "0 1", "1 0", "1 1"]
+          else [])
+        ["-1", "0", "1"])
+      [size, word/shr size 2])
+  (from-to 3 19)
+
+#[test]
+transforms-of-the-host: Unit -> [IO] List Check
+transforms-of-the-host () = do
+  sound <- same (transforms every-transform)
+  [assert-eq "all of them print something" (length-nat every-transform) (mentions "transform" sound), assert-eq "missing" 0 (mentions "none" sound)]
+
+-- | scsynth crashes, since there is no such transform or because of where the memory starts.
+#[test]
+transforms-that-crash-scsynth: Unit -> [IO] List Check
+transforms-that-crash-scsynth () = do
+  let several = \job -> list/map (string/concat job) [" 0 0 0", " 0 0 3", " 1 0 0", " 1 0 3"]
+  let sums = \sound -> concat-map (\line -> list/drop 1 (string-split-on ": " line)) (filter (string-starts-with "transform") (lines-in sound))
+  none <- ours (transforms (concat-map several ["12 12 -1", "100 100 0", "16 12 0", "16 64 0", "16 16 7"]))
+  fine <- ours (transforms (concat-map several ["16 8 1", "8 8 0", "4096 1024 1"]))
+  [assert-eq "there is none" 20 (length-nat (filter (\s -> s == "none") (sums none))),
+    assert-eq "there is one" 12 (length-nat (filter (\s -> s /= "none") (sums fine))),
+    assert "the start of the memory makes no difference" (in-pairs (sums fine))]
+
+in-pairs: List String -> Bool
+in-pairs sums = case sums of
+  Cons a (Cons b others) -> a == b && in-pairs others
+  Cons _ Nil -> False
+  Nil -> True
+
+-- Units
+
+left: String
+left = "SinOsc.ar(700, 0) + (LFSaw.ar(311, 0) * 0.3)"
+
+right: String
+right = "SinOsc.ar(1033, 0) + (LFSaw.ar(97, 0) * 0.3)"
+
+-- | The transform of a signal, in a buffer of the synth's own. The settings are the hop, the
+-- shape of the window, whether it's active, and the window's size.
+spectrum: String -> String -> String -> String
+spectrum signal size settings = fill "FFT.kr(LocalBuf.ir(1, %, MaxLocalBufs.ir(4)), %, %)" [size, signal, settings]
+
+-- | Play a synth that a definition of this name has, after some other messages.
+playing: I64 -> F64 -> List String -> String -> Score
+playing channels end setup definition = score channels end [(0.0, append setup [received definition, "/s_new spectral 1000 0 0"])]
+
+-- | Require the engines to agree about a synth that isn't silent.
+plays: String -> I64 -> List String -> String -> [IO] Check
+plays label channels setup definition = do
+  sound <- same (playing channels 0.3 setup definition)
+  assert label (not (is-silent sound))
+
+#[test]
+there-and-back: Unit -> [IO] List Check
+there-and-back () = each (concat-map (\shape -> list/map (\hop -> (shape, hop)) ["0.25", "0.5", "1"]) ["-1", "0", "1"]) (\(shape, hop) ->
+  plays (join " " [shape, hop]) 3 [] (join "\n" [
+    "def spectral",
+    string/concat "plain = " (spectrum left "1024" (join ", " [hop, shape, "1, 0"])),
+    string/concat "padded = " (spectrum right "1024" (join ", " [hop, shape, "1, 256"])),
+    string/concat "slow = " (spectrum "SinOsc.kr(70, 0)" "128" (join ", " [hop, shape, "1, 0"])),
+    fill "Out.ar(0, IFFT.ar(plain, %, 0), IFFT.ar(padded, %, 256))" [shape, shape],
+    fill "Out.ar(2, K2A.ar(IFFT.kr(slow, %, 0)))" [shape]]))
+
+-- | Units that change a spectrum, and the ranges of their other inputs. Some of them read
+-- memory that isn't theirs if an input is out of its range. A trigger stands for an input
+-- that changes.
+changes: List String
+changes = [
+  "PV_BinScramble 0:1 0:1 trigger",
+  "PV_BinShift 0.25:4 -20:20 0:1",
+  "PV_BrickWall -1:1",
+  "PV_ConformalMap -1:1 -1:1",
+  "PV_Conj",
+  "PV_Diffuser trigger",
+  "PV_LocalMax 0:20",
+  "PV_MagAbove 0:20",
+  "PV_MagBelow 0:20",
+  "PV_MagClip 0:20",
+  "PV_MagFreeze trigger",
+  "PV_MagNoise",
+  "PV_MagShift 0.25:4 -20:20",
+  "PV_MagSmear 0:10",
+  "PV_MagSquared",
+  "PV_PhaseShift -4:4 0:1",
+  "PV_PhaseShift90",
+  "PV_PhaseShift270",
+  "PV_RandComb 0:1 trigger",
+  "PV_RectComb 0:20 0:1 0:1"]
+
+-- | Units that make one spectrum of two, and the ranges of their other inputs.
+mixes: List String
+mixes = [
+  "PV_Add",
+  "PV_BinWipe -1:1",
+  "PV_Copy",
+  "PV_CopyPhase",
+  "PV_Div",
+  "PV_MagDiv 0.0001:1",
+  "PV_MagMul",
+  "PV_Max",
+  "PV_Min",
+  "PV_Mul",
+  "PV_RandWipe 0:1 trigger",
+  "PV_RectComb2 0:20 0:1 0:1"]
+
+-- | What is so far between the ends of a range, from nought to one.
+within: String -> String -> String
+within range share = case string-split-on ":" range of
+  [low, high] -> real (add-f64 (figure low) (mul-f64 (figure share) (sub-f64 (figure high) (figure low))))
+  _ -> "Impulse.kr(40, 0)"
+
+figure: String -> F64
+figure text = if string-starts-with "-" text then neg-f64 (figure-of (string/concat "0" (string/concat-all (string-split-on "-" text)))) else figure-of text
+
+figure-of: String -> F64
+figure-of text = f64-from-decimal (string/to-bytes text)
+
+#[test]
+units-that-change-a-spectrum: Unit -> [IO] List Check
+units-that-change-a-spectrum () = each changes (\unit -> case string-words unit of
+  Cons name ranges -> plays name 2 [] (join "\n" [
+    "def spectral",
+    "RandSeed.ir(1, 1234)",
+    string/concat "chain = " (spectrum left "512" "0.5, 0, 1, 0"),
+    fill "Out.ar(0, IFFT.ar(%.kr(%), 0, 0))" [name, join ", " ("chain" : list/map (\range -> within range "0.3") ranges)]])
+  Nil -> assert "there is a unit" False)
+
+#[test]
+units-that-mix-spectra: Unit -> [IO] List Check
+units-that-mix-spectra () = each mixes (\unit -> case string-words unit of
+  Cons name ranges -> plays name 2 [] (join "\n" [
+    "def spectral",
+    "RandSeed.ir(1, 1234)",
+    string/concat "chain = " (spectrum left "512" "0.5, 0, 1, 0"),
+    string/concat "other = " (spectrum right "512" "0.5, 0, 1, 0"),
+    fill "mixed = %.kr(%)" [name, join ", " ("chain, other" : list/map (\range -> within range "0.3") ranges)],
+    "Out.ar(0, IFFT.ar(mixed, 0, 0), IFFT.ar(other, 0, 0))"])
+  Nil -> assert "there is a unit" False)
+
+-- | Units that measure a spectrum: how many outputs they have, its size, and their other
+-- inputs.
+#[test]
+units-that-measure-a-spectrum: Unit -> [IO] List Check
+units-that-measure-a-spectrum () = each [
+  (4, ("BeatTrack", "1024", ", 0")),
+  (1, ("KeyTrack", "4096", ", 2, 0.5")),
+  (1, ("Loudness", "1024", ", 0.25, 1")),
+  (13, ("MFCC", "1024", ", 13")),
+  (1, ("Onsets", "512", ", 0.5, 3, 1, 0.1, 10, 11, 1, 0")),
+  (1, ("PV_HainsworthFoote", "512", ", 1, 0.5, 0.1, 0.04")),
+  (1, ("PV_JensenAndersen", "512", ", 0.25, 0.25, 0.25, 0.25, 0.1, 0.04")),
+  (1, ("SpecCentroid", "512", "")),
+  (1, ("SpecFlatness", "512", "")),
+  (1, ("SpecPcile", "512", ", 0.5, 1, 0"))] (\(outputs, (name, size, more)) ->
+  plays name outputs [] (join "\n" [
+    "def spectral",
+    fill "found = %.kr/%(%%)" [name, int outputs, spectrum left size "0.5, 0, 1, 0", more],
+    fill "Out.ar(0, %)" [join ", " (list/map (\i -> fill "K2A.ar(found[%])" [int i]) (from-to 0 outputs))]]))
+
+-- | Take a spectrum apart with demand-rate units, and put part of it together again.
+#[test]
+single-bins: Unit -> [IO] Check
+single-bins () =
+  let parts = concat-map (\bin -> list/map (\part -> fill "Unpack1FFT.dr(chain, 512, %, %)" [int bin, part]) ["0", "1"]) (from-to 2 12) in
+  plays "both channels" 2 [] (join "\n" [
+    "def spectral",
+    string/concat "chain = " (spectrum left "512" "0.5, 0, 1, 0"),
+    fill "packed = PackFFT.kr(chain, 512, 2, 11, 1, 20, %)" [join ", " parts],
+    "level = Demand.kr(chain > -1, 0, Unpack1FFT.dr(chain, 512, 9, 0))",
+    "Out.ar(0, IFFT.ar(packed, 0, 0), K2A.ar(level))"])
+
+-- | After a trigger, `StereoConvolution2L` reads memory that it hasn't set.
+#[test]
+convolutions: Unit -> [IO] List Check
+convolutions () = each [
+  ("Convolution2.ar", "0, Impulse.kr(40, 0), 512"),
+  ("Convolution2L.ar", "Impulse.kr(40, 0), Impulse.kr(40, 0), 512, 2"),
+  ("Convolution3.ar", "0, 0, 512"),
+  ("PartConv.ar", "256, 2"),
+  ("StereoConvolution2L.ar/2", "0, 1, 0, 512, 1")] (\(unit, more) ->
+  plays unit 2 [
+    "/b_alloc 0 512 1", "/b_alloc 1 512 1", "/b_gen 0 sine1 7 1.0 0.5 0.25", "/b_gen 1 cheby 7 1.0 0.5 0.25",
+    "/b_alloc 2 2048 1", "/b_gen 2 PreparePartConv 0 256"] (join "\n" [
+    "def spectral",
+    fill "Out.ar(0, %(%, %))" [unit, left, more],
+    fill "Out.ar(0, Convolution.ar(%, %, 256))" [left, right]]))
+
+#[test]
+odd-settings: Unit -> [IO] List Check
+odd-settings () =
+  let
+    sizes = list/map (\size -> (size, "0.5, 0, 1, 0")) ["1", "32", "500", "65536", "524288"]
+    settings = list/map (\more -> ("512", more)) [
+      "0, 0, 1, 0", "-1, 0, 1, 0", "0.3, 0, 1, 0", "3, 0, 1, 0",
+      "0.5, 0.7, 1, 0", "0.5, 2, 1, 0", "0.5, -2, 1, 0",
+      "0.5, 0, 1, 8", "0.5, 0, 1, 100", "0.5, 0, 1, 1024", "0.5, 0, 1, -5"]
+  in each (append sizes settings) (\(size, more) -> do
+    found <- difference (playing 2 0.1 [] (fill "def spectral\nOut.ar(0, IFFT.ar(%, 0, 0))" [spectrum left size more]))
+    assert-eq (join " " [size, more]) "" (option/from "" found))
+
+-- | Some of the units one after the other.
+chains: Gen String
+chains = gen-bind (one-of "64 128 256 1024 4096") (\size -> gen-bind (one-of "0.1 0.25 0.5 1") (\hop -> gen-bind (one-of "0 64") (\window ->
+  let
+    transform = \signal -> filled (spectrum signal size "%, %, 1, %") [always hop, shapes, always window]
+    back = filled "%, %" [shapes, always window]
+  in filled "def spectral\nRandSeed.ir(1, 99)\nfirst = %\nsecond = %\n%Out.ar(0, IFFT.ar(first, %), IFFT.ar(second, %))"
+    [transform left, transform right, gen-map string/concat-all (lists 0 4 steps), back, back])))
+
+shapes: Gen String
+shapes = one-of "-1 0 1"
+
+steps: Gen String
+steps = gen-bind (gen-element (append (list/map (\unit -> (unit, "first")) changes) (list/map (\unit -> (unit, "first, second")) mixes))) (\(unit, inputs) ->
+  gen-map (\more -> fill "first = %.kr(%)\n" [string/concat-all (list/take 1 (string-words unit)), join ", " (inputs : more)])
+    (in-turn (list/map somewhere (list/drop 1 (string-words unit)))))
+
+somewhere: String -> Gen String
+somewhere range = gen-map (within range) (one-of "0 0.1 0.5 0.8 1")
+
+#[test]
+random-chains: Unit -> [IO] Check
+random-chains () = for-any (both chains (one-of "16 64")) (\(text, size) -> string/concat-all ["blocks of ", size, "\n", text]) (\(text, size) ->
+  difference (with-options [string/concat "-z " size] (playing 2 0.2 [] text)))

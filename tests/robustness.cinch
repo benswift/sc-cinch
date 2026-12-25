@@ -1,0 +1,156 @@
+-- What sccinch does that scsynth can't be asked about.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, Fail, assert, assert-eq)
+import effect/test/property (Gen, gen-element)
+import tests/harness/definition (received, file-of)
+import tests/harness/message (fill, int, blob)
+import tests/harness/numbers (from-to)
+import tests/harness/property (for-any, both, lists)
+import tests/harness/score (
+  Score, score, with-options, with-variables, ours, attempt, Played, Stopped, Died, encoded-score,
+  says)
+import tests/harness/system (each, give-up, piece)
+import text/scan (join, string-contains, string-split-on, string-words)
+import word as word
+
+drone: String
+drone = """
+  def drone(freq = 440)
+  Out.ar(0, Pan2.ar/2(SinOsc.ar(freq, 0), 0, 0.1))
+  variant low(110)
+  """
+
+song: F64 -> Score
+song end = score 2 end [
+  (0.0, [
+    received drone, "/g_new 1 0 0", "/b_alloc 0 64 1", "/b_setn 0 0 3 0.1 0.2 0.3", "/b_gen 0 sine1 7 1.0",
+    "/s_new drone.low 1000 0 1 freq [c1 2.0]",
+    received """
+      def spectral
+      chain = FFT.kr(LocalBuf.ir(1, 512, MaxLocalBufs.ir(1)), LFSaw.ar(311, 0), 0.5, 0, 1, 0)
+      Out.ar(0, IFFT.ar(chain, 0, 0))
+      """,
+    "/s_new spectral 1001 0 1"]),
+  (0.005, ["/n_set 1000 freq 220.0", "/n_order 0 1 1000"])]
+
+-- | What Cinch's runtime says about its heap when the engine ends.
+heap-report: F64 -> [IO] String
+heap-report end = do
+  sound <- ours (with-variables ["CINCH_ALLOC_STATS=1"] (song end))
+  case filter (string-contains "cinch-alloc: ") (string-split-on "\n" sound.log) of
+    Cons line _ -> line
+    Nil -> give-up "there is no report about the heap"
+
+figure: String -> String -> String
+figure name report = join " " (filter (string-contains (string/concat name "=")) (string-words report))
+
+-- | Rendering 100 times as much sound takes no more of Cinch's heap blocks.
+#[test]
+blocks-need-no-heap: Unit -> [IO] Check
+blocks-need-no-heap () = do
+  reports <- each [0.1, 10.0] heap-report
+  let counts = list/map (figure "blocks") reports
+  assert (join " and " counts) (length-nat (list/nub counts) == 1 && not (elem "" counts))
+
+#[test]
+no-leaks: Unit -> [IO] Check
+no-leaks () = do
+  report <- heap-report 0.1
+  assert-eq "live blocks" "live=0" (figure "live" report)
+
+-- | Positions in some data, and new bytes to put there.
+type Changes = List (I64, I64)
+
+changes: Gen Changes
+changes = lists 1 6 (both (between 0 2000) (between 0 255))
+
+-- | Where to cut some data, or not at all half of the time.
+cuts: Gen I64
+cuts = between 0 4000
+
+between: I64 -> I64 -> Gen I64
+between low high = gen-element (from-to low (word/add high 1))
+
+damaged: Bytes -> Changes -> Bytes
+damaged raw places = case places of
+  Nil -> raw
+  Cons (place, value) others ->
+    let
+      size = bytes/len-i64 raw
+      at = word/sub place (word/mul size (word/div place size))
+      changed = build/concat [piece raw 0 at, bytes/from-u8s [wrapping-i64-to-u8 value], piece raw (word/add at 1) (word/sub size (word/add at 1))]
+    in damaged changed others
+
+cut: I64 -> Bytes -> Bytes
+cut place raw = if word/lt place (bytes/len-i64 raw) then piece raw 0 place else raw
+
+-- | The engine either plays a file or gives a reason why it can't.
+survives: Bytes -> [IO] Option String
+survives raw = do
+  end <- attempt raw (score 2 0.01 [])
+  case end of
+    Played _ -> None
+    Stopped why -> if string-contains "sccinch: " why then None else Some why
+    Died why -> Some why
+
+described: (Changes, I64) -> String
+described (places, end) = join " " (string/concat "cut at " (int end) : list/map (\(place, value) -> fill "%:%" [int place, int value]) places)
+
+-- | Change some bytes of a score, but not of the definition in it, or cut it short.
+#[test]
+damaged-scores: Unit -> [IO] Check
+damaged-scores () = do
+  raw <- encoded-score (song 0.01)
+  definition <- file-of drone
+  let
+    size = bytes/len-i64 definition
+    at = place-of definition raw 0
+    without = build/concat [piece raw 0 at, piece raw (word/add at size) (word/sub (bytes/len-i64 raw) (word/add at size))]
+  for-any (both changes cuts) described (\(places, end) ->
+    let rest = damaged without places in
+    survives (cut end (build/concat [piece rest 0 at, definition, piece rest at (word/sub (bytes/len-i64 rest) at)])))
+
+-- | Where some bytes come first in others.
+#[diverges]
+place-of: Bytes -> Bytes -> I64 -> I64
+place-of part whole at =
+  if word/ge at (bytes/len-i64 whole) || bytes/content-eq (piece whole at (bytes/len-i64 part)) part then at
+  else place-of part whole (word/add at 1)
+
+-- | Load a damaged definition. Playing it could crash the plugins that it names.
+#[test]
+damaged-definitions: Unit -> [IO] Check
+damaged-definitions () = do
+  definition <- file-of drone
+  for-any (both changes cuts) described (\(places, end) -> do
+    raw <- encoded-score (score 2 0.01 [(0.0, [string/concat "/d_recv " (blob (cut end (damaged definition places)))])])
+    survives raw)
+
+-- | Units that expect a block of samples get a single one.
+#[test]
+slow-wire-into-fast-unit: Unit -> [IO] Check
+slow-wire-into-fast-unit () = do
+  _ <- ours (score 3 0.01 [(0.0, [received "def slow(freq = 440)\nOut.ar(0, Pan2.ar/2(freq, 0, 0.1), freq)", "/s_new slow 1000 0 0"])])
+  Pass "it plays"
+
+#[test]
+missing-controls: Unit -> [IO] Check
+missing-controls () = do
+  sound <- ours (score 1 0.01 [(0.0, [received "def missing(freq = 440) unread\nOut.kr(0, Control.kr@1())"])])
+  says "reads controls that do not exist" sound
+
+#[test]
+bad-options: Unit -> [IO] List Check
+bad-options () = do
+  raw <- encoded-score (song 0.01)
+  each ["-z 0", "-z x", "-m", "-nope 1", "-a -5", "-w 99999999999999999999", "-P ''"] (\options -> do
+    end <- attempt raw (with-options [options] (song 0.01))
+    case end of
+      Stopped why | string-contains "sccinch: " why -> Pass options
+      Stopped why -> Fail options why
+      Died why -> Fail options why
+      Played _ -> Fail options "it plays")
