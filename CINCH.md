@@ -355,6 +355,25 @@ has the first four in `970e0380`.
   [Podunk's notes](https://github.com/benswift/podunk/blob/main/CINCH.md) have a
   program that shows it. The functions here that decode an enum from a number aren't
   affected, because each branch is a plain constructor.
+- An optimised program can free a value twice. By default a program links a finished
+  copy of the library, and the compiler treats a function that calls it as one without
+  effects, so LLVM can merge two calls that each return a new value. This program fails
+  from `--opt-level 1` up. `CINCH_BASE_ARTIFACT=0` avoids it, and `tools/build.sh` sets
+  that.
+
+  ```cinch
+  import data/string as string
+
+  word: Bytes
+  word = string/to-bytes "ab"
+
+  main: [IO] Int
+  main = do
+    ioWrite word
+    ioWrite word
+    0
+  ```
+
 - Whether a loop in a task counts as one that can be cancelled depends on the order of
   the file, as described above.
 - A type of your own called `Task` gives an error about linear values. The error

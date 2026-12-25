@@ -32,6 +32,9 @@ wait "$inspect"
 wait "$threads"
 
 libstdcxx=$(clang++ -print-file-name=libstdc++.so)
+# Compile the library along with the engine: an optimised program that links the
+# finished one can free a value twice (see CINCH.md).
+export CINCH_BASE_ARTIFACT=0
 cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/threads.o" \
     --native-object "$libstdcxx" -o "$out/test-cinch" &
 tests=$!
