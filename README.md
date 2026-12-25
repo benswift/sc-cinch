@@ -34,8 +34,8 @@ UDP and TCP. It also renders scores to WAV files, as `scsynth -N` does.
 The tests render the same scores with both engines and require every sample and
 every error message to match. They also run both as live servers, send them the same
 commands and require the same replies. Some of the scores and commands are random,
-and `mise run search` tries thousands of new ones. `mise run bench` compares the speed
-of the two.
+and `mise run search` tries thousands of new ones. `mise run pauses` slows one server at a
+time, to find tests that depend on timing. `mise run bench` compares the speed of the two.
 
 ## Build and run
 

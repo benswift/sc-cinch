@@ -294,6 +294,10 @@ A chore does neither, so clients could wait 250 ms for one that filled a big buf
 Before each chore, the task therefore calls `poll-cancel` until `pthread_self` shows
 that it's on another thread.
 
+A task that waits for a channel takes about 0.1 ms to wake up. The control thread waits
+that long for each finding before it goes on, and most chores are done by then. That took
+the time for 50 small `/b_alloc`s from 130 ms to 13 ms.
+
 A task can't have the effect `Engine`, and a `Bytes` can't go through a channel. An
 address can, because the type checker sees it as a number. That lets a chore clear a
 buffer, and nothing checks whether another thread is using it.
@@ -341,6 +345,36 @@ sccinch has loops of its own to read files, split text and format numbers. Each 
 limit, so it doesn't need the mark. Setting `CINCH_DEBUG_VIRAL_DIVERGES=1` prints the
 functions that can reach one with the mark.
 
+## Tests
+
+The seed can't run tests. `cinch test` is a command of the self-hosted compiler, so the
+tests use a nightly build of that. It finds the functions marked `#[test]`, runs each in a
+process of its own, many at once, and gives each a time limit. A test that crashes or
+hangs doesn't stop the others. It compiles 7,000 lines of tests in two seconds.
+
+These needed something extra:
+
+- The compiler takes one file. `tools/join.awk` puts the modules together, and
+  `tools/setup.sh` compiles the parts of the library that they use beforehand.
+- `effect/test/property` makes random values and looks for the simplest one that fails,
+  but the check that it calls can't have effects. `tests/harness/property.cinch` uses its
+  generators with checks that run servers.
+- A test that prints more than 64 kB blocks until its time is up.
+- `cinch bench` times functions of the program itself. `tests/bench.cinch` starts and times
+  the two engines, as a test that only runs when it's asked for.
+- `cinch lint` finds fault with code that is right. It takes `a && b` for an `if`, and
+  suggests `a && b`.
+
+The tests import 24 of the engine's modules, which have to compile with both compilers.
+The self-hosted one rejects these, and the seed accepts them:
+
+- an `opaque type` as the argument of another type, as in `Ptr Batch`. `data Batch`
+  without any constructors works in both.
+- an alias like `Engine` in the type of a `prim`, or imported from another module
+- `let Box n = …` in a `do` block
+- functions called `resolve`, `generate` or `record`
+- a handler that passes a resumption to a function that takes one with effects
+
 ## Syntax and names
 
 - `F32` and the other fixed-width types have no `+`. The function names say what
@@ -365,6 +399,8 @@ functions that can reach one with the mark.
   scsynth's windows match that one.
 - `clock/monotonic-ns` counts from the start of the program, so its times can't be
   compared with those of C's `CLOCK_MONOTONIC`. `clock/wall-ns` gives the time of day.
+- `f64-from-decimal` ends the program if the text isn't a number. `parse-float64` in
+  `text/strconv` returns a `Result`.
 - The functions of `effect/net` wait for one socket at a time, and for a millisecond at
   least. `src/sockets.cinch` calls the C library's `poll` instead, and the audio thread
   wakes it with an `eventfd`.
