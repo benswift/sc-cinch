@@ -67,31 +67,15 @@ make w s t = do
       poke (world/graph-count w) (wrapping-add-u32 graphs 1)
       g
 
+-- | Do something with each of some units, in order. The compiler makes a copy of this for
+-- each caller, up to about six. Any more would use the heap.
 #[decreases(count)]
-construct-units: Ptr (Ptr Ugen) -> I64 -> Engine Unit
-construct-units units count =
+each-unit: Ptr (Ptr Ugen) -> I64 -> (Ptr Ugen -> Engine Unit) -> Engine Unit
+each-unit units count act =
   if word/gt count 0 then do
     u <- peek units
-    plugin/construct u
-    construct-units (at units 1) (word/sub count 1)
-  else ()
-
-#[decreases(count)]
-calculate-units: Ptr (Ptr Ugen) -> I64 -> Engine Unit
-calculate-units units count =
-  if word/gt count 0 then do
-    u <- peek units
-    plugin/calculate u
-    calculate-units (at units 1) (word/sub count 1)
-  else ()
-
-#[decreases(count)]
-destroy-units: Ptr (Ptr Ugen) -> I64 -> Engine Unit
-destroy-units units count =
-  if word/gt count 0 then do
-    u <- peek units
-    plugin/destroy u
-    destroy-units (at units 1) (word/sub count 1)
+    act u
+    each-unit (at units 1) (word/sub count 1) act
   else ()
 
 -- | In a synth's first block, get it ready.
@@ -108,7 +92,7 @@ construct s g = do
   poke (tree/constructed (cast g)) 1
   units <- peek (graph/units g)
   count <- peek (graph/unit-count g)
-  construct-units units (word/of-u32 count)
+  each-unit units (word/of-u32 count) plugin/construct
   memory <- peek (state/pool s)
   held/carry-out memory g
 
@@ -118,7 +102,7 @@ run s g = do
   prepare s g
   active <- peek (graph/active-units g)
   active-count <- peek (graph/active-count g)
-  calculate-units active (word/of-u32 active-count)
+  each-unit active (word/of-u32 active-count) plugin/calculate
 
 -- | The same, and tell what goes into each unit and what comes out.
 trace: Ptr State -> Ptr Graph -> Engine Unit
@@ -167,7 +151,7 @@ unmake w s g = do
   units <- peek (graph/units g)
   count <- peek (graph/unit-count g)
   constructed <- tree/is-constructed (cast g)
-  if constructed then destroy-units units (word/of-u32 count) else ()
+  if constructed then each-unit units (word/of-u32 count) plugin/destroy else ()
   all-units <- peek (world/unit-count w)
   poke (world/unit-count w) (wrapping-sub-u32 all-units count)
   graphs <- peek (world/graph-count w)
