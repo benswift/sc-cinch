@@ -1,6 +1,5 @@
 -- sccinch: an audio engine for SuperCollider's plugins and synth definitions.
 
-import build as build
 -- Nothing in Cinch calls these.
 import callbacks as callbacks
 import console as console
@@ -18,11 +17,9 @@ import options (Options, Render)
 import options as options
 import reader as reader
 import score as score
-import server as server
 
 foreign import ccall "plugins_open" plugins-open: I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "plugins_close" plugins-close: [IO] Unit
-foreign import ccall "flush_tiny_numbers" flush-tiny-numbers: [IO] Unit
 
 main: [Async r, IO r, Cancel r, Channel, Foreign r] Int
 main = do
@@ -51,7 +48,7 @@ run chosen = case chosen.render of
       live/serve chosen
 
 usage: String
-usage = "usage: sccinch -u <UDP port> -t <TCP port> [options]\n       sccinch -N <score> _ <output> <sample rate> WAV float [options]"
+usage = "usage: sccinch -u <UDP port> -t <TCP port> [options]\n       sccinch -N <score> <input or _> <output> <sample rate> <header format> <sample format> [options]"
 
 render: Options -> Render -> [IO, ..Engine] Option String
 render chosen job = do
@@ -60,16 +57,9 @@ render chosen job = do
     None -> Some (string/concat "cannot read " job.commands)
     Some raw -> case score/decode raw of
       Err cause -> Some (string/concat-all [job.commands, ": ", reader/describe cause])
-      Ok events ->
-        if job.header == "WAV" && job.format == "float" then do
-          _ <- load-plugins chosen
-          result <- render-events chosen job events
-          case result of
-            Err reason -> Some reason
-            Ok sound -> do
-              is-written <- files/write job.output sound
-              if is-written then None else Some (string/concat "cannot write " job.output)
-        else Some "it can only write WAV files of float samples so far"
+      Ok events -> do
+        _ <- load-plugins chosen
+        offline/render chosen job events
 
 load-plugins: Options -> [IO, ..Engine] Ptr Plans
 load-plugins chosen = do
@@ -79,12 +69,3 @@ load-plugins chosen = do
   console/keep folders
   if count > 0 then () else console/print-line "sccinch: found no plugins"
   plans
-
-render-events: Options -> Render -> List score/Event -> [IO, ..Engine] Result String Bytes
-render-events chosen job events = do
-  w <- build/build chosen False (i64-to-f64 job.rate)
-  if is-null w then Err "there is not enough memory"
-    else do
-      engine <- server/start w chosen
-      flush-tiny-numbers
-      offline/render engine job.rate events chosen.block-size chosen.outputs

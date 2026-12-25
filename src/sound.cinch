@@ -16,6 +16,7 @@ import text/binary (u32, LittleEndian)
 import word as word
 
 export Clip (..), Saving (..), Space (..), load, read, write, close-file-of
+export Sound, Form (..), open, create, read-apart, write-frames, close, room-for
 
 -- | Part of a file to read.
 data Clip = {
@@ -137,16 +138,16 @@ mismatch form clip channels =
 -- closed first, because closing it writes over what the file says about itself.
 write: Saving -> Space -> (rate: F64) -> (stays-open: Bool) -> (record: I64) -> [IO] Result String I64
 write saving space rate stays-open record = do
-  created <- create saving space.channels rate
+  created <- create saving.file saving.kind space.channels rate
   case created of
     Err problem -> Err problem
     Ok sound -> do
       let (start, count) = within saving.start saving.count space.frames
-      problem <- write-frames (borrow sound) saving.kind space.channels (frame-at space start) count
+      problem <- write-frames (borrow sound) saving.file saving.kind space.channels (frame-at space start) count
       case problem of
         Some reason -> do
           close sound
-          Err (string/concat-all ["File '", reach/path saving.file, "' could not be written: ", reason])
+          Err reason
         None -> do
           close-file-of record
           file <- finish sound stays-open
@@ -195,14 +196,14 @@ open file = do
 
 -- | Start a new file. This replaces one that is there already, but not if libsndfile can't
 -- write files of this kind.
-create: Saving -> (channels: I64) -> (rate: F64) -> [IO] Result String Sound
-create saving channels rate = do
-  let info = info-for rate channels saving.kind
+create: Allowed -> (kind: I64) -> (channels: I64) -> (rate: F64) -> [IO] Result String Sound
+create wanted kind channels rate = do
+  let info = info-for rate channels kind
   is-possible <- sf-format-check (bytes/bytes-data info)
   console/keep info
-  if is-possible == 0 then Err (unopened saving.file "Format not recognised.")
+  if is-possible == 0 then Err (unopened wanted "Format not recognised.")
     else do
-      opened <- open-with saving.file to-write info
+      opened <- open-with wanted to-write info
       case opened of
         Err problem -> Err problem
         Ok (Sound file) -> do
@@ -257,14 +258,34 @@ read-frames sound form start count address channels = case sound of
     if is-empty channels then do
         _ <- sf-readf-float file address count
         ()
-      else read-parts file form.channels (room-for form.channels) count address channels most-parts
+      else read-parts file form.channels (room-for form.channels part-frames) count address channels most-parts
+
+-- | Read the frames that come next, and put all of the first channel at an address, then all
+-- of the second and so on. After the end of the file they are silent.
+read-apart: Ref r Sound -> (channels: I64) -> (address: I64) -> (count: I64) -> [IO] Unit
+read-apart sound channels address count = case sound of
+  Sound borrowed -> do
+    let part = room-for channels count
+    _ <- sf-readf-float (copyOut borrowed) (bytes/bytes-data part) count
+    separate (bytes/bytes-data part) channels address count channels
+    console/keep part
+
+#[decreases(channels)]
+separate: (from: I64) -> (width: I64) -> (to: I64) -> (count: I64) -> (channels: I64) -> [IO] Unit
+separate from width to count channels =
+  if word/gt channels 0 then do
+    let channel = word/sub channels 1
+    copy-channel (word/add from (word/mul 4 channel)) width (word/add to (word/mul 4 (word/mul channel count))) 1 count
+    separate from width to count channel
+  else ()
 
 -- | How many frames to read or write at a time through a copy.
 part-frames: I64
 part-frames = 8192
 
-room-for: I64 -> Bytes
-room-for channels = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 (word/mul (word/mul part-frames channels) 4)))
+-- | Silence, to be filled with samples.
+room-for: (channels: I64) -> (frames: I64) -> Bytes
+room-for channels frames = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 (word/mul (word/mul frames channels) 4)))
 
 -- | More parts than any buffer has room for.
 most-parts: I64
@@ -289,18 +310,19 @@ pick from width to kept channels count = case channels of
     copy-channel (word/add from (word/mul 4 channel)) width to kept count
     pick from width (word/add to 4) kept others count
 
--- | Returns the reason if not all of the frames could be written. For the kinds of
--- samples that have a table, libsndfile doesn't clip, and a loud sample can crash it.
-write-frames: Ref r Sound -> (kind: I64) -> (channels: I64) -> (address: I64) -> (count: I64) -> [IO] Option String
-write-frames sound kind channels address count = case sound of
+-- | Write the next frames of a file. Returns what went wrong if they aren't all there. For
+-- the kinds of samples that have a table, libsndfile doesn't clip, and a loud sample can
+-- crash it.
+write-frames: Ref r Sound -> Allowed -> (kind: I64) -> (channels: I64) -> (address: I64) -> (count: I64) -> [IO] Option String
+write-frames sound name kind channels address count = case sound of
   Sound borrowed -> do
     let file = copyOut borrowed
-    written <- if formats/has-table kind then write-parts file channels (room-for channels) address count 0 most-parts
+    written <- if formats/has-table kind then write-parts file channels (room-for channels part-frames) address count 0 most-parts
       else sf-writef-float file address count
     if written == count then None
       else do
         reason <- trouble-with file
-        Some reason
+        Some (string/concat-all ["File '", reach/path name, "' could not be written: ", reason])
 
 -- | Write clipped copies of the samples, and return how many frames are in the file.
 #[decreases(parts)]

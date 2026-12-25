@@ -9,7 +9,7 @@ import tests/harness/system (give-up, piece, read, u16-at, u32-at, write)
 import text/binary (u16, u32, LittleEndian)
 import word as word
 
-export Sound (..), sound-file, write-sound, float-at, sample, frames, samples-in, is-silent, loudest
+export Sound (..), sound-file, write-sound, write-samples, float-at, sample, frames, samples-in, is-silent, loudest
 
 data Sound = {
   channels: I64,
@@ -70,10 +70,13 @@ find-chunk raw kind at =
 -- | Write some samples, with a rate and a number of channels.
 write-sound: String -> I64 -> I64 -> List F32 -> [IO] Unit
 write-sound name rate channels samples =
+  write-samples name rate channels (build/concat (list/map (\x -> u32 LittleEndian (f32-bits x)) samples))
+
+write-samples: String -> I64 -> I64 -> Bytes -> [IO] Unit
+write-samples name rate channels body =
   let
     long = \n -> u32 LittleEndian (wrapping-i64-to-u32 n)
     short = \n -> u16 LittleEndian (wrapping-u32-to-u16 (wrapping-i64-to-u32 n))
-    body = build/concat (list/map (\x -> u32 LittleEndian (f32-bits x)) samples)
     head = build/concat [
       string/to-bytes "WAVEfmt ", long 16, short 3, short channels, long rate, long (word/mul 4 (word/mul rate channels)),
       short (word/mul 4 channels), short 32, string/to-bytes "data", long (bytes/len-i64 body)]

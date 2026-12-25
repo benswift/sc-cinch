@@ -6,7 +6,7 @@ import memory
 import outside as outside
 import word as word
 
-export number, has-table
+export number, unknown, has-table, has-room
 
 -- | libsndfile's number for a file format and a type of samples. Capital letters are the
 -- same as small ones.
@@ -16,7 +16,11 @@ number header samples = do
   s <-? sample-number (small samples)
   Some (word/or (word/shl h 16) s)
 
--- | The same for a plugin, or zero if there is no such format.
+-- | What to say about names that have no number.
+unknown: (header: String) -> (samples: String) -> String
+unknown header samples = string/concat-all ["unknown sound file format ", header, " with samples ", samples]
+
+-- | The same as `number` for a plugin, or zero if there is no such format.
 number-at: I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] I64
 number-at header header-size samples samples-size = do
   file <- outside/string-at (Ptr header) header-size
@@ -28,6 +32,25 @@ foreign export ccall "sound_file_format" number-at: I64 -> I64 -> I64 -> I64 -> 
 -- | Whether the samples are µ-law or A-law.
 has-table: I64 -> Bool
 has-table kind = let samples = word/and kind 65535 in samples == 16 || samples == 17
+
+-- | Whether a file can say how long it is. WAV and AIFF files have 32 bits for the number
+-- of bytes.
+has-room: (kind: I64) -> (channels: I64) -> (frames: I64) -> Bool
+has-room kind channels frames =
+  let
+    file = word/shr kind 16
+    is-limited = file == 1 || file == 2 || file == 19
+  in not is-limited || frames <= word/div 4294967000 (word/mul (word/max channels 1) (sample-size (word/and kind 65535)))
+
+-- | The bytes in a sample.
+sample-size: I64 -> I64
+sample-size samples = case samples of
+  2 -> 2
+  3 -> 3
+  4 -> 4
+  6 -> 4
+  7 -> 8
+  _ -> 1
 
 small: String -> String
 small name = string/pack (map char/to-lower-ascii (string/unpack name))

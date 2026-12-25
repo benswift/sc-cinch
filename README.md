@@ -15,7 +15,7 @@ the way the `scsynth` program behaves.
 ## Current status
 
 sccinch plays live through [JACK](https://jackaudio.org/) and takes commands over
-UDP and TCP. It also renders scores to WAV files, as `scsynth -N` does.
+UDP and TCP. It also renders scores to sound files, as `scsynth -N` does.
 
 - Synths, groups, control and audio buses, buffers and buffer generators work,
   along with done actions, variants, bundles with times, completion messages and
@@ -67,7 +67,8 @@ which needs a JACK server to be running. For TCP use `-t`, with or without `-u`:
 .work/sccinch -u 57110 -o 2
 ```
 
-And this renders a score:
+And this renders a score. Where it says `_` there can be a sound file to play into the
+input buses:
 
 ```sh
 .work/sccinch -N score.osc _ out.wav 48000 WAV float -o 2
@@ -122,9 +123,11 @@ shouldn't or loses track of something.
 | a completion message where a frame or a number of frames could be | ignored | carried out |
 | `/b_write` from a negative frame | writes memory outside the buffer to the file | starts at frame 0 |
 | `/b_write` after `/b_read` | the file gets the sample rate that the buffer had before the `/b_read` | the file gets the buffer's sample rate |
-| `/b_write` of samples far beyond 1 or -1 as µ-law or A-law | crashes | clips them |
+| `/b_write` or `-N` with samples far beyond 1 or -1 as µ-law or A-law | crashes | clips them |
 | `/b_write` with a format that can't be written | a file with the same name is emptied | the file stays |
 | `/b_write` when the disk fills up | `/done` | `/fail` |
+| `-N` when the disk fills up, or for a WAV or AIFF file of more than 4 GB | ends with status 0 and a damaged file | says why, and ends with status 1 |
+| `-N` with a file that it can't open, or an input file with more channels than there are buses for | crashes | says why, and ends with status 1 |
 | `/b_alloc` with a sample rate | ignored | used |
 | `Convolution` with a size that isn't a power of two | crashes | silent, and the plugin prints an error |
 | an FFT of 8 samples, or with a window of 8 | crashes | works |

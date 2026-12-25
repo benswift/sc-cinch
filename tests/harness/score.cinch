@@ -12,12 +12,12 @@ import tests/harness/numbers (number, upto)
 import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/sound (Sound, float-at, sound-file)
 import tests/harness/system (
-  each, give-up, own-folder, quoted, read-text, shell, succeed, u32-at, write)
+  each, give-up, own-folder, quoted, read, read-text, shell, succeed, u32-at, write)
 import text/binary (u32, u64, BigEndian)
 import text/scan (join, string-split-on, string-starts-with, string-strip)
 import word as word
 
-export Score, score, with-options, at-rate, with-variables, looking-inside, processor-time
+export Score, score, with-options, at-rate, with-variables, playing, written-as, looking-inside, processor-time
 export same, difference, growth, ours, attempt, Ending (..), encoded-score
 export lines-in, same-wording, mentions, says, never-says
 
@@ -28,6 +28,10 @@ data Score = {
   -- | Messages for some times. Those for the same time stay in order.
   events: List (F64, List String),
   rate: I64,
+  -- | A sound file to play into the input buses, or `_`.
+  input: String,
+  -- | The kind of file to write, and of the samples in it.
+  format: String,
   -- | Such as `-z 16`, as a shell reads them.
   options: List String,
   -- | Such as `NAME=value`, for the environment.
@@ -35,19 +39,28 @@ data Score = {
 }
 
 score: I64 -> F64 -> List (F64, List String) -> Score
-score channels end events = Score { channels, end, events, rate = 48000, options = [], variables = [] }
+score channels end events =
+  Score { channels, end, events, rate = 48000, input = "_", format = floats, options = [], variables = [] }
+
+-- | The only files that the tests take apart. The others are compared byte for byte.
+floats: String
+floats = "WAV float"
 
 with-options: List String -> Score -> Score
-with-options more s =
-  Score { channels = s.channels, end = s.end, events = s.events, rate = s.rate, options = append s.options more, variables = s.variables }
+with-options more s = Score { ..s, options = append s.options more }
 
 at-rate: I64 -> Score -> Score
-at-rate rate s =
-  Score { channels = s.channels, end = s.end, events = s.events, rate, options = s.options, variables = s.variables }
+at-rate rate s = Score { ..s, rate }
 
 with-variables: List String -> Score -> Score
-with-variables variables s =
-  Score { channels = s.channels, end = s.end, events = s.events, rate = s.rate, options = s.options, variables }
+with-variables variables s = Score { ..s, variables }
+
+playing: String -> Score -> Score
+playing input s = Score { ..s, input }
+
+-- | The names of the two kinds, such as `AIFF int16`.
+written-as: String -> Score -> Score
+written-as format s = Score { ..s, format }
 
 -- | Give the engines the plugins in tests/native too, which look at their host.
 looking-inside: Score -> Score
@@ -91,13 +104,14 @@ render engines raw s = do
   write (string/concat folder "/score.osc") raw
   let line = fill "ulimit -c 0; root=$PWD; cd '%' && { % wait; }" [folder, string/concat-all (list/map (\engine -> fill "{ %; echo $? >%.status; } & " [rendering s engine, title engine]) engines)]
   (_, trouble) <- shell line
-  if trouble == "" then each engines (ending folder) else give-up trouble
+  if trouble == "" then each engines (ending folder s) else give-up trouble
 
 -- | A shell command that renders the score in the file `score.osc`.
 rendering: Score -> Program -> String
 rendering s engine = fill
-  "% LD_LIBRARY_PATH=% timeout -s KILL 20 % -N score.osc _ %.wav % WAV float -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1"
-  [join " " s.variables, libraries, command engine, title engine, int s.rate, int s.channels, plugins, join " " s.options, title engine]
+  "% LD_LIBRARY_PATH=% timeout -s KILL 20 % -N score.osc % %.wav % % -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1"
+  [join " " s.variables, libraries, command engine, s.input, title engine, int s.rate, s.format, int s.channels, plugins,
+    join " " s.options, title engine]
 
 -- | How many seconds of processor time an engine takes for a score, without the system's.
 processor-time: Program -> Bytes -> Score -> [IO] F64
@@ -108,17 +122,22 @@ processor-time engine raw s = do
   text <- succeed (string/concat "bash -c " (quoted line))
   f64-from-decimal (string/to-bytes (string-strip text))
 
-ending: String -> Program -> [IO] Ending
-ending folder engine = do
+ending: String -> Score -> Program -> [IO] Ending
+ending folder s engine = do
   let file = string/concat-all [folder, "/", title engine]
   log <- read-text (string/concat file ".log")
   status <- read-text (string/concat file ".status")
   if status == "0\n" then do
-      sound <- sound-file (string/concat file ".wav")
+      sound <- if s.format == floats then sound-file (string/concat file ".wav") else whole-file s (string/concat file ".wav")
       Played (Sound { channels = sound.channels, samples = sound.samples, log })
     else do
       let report = string/concat-all [title engine, " ended with status ", status, log]
       if string/byte-length status > 3 then Died report else Stopped report
+
+whole-file: Score -> String -> [IO] Sound
+whole-file s name = do
+  raw <- read name
+  Sound { channels = s.channels, samples = raw, log = "" }
 
 -- Comparing
 
@@ -152,7 +171,7 @@ difference s = do
   raw <- encoded-score s
   endings <- render [Theirs, Ours] raw s
   case endings of
-    [Played theirs, Played ours] -> between theirs ours
+    [Played theirs, Played ours] -> between s theirs ours
     _ -> Some (join "\n" (list/map trouble-in endings))
 
 trouble-in: Ending -> String
@@ -161,12 +180,18 @@ trouble-in ending = case ending of
   Stopped why -> why
   Died why -> why
 
-between: Sound -> Sound -> Option String
-between theirs ours =
+between: Score -> Sound -> Sound -> Option String
+between s theirs ours =
   if lines-in theirs /= lines-in ours then
     Some (string/concat-all ["the engines print different things\nscsynth:\n", join "\n" (lines-in theirs), "\nsccinch:\n", join "\n" (lines-in ours)])
   else if bytes/content-eq theirs.samples ours.samples then None
-  else Some (different-samples theirs ours)
+  else Some (if s.format == floats then different-samples theirs ours else different-files theirs ours)
+
+different-files: Sound -> Sound -> String
+different-files theirs ours =
+  let size = bytes/len-i64 theirs.samples in
+  fill "the files have % and % bytes, and differ first at byte % or one of the next three"
+    [int size, int (bytes/len-i64 ours.samples), int (word/mul 4 (first-different theirs.samples ours.samples 0 (word/shr size 2)))]
 
 different-samples: Sound -> Sound -> String
 different-samples theirs ours =
@@ -193,7 +218,7 @@ same s = do
   raw <- encoded-score s
   endings <- render [Theirs, Ours] raw s
   case endings of
-    [Played theirs, Played ours] -> case between theirs ours of
+    [Played theirs, Played ours] -> case between s theirs ours of
       None -> theirs
       Some why -> give-up why
     _ -> give-up (join "\n" (list/map trouble-in endings))

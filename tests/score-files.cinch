@@ -1,0 +1,101 @@
+-- The sound files that a score reads and writes.
+
+import data/bytes/build as build
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, Fail)
+import effect/test/property (Gen, gen-element)
+import tests/harness/definition (received)
+import tests/harness/message (fill, int, real)
+import tests/harness/numbers (number, upto)
+import tests/harness/property (for-any, both, one-of, integer, filled)
+import tests/harness/score (
+  Score, score, with-options, playing, written-as, difference, ours, attempt, Played, Stopped, Died, encoded-score)
+import tests/harness/sound (write-samples)
+import tests/harness/system (each, own-folder, piece, succeed)
+import text/binary (u32, LittleEndian)
+import text/scan (string-contains, string-starts-with)
+import word as word
+
+agree: String -> Score -> [IO] Check
+agree label s = do
+  why <- difference s
+  maybe (Pass label) (Fail label) why
+
+-- | Two sines, for more than one part of a file. The first can be louder than a file of
+-- integers can have it.
+tones: F64 -> Score
+tones amp = score 2 0.25 [(0.0, [
+  received "def tones(amp = 1)\nOut.ar(0, SinOsc.ar(440, 0) * amp, SinOsc.ar(660, 0) * 0.3)", fill "/s_new tones 1000 0 0 amp %" [real amp]])]
+
+-- | Some kinds aren't here because their files have a time or a random number in them: WAV
+-- and AIFF with floats, and Ogg.
+#[test]
+output-files: Unit -> [IO] List Check
+output-files () = do
+  loud <- each [
+    "AIFF int16", "aiff INT24", "AIFC uint8", "WAV int16", "wav int24", "WAVE uint8", "RIFF int32", "SUN int8", "NeXT float",
+    "IRCAM float", "raw double", "W64 int24", "CAF float", "FLAC int16", "RF64 int32"] (\format -> agree format (written-as format (tones 1.5)))
+  -- A loud sound of these crashes scsynth.
+  quiet <- each ["WAV mulaw", "AIFF alaw"] (\format -> agree format (written-as format (tones 0.9)))
+  _ <- ours (written-as "raw mulaw" (tones 1000.0))
+  append loud quiet
+
+-- | Copies the inputs, and says how many there are.
+copies: List String -> Score
+copies options = with-options options (score 5 0.25 [
+  (0.0, [received "def copies\nOut.ar(0, In.ar/4(5), DC.ar(0) + NumInputBuses.ir())", "/s_new copies 1000 0 0"])])
+
+-- | Samples that repeat, but not after a power of two.
+wave: I64 -> Bytes
+wave count = piece (doubled 7 (build/concat (list/map (\i -> u32 LittleEndian (f32-bits (f64-to-f32 (div-f64 (number i) 1001.0)))) (upto 1001)))) 0 (word/mul 4 count)
+
+doubled: Nat -> Bytes -> Bytes
+doubled times raw = if times == 0 then raw else doubled (times - 1) (build/concat [raw, raw])
+
+-- | The channels, frames and rate of a sound file, and options.
+takes: Gen ((I64, I64), (I64, String))
+takes = both
+  (both (gen-element [2, 1, 3, 4]) (gen-element [100, 0, 1, 64, 8191, 8192, 8193, 20000]))
+  (both (gen-element [48000, 44100]) (filled "-i % -z %" [integer 0 4, one-of "64 1 512 16384"]))
+
+#[test]
+input-files: Unit -> [IO] Check
+input-files () = do
+  folder <- own-folder
+  let name = string/concat folder "/in.wav"
+  for-any takes (\((channels, frames), (rate, options)) -> fill "% channels, % frames at %, %" [int channels, int frames, int rate, options])
+    (\((channels, frames), (rate, options)) -> do
+      write-samples name rate channels (wave (word/mul channels frames))
+      difference (playing "in.wav" (copies [options])))
+
+-- | scsynth crashes if it can't open a file or has too few buses for one. It doesn't notice a
+-- full disk, or that a file is too long.
+#[test]
+files-that-fail: Unit -> [IO] List Check
+files-that-fail () = do
+  folder <- own-folder
+  write-samples (string/concat folder "/in.wav") 48000 12 (wave 1200)
+  _ <- succeed (fill "ln -s /dev/full %/full && mkdir %/folder" [folder, folder])
+  let long = \format seconds -> written-as format (score 2 seconds [])
+  each [
+    ("File 'nothing.wav' could not be opened: System error : No such file or directory.", playing "nothing.wav" (copies [])),
+    ("File 'score.osc' could not be opened: Format not recognised.", playing "score.osc" (copies [])),
+    ("there have to be enough audio buses for the inputs and outputs", playing "in.wav" (copies ["-a 16"])),
+    ("unknown sound file format WAV with samples mp4", written-as "WAV mp4" (copies [])),
+    ("File 'sccinch.wav' could not be opened: Format not recognised.", written-as "WAV vorbis" (copies [])),
+    ("the score is too long for this kind of file", long "WAV float" 11200.0),
+    ("the score is too long for this kind of file", long "aiff int16" 22400.0),
+    ("-N needs a score, an input or _,", with-options ["-N score.osc _ out 48000 WAV"] (copies [])),
+    ("File 'folder' could not be opened: System error", with-options ["-N score.osc _ folder 48000 raw float"] (copies [])),
+    -- With more to write after that, and without.
+    ("File 'full' could not be written: System error : No space left on device.", with-options ["-N score.osc _ full 48000 raw float"] (copies [])),
+    ("File 'full' could not be written: System error : No space left on device.", with-options ["-N score.osc _ full 48000 raw float"] (score 2 0.05 []))
+  ] (\(words, s) -> do
+    raw <- encoded-score s
+    end <- attempt raw s
+    case end of
+      Stopped why | string-starts-with "sccinch ended with status 1\n" why && string-contains (string/concat "\nsccinch: " words) why -> Pass words
+      Stopped why -> Fail words why
+      Died why -> Fail words why
+      Played _ -> Fail words "it plays")

@@ -3,18 +3,21 @@
 
 import client as client
 import data/string as string
+import formats as formats
 import parsing as parsing
 import word as word
 
-export Options (..), Render (..), default-options, parse
+export Options (..), Render (..), default-options, parse, with-inputs
 
 -- | A score to render, and how.
 data Render = {
   commands: String,
+  -- | A sound file to play into the input buses.
+  input: Option String,
   output: String,
   rate: I64,
-  header: String,
-  format: String
+  -- | libsndfile's number for the kind of file to write.
+  kind: I64
 }
 
 data Options = {
@@ -78,10 +81,12 @@ parse arguments = parse-onto default-options arguments
 parse-onto: Options -> List String -> Result String Options
 parse-onto o arguments = case arguments of
   Nil -> check o
-  Cons "-N" (Cons commands (Cons _ (Cons output (Cons rate (Cons header (Cons format others)))))) -> do
+  Cons "-N" (Cons commands (Cons sound (Cons output (Cons rate (Cons header (Cons samples others)))))) -> do
     hertz <-? number "the sample rate" rate 1 1000000
-    parse-onto (Options { ..o, render = Some (Render { commands, output, rate = hertz, header, format }) }) others
-  Cons "-N" _ -> Err "-N needs a score, an input, an output, a sample rate, a header format and a sample format"
+    kind <-? maybe (Err (formats/unknown header samples)) (\n -> Ok n) (formats/number header samples)
+    let input = if sound == "_" then None else Some sound
+    parse-onto (Options { ..o, render = Some (Render { commands, input, output, rate = hertz, kind }) }) others
+  Cons "-N" _ -> Err "-N needs a score, an input or _, an output, a sample rate, a header format and a sample format"
   Cons "-U" (Cons folders others) -> parse-onto (Options { ..o, plugins = Some folders }) others
   Cons flag (Cons value others) -> do
     next <-? set o flag value
@@ -129,6 +134,10 @@ number what given low high = case parsing/whole-number given of
       Err (string/concat-all [what, " has to be from ", string/from-i64 low, " to ", string/from-i64 high])
     else Ok n
   None -> Err (string/concat-all [what, " has to be a whole number, not ", given])
+
+-- | The options for another number of inputs.
+with-inputs: Options -> I64 -> Result String Options
+with-inputs o count = check (Options { ..o, inputs = count })
 
 check: Options -> Result String Options
 check o =

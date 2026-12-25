@@ -23,12 +23,12 @@ per block. Each figure is the median of nine runs, with the range in brackets.
 
 | Synths | Block size | scsynth | sccinch |
 | --- | --- | --- | --- |
-| 40 of 103 units | 64 | 6.08 (6.02 to 6.31) | 5.11 (4.79 to 5.31) |
-| 800 of 8 units, newest first | 64 | 34.75 (34.58 to 35.00) | 34.25 (33.71 to 34.46) |
-| 800 of 8 units, in no order | 64 | 36.88 (36.58 to 37.12) | 36.46 (35.96 to 36.83) |
-| 1,000 of 4 units, newest first | 64 | 18.53 (18.27 to 18.73) | 19.00 (18.33 to 20.00) |
-| 1,000 of 4 units, in no order | 64 | 23.87 (23.47 to 24.40) | 23.47 (23.07 to 24.13) |
-| 200 of 4 units | 1 | 3.96 (3.88 to 4.27) | 3.46 (3.39 to 3.96) |
+| 40 of 103 units | 64 | 6.38 (6.25 to 6.50) | 5.31 (5.18 to 5.57) |
+| 800 of 8 units, newest first | 64 | 34.83 (34.62 to 35.00) | 34.29 (33.71 to 34.50) |
+| 800 of 8 units, in no order | 64 | 36.88 (36.75 to 37.21) | 36.67 (36.29 to 37.21) |
+| 1,000 of 4 units, newest first | 64 | 18.40 (18.13 to 19.00) | 19.47 (19.20 to 19.73) |
+| 1,000 of 4 units, in no order | 64 | 24.07 (23.73 to 25.80) | 23.80 (22.40 to 24.73) |
+| 200 of 4 units | 1 | 3.83 (3.72 to 4.32) | 3.70 (3.46 to 4.71) |
 
 With blocks of 64 the plugins do most of the work, and both engines call the same
 ones.
@@ -251,6 +251,11 @@ file that it still has open, the old one has to be closed first, or its header r
 the new one. A random test found that. A file that stays open in a buffer is a pointer in
 one of SuperCollider's structs, and the type checker can't follow it there.
 
+Code that only uses a file borrows it. The renderer has a record with the file it plays
+and the one it writes, both borrowed, and passes the record through its loop. The record's
+type has a region as a parameter for each file, so it can't be kept until after they are
+closed.
+
 ## Types that only one module can make
 
 With the option `-P`, clients can only use the files in one folder. `src/reach.cinch`
@@ -466,6 +471,8 @@ first four in `970e0380`, from the same day.
   of its own, and clang reports `invalid redefinition of function 'memcpy'`.
 - Whether a loop in a task counts as one that can be cancelled depends on the order of
   the file, as described above.
+- A lambda can't pass on a borrowed value that it is given. `map (\file -> size file) files`
+  is a type error where `map size files` is right.
 - A type of your own called `Task` gives an error about linear values. The error
   doesn't mention that the name is taken.
 - When a machine fails a check, the steps show an enum as a number.

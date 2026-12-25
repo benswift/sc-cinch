@@ -7,6 +7,7 @@ import decimal as decimal
 import event (
   Event, NodeChanged, Triggered, Replied, Printed, Asked, Traced, Trace, GroupTraced, NodeListed, SynthTraced, InputsTraced,
   OutputsTraced, Change, Started, Ended, Paused, Woken, Moved, Described)
+import formats as formats
 import osc (Argument, Integer, Number, Precise, Text)
 import record (
   Source, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode, NoSuchGroup, NoSuchTarget,
@@ -228,5 +229,4 @@ refusal-text refusal = case refusal of
   WrongPlace n -> string/concat "unknown add action " (string/from-i64 n)
   WrongCount -> "index out of range"
   TooManyNumbers -> "buffer overflow"
-  UnknownFormat header samples ->
-    string/concat-all ["unknown sound file format ", header, " with samples ", samples]
+  UnknownFormat header samples -> formats/unknown header samples
