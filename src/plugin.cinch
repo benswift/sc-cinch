@@ -1,8 +1,9 @@
 -- Calls into plugin code that the audio thread makes.
 --
 -- Each goes through a function in native/plugins.cpp, because Cinch cannot call
--- a function pointer. These are the only C functions with the `Engine` effect.
--- What a unit generator does in its own code is out of the compiler's sight.
+-- a function pointer. These, and two of FFTW's in `fourier`, are the only C functions
+-- with the `Engine` effect. What a unit generator does in its own code is out of the
+-- compiler's sight.
 
 import abi/types
 import memory

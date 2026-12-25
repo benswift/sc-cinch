@@ -10,6 +10,7 @@ import abi/ugen as ugen
 import abi/world as world
 import data/option
 import event as event
+import fourier as fourier
 import memory
 import nodes as nodes
 import pool (adopt, reclaim)
@@ -182,3 +183,23 @@ print w text size = do
 foreign export ccall "engine_trigger" trigger: I64 -> I64 -> F32 -> Engine Unit
 foreign export ccall "engine_reply" send-reply: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
 foreign export ccall "engine_print" print: I64 -> I64 -> I64 -> Engine Unit
+
+-- Fourier transforms. Buffer generators can ask for these on the control side too.
+
+transform-size: I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
+transform-size plans samples in-window shape to = fourier/size-for (Ptr plans) samples in-window shape to
+
+start-transform: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
+start-transform t plans samples in-window shape direction from to =
+  fourier/start (Ptr t) (Ptr plans) samples in-window shape (word/ne direction 0) (Ptr from) (Ptr to)
+
+transform-forward: I64 -> Engine Unit
+transform-forward t = fourier/forward (Ptr t)
+
+transform-inverse: I64 -> Engine Unit
+transform-inverse t = fourier/inverse (Ptr t)
+
+foreign export ccall "engine_transform_size" transform-size: I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
+foreign export ccall "engine_start_transform" start-transform: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
+foreign export ccall "engine_transform_forward" transform-forward: I64 -> Engine Unit
+foreign export ccall "engine_transform_inverse" transform-inverse: I64 -> Engine Unit

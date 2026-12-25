@@ -1,0 +1,290 @@
+-- Fourier transforms, which plugins ask the host for.
+--
+-- FFTW does them, with a plan for each size. It takes memory and a lock to make a plan, so
+-- that's for the control side. The live server makes all of them before the audio thread
+-- starts. In a score, each one is made when a plugin first asks for it.
+
+import allocation as allocation
+import data/machine
+import memory
+import word as word
+
+export Plans, Transform
+export prepare, plan, plan-all, size-for, start, forward, inverse
+
+opaque type Plans: Type
+
+-- | One of FFTW's plans.
+opaque type Plan: Type
+
+-- | What a plugin holds for a transform that it does again and again.
+opaque type Transform: Type
+
+-- Plans
+
+-- | Every size is a power of two. These are the powers for the smallest and the largest.
+least: I64
+least = 3
+
+most: I64
+most = 18
+
+forward-plan: Ptr Plans -> I64 -> Ptr (Ptr Plan)
+forward-plan plans power = offset plans (word/mul power 32)
+
+inverse-plan: Ptr Plans -> I64 -> Ptr (Ptr Plan)
+inverse-plan plans power = offset plans (word/add (word/mul power 32) 8)
+
+-- | Half of a sine wave, with one value for each sample.
+sine-window: Ptr Plans -> I64 -> Ptr (Ptr F32)
+sine-window plans power = offset plans (word/add (word/mul power 32) 16)
+
+-- | A whole cosine wave, moved and scaled to go from 0 to 1 and back.
+hann-window: Ptr Plans -> I64 -> Ptr (Ptr F32)
+hann-window plans power = offset plans (word/add (word/mul power 32) 24)
+
+foreign import ccall "fftwf_plan_dft_r2c_1d" fftw-plan-forward: I32 -> I64 -> I64 -> U32 -> [IO] I64
+foreign import ccall "fftwf_plan_dft_c2r_1d" fftw-plan-inverse: I32 -> I64 -> I64 -> U32 -> [IO] I64
+
+-- The library's sine and cosine round a few numbers differently from these.
+foreign import ccall "sin" c-sin: F64 -> [IO] F64
+foreign import ccall "cos" c-cos: F64 -> [IO] F64
+
+-- | Choose a plan without timing any, so that it's always the same one.
+estimate: U32
+estimate = 64
+
+-- | Memory for plans, or null if there is not enough.
+prepare: [IO, ..Engine] Ptr Plans
+prepare = allocation/allocate (word/mul (word/add most 1) 32)
+
+plan-all: Ptr Plans -> [IO, ..Engine] Unit
+plan-all plans = plan-each plans least (word/add most 1)
+
+#[decreases(limit - power)]
+plan-each: Ptr Plans -> I64 -> I64 -> [IO, ..Engine] Unit
+plan-each plans power limit =
+  if word/lt power limit then do
+    plan plans (word/shl 1 power)
+    plan-each plans (word/add power 1) limit
+  else ()
+
+-- | Get ready for transforms of one size, if that hasn't been done and there is enough
+-- memory. The plans are the ones that scsynth has, so the results are the same to the
+-- last bit.
+plan: Ptr Plans -> I64 -> [IO, ..Engine] Unit
+plan plans length =
+  if not (is-size length) then ()
+  else do
+    let power = word/highest-bit length
+    known <- peek (sine-window plans power)
+    if not (is-null known) then ()
+      else do
+        let bytes = word/mul (word/add length 2) 4
+        one <- allocation/allocate bytes
+        other <- allocation/allocate bytes
+        sine <- allocation/allocate bytes
+        hann <- allocation/allocate bytes
+        if is-null one || is-null other || is-null sine || is-null hann then ()
+          else do
+            let size = word/to-i32 length
+            there <- fftw-plan-forward size (address one) (address one) estimate
+            back <- fftw-plan-inverse size (address one) (address other) estimate
+            fill-windows sine hann 0 length
+            poke (forward-plan plans power) (Ptr there)
+            poke (inverse-plan plans power) (Ptr back)
+            poke (hann-window plans power) hann
+            poke (sine-window plans power) sine
+        allocation/free one
+        allocation/free other
+
+is-size: I64 -> Bool
+is-size length =
+  word/ge length (word/shl 1 least) && word/le length (word/shl 1 most) && word/eq (word/and length (word/sub length 1)) 0
+
+-- | The angle from each value to the next is a single-precision number, as in scsynth.
+#[decreases(length - i)]
+fill-windows: Ptr F32 -> Ptr F32 -> I64 -> I64 -> [IO, ..Engine] Unit
+fill-windows sine hann i length =
+  if word/lt i length then do
+    let half-turn = 3.141592653589793
+    let angle = \turn -> mul-f64 (i64-to-f64 i) (f32-to-f64 (f64-to-f32 (div-f64 turn (i64-to-f64 length))))
+    height <- c-sin (angle half-turn)
+    side <- c-cos (angle (mul-f64 2.0 half-turn))
+    poke (at sine i) (f64-to-f32 height)
+    poke (at hann i) (f64-to-f32 (sub-f64 0.5 (mul-f64 0.5 side)))
+    fill-windows sine hann (word/add i 1) length
+  else ()
+
+address: forall a. Ptr a -> I64
+address p = distance (null ()) p
+
+-- Transforms
+
+input: Ptr Transform -> Ptr (Ptr F32)
+input t = offset t 0
+
+output: Ptr Transform -> Ptr (Ptr F32)
+output t = offset t 8
+
+-- | What to multiply the samples by, or null to leave them as they are.
+window: Ptr Transform -> Ptr (Ptr F32)
+window t = offset t 16
+
+-- | How many samples the window covers. The rest are zero.
+covered: Ptr Transform -> Ptr I64
+covered t = offset t 24
+
+length: Ptr Transform -> Ptr I64
+length t = offset t 32
+
+chosen: Ptr Transform -> Ptr (Ptr Plan)
+chosen t = offset t 40
+
+-- | Room for all the samples and two more.
+work: Ptr Transform -> Ptr (Ptr F32)
+work t = offset t 48
+
+-- | Where FFTW puts the result of an inverse transform.
+result: Ptr Transform -> Ptr (Ptr F32)
+result t = offset t 56
+
+header-size: I64
+header-size = 64
+
+-- | How many bytes a transform takes, or 0 if there is no such transform. The shape of the
+-- window is -1 for none, 0 for a sine or 1 for a Hann window.
+size-for: Ptr Plans -> I64 -> I64 -> I64 -> I64 -> Engine I64
+size-for plans samples in-window shape to =
+  if not (is-size samples) || word/gt in-window samples || word/lt in-window 0 then 0
+  else do
+    planned <- peek (sine-window plans (word/highest-bit samples))
+    shaped <- window-for plans in-window shape
+    let has-window = word/eq shape (-1) || not (is-null shaped)
+    if is-null planned || not has-window then 0
+      else word/add header-size (word/add 64 (word/mul (room samples) (if is-aligned to then 1 else 2)))
+
+-- | The bytes for all the samples and two more, up to the end of a cache line.
+room: I64 -> I64
+room samples = word/align-up (word/mul (word/add samples 2) 4) 64
+
+-- | FFTW's vector instructions need this of its arrays.
+is-aligned: I64 -> Bool
+is-aligned place = word/eq (word/and place 15) 0
+
+window-for: Ptr Plans -> I64 -> I64 -> Engine (Ptr F32)
+window-for plans samples shape =
+  if not (is-size samples) then null ()
+  else case shape of
+    0 -> peek (sine-window plans (word/highest-bit samples))
+    1 -> peek (hann-window plans (word/highest-bit samples))
+    _ -> null ()
+
+-- | Set a transform up, in memory of the size that `size-for` gives.
+start: Ptr Transform -> Ptr Plans -> I64 -> I64 -> I64 -> Bool -> Ptr F32 -> Ptr F32 -> Engine Unit
+start t plans samples in-window shape is-forward from to = do
+  let power = word/highest-bit samples
+  let first = Ptr (word/align-up (word/add (address t) header-size) 64)
+  known <- peek (if is-forward then forward-plan plans power else inverse-plan plans power)
+  shaped <- window-for plans in-window shape
+  poke (input t) from
+  poke (output t) to
+  poke (window t) shaped
+  poke (covered t) in-window
+  poke (length t) samples
+  poke (chosen t) known
+  poke (work t) first
+  poke (result t) (if is-aligned (address to) then to else offset first (room samples))
+
+prim fftw-forward: I64 -> I64 -> I64 -> Engine Unit
+  unsafe llvm {
+    call void @fftwf_execute_dft_r2c(i64 %0, i64 %1, i64 %2)
+    ret void
+  } uses (fftwf_execute_dft_r2c: I64 -> I64 -> I64 -> ())
+
+prim fftw-inverse: I64 -> I64 -> I64 -> Engine Unit
+  unsafe llvm {
+    call void @fftwf_execute_dft_c2r(i64 %0, i64 %1, i64 %2)
+    ret void
+  } uses (fftwf_execute_dft_c2r: I64 -> I64 -> I64 -> ())
+
+-- | From samples to a spectrum. The parts for the lowest frequency and the highest have no
+-- imaginary part, so they share the first two places.
+forward: Ptr Transform -> Engine Unit
+forward t = do
+  from <- peek (input t)
+  to <- peek (output t)
+  shape <- peek (window t)
+  in-window <- peek (covered t)
+  samples <- peek (length t)
+  known <- peek (chosen t)
+  space <- peek (work t)
+  if is-null shape then copy space from (word/mul in-window 4)
+    else multiply space from shape 1.0 in-window
+  clear (at space in-window) (word/mul (word/sub samples in-window) 4)
+  fftw-forward (address known) (address space) (address space)
+  highest <- peek (at space samples)
+  poke (at space 1) highest
+  copy to space (word/mul samples 4)
+
+-- | From a spectrum to samples. The window applies here too.
+inverse: Ptr Transform -> Engine Unit
+inverse t = do
+  from <- peek (input t)
+  to <- peek (output t)
+  shape <- peek (window t)
+  in-window <- peek (covered t)
+  samples <- peek (length t)
+  known <- peek (chosen t)
+  space <- peek (work t)
+  made <- peek (result t)
+  copy space from (word/mul samples 4)
+  highest <- peek (at space 1)
+  poke (at space 1) 0.0
+  poke (at space samples) highest
+  poke (at space (word/add samples 1)) 0.0
+  fftw-inverse (address known) (address space) (address made)
+  let scale = div-f32 1.0 (i64-to-f32 samples)
+  if is-null shape then amplify to made scale in-window
+    else multiply to made shape scale in-window
+  clear (at to in-window) (word/mul (word/sub samples in-window) 4)
+
+-- | Multiply two lots of samples and a number. The count is a multiple of eight.
+#[decreases(count)]
+multiply: Ptr F32 -> Ptr F32 -> Ptr F32 -> F32 -> I64 -> Engine Unit
+multiply to from by scale count =
+  if word/ge count 8 then do
+    multiply-eight (address to) (address from) (address by) scale
+    multiply (at to 8) (at from 8) (at by 8) scale (word/sub count 8)
+  else ()
+
+-- The compiler doesn't turn a loop over addresses into vector instructions by itself.
+prim multiply-eight: I64 -> I64 -> I64 -> F32 -> Engine Unit
+  unsafe llvm {
+    %to = inttoptr i64 %0 to ptr
+    %from = inttoptr i64 %1 to ptr
+    %by = inttoptr i64 %2 to ptr
+    %x = load <8 x float>, ptr %from, align 4
+    %y = load <8 x float>, ptr %by, align 4
+    %first = insertelement <8 x float> poison, float %3, i64 0
+    %scale = shufflevector <8 x float> %first, <8 x float> poison, <8 x i32> zeroinitializer
+    %scaled = fmul <8 x float> %x, %scale
+    %product = fmul <8 x float> %scaled, %y
+    store <8 x float> %product, ptr %to, align 4
+    ret void
+  }
+
+#[decreases(count)]
+amplify: Ptr F32 -> Ptr F32 -> F32 -> I64 -> Engine Unit
+amplify to from scale count =
+  if word/gt count 0 then do
+    x <- peek from
+    poke to (mul-f32 x scale)
+    amplify (at to 1) (at from 1) scale (word/sub count 1)
+  else ()
+
+-- | For a plugin that is not on the audio thread.
+plan-for-plugin: I64 -> I64 -> [IO, ..Engine] Unit
+plan-for-plugin plans samples = plan (Ptr plans) samples
+
+foreign export ccall "plan_transform" plan-for-plugin: I64 -> I64 -> [IO, ..Engine] Unit

@@ -72,6 +72,12 @@ same thread reads definitions, for a millisecond at a time, and that adds 1.5 ms
 units take 1.5 times as long, and those with blocks of one sample take 3.9 times as
 long. The option takes a build from 8 seconds to 27.
 
+LLVM doesn't use vector instructions for a loop that reads and writes memory through
+addresses. They're only numbers in the code that it gets, so it can't tell whether two
+arrays overlap, and it reports `cannot identify array bounds`. `src/fourier.cinch`
+multiplies eight samples at a time in inline LLVM instead, which takes about 10% off the
+time for scores that are full of Fourier transforms.
+
 ## An effect for the audio thread
 
 The type of a Cinch function lists its effects. `src/memory.cinch` names the effect
@@ -150,7 +156,13 @@ off, and the audio modules don't use it.
 
 The proof covers the `I64` primitives, but the compiler doesn't look inside other
 functions for it. `src/word.cinch` gives the primitives new names for that reason,
-where wrapping them in functions would have been more usual.
+where wrapping them in functions would have been more usual. In
+`#[decreases(limit - i)]`, `limit` has to be a parameter of the function, not a
+constant from outside it.
+
+A loop that took eight samples at a time got an error at first, because it went on while
+`count` was above 0. That would have run past the end of an array whose length isn't a
+multiple of eight. The compiler accepts it with `word/ge count 8`.
 
 Functions that call each other need a proof as well. The server had one that started a
 job, which could call one that ended a job, which called the first again to send the
@@ -228,6 +240,19 @@ That makes sure that every file is closed, but not in which order. If a buffer w
 file that it still has open, the old one has to be closed first, or its header replaces
 the new one. A random test found that. A file that stays open in a buffer is a pointer in
 one of SuperCollider's structs, and the type checker can't follow it there.
+
+## Types that only one module can make
+
+With the option `-P`, clients can only use the files in one folder. `src/reach.cinch`
+turns a path from a client into an `Allowed`, and the functions that open files take
+nothing else. The module exports the type without its constructor, so other modules
+can't make one:
+
+```text
+cinch: 701:12: constructor Allowed is not exported by reach: reach.Allowed is exported abstractly; write `export Allowed (..)` in reach to export its constructors (in src/command.cinch)
+```
+
+Changing the path in an `Allowed` that already exists is an error too.
 
 ## Slow jobs
 
@@ -323,6 +348,11 @@ functions that can reach one with the mark.
 - A module of your own called `text` hides the library's `text/binary`.
 - `data/string` can't change capitals to small letters. `data/char` has
   `to-lower-ascii` for one character.
+- A `case` can match on strings and whole numbers, but not on characters or `F32`
+  numbers.
+- `cos-f64` rounds some results differently from `cos` in the C library: 2 of 131,072
+  while making a window for a transform. sccinch calls the C function there, because
+  scsynth's windows match that one.
 - `cinch check` finds type errors. Errors in inline LLVM only show up in
   `cinch build`.
 

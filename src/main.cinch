@@ -8,6 +8,8 @@ import data/bytes as bytes
 import data/string as string
 import effect/process as process
 import files as files
+import fourier (Plans)
+import fourier as fourier
 import live as live
 import memory
 import offline as offline
@@ -17,7 +19,7 @@ import reader as reader
 import score as score
 import server as server
 
-foreign import ccall "plugins_open" plugins-open: I64 -> I64 -> [IO] I64
+foreign import ccall "plugins_open" plugins-open: I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "plugins_close" plugins-close: [IO] Unit
 foreign import ccall "flush_tiny_numbers" flush-tiny-numbers: [IO] Unit
 
@@ -43,7 +45,8 @@ run chosen = case chosen.render of
   None -> case chosen.port of
     None -> Some usage
     Some port -> do
-      load-plugins chosen
+      plans <- load-plugins chosen
+      fourier/plan-all plans
       live/serve chosen port
 
 usage: String
@@ -58,7 +61,7 @@ render chosen job = do
       Err cause -> Some (string/concat-all [job.commands, ": ", reader/describe cause])
       Ok events ->
         if job.header == "WAV" && job.format == "float" then do
-          load-plugins chosen
+          _ <- load-plugins chosen
           result <- render-events chosen job events
           case result of
             Err reason -> Some reason
@@ -67,12 +70,14 @@ render chosen job = do
               if is-written then None else Some (string/concat "cannot write " job.output)
         else Some "it can only write WAV files of float samples so far"
 
-load-plugins: Options -> [IO] Unit
+load-plugins: Options -> [IO, ..Engine] Ptr Plans
 load-plugins chosen = do
+  plans <- fourier/prepare
   let folders = string/to-bytes (maybe "/usr/lib/SuperCollider/plugins" (\given -> given) chosen.plugins)
-  count <- plugins-open (bytes/bytes-data folders) (bytes/len-i64 folders)
+  count <- plugins-open (bytes/bytes-data folders) (bytes/len-i64 folders) (distance (null ()) plans)
   console/keep folders
   if count > 0 then () else console/print-line "sccinch: found no plugins"
+  plans
 
 render-events: Options -> Render -> List score/Event -> [IO, ..Engine] Result String Bytes
 render-events chosen job events = do

@@ -33,6 +33,7 @@ wait "$threads"
 
 libstdcxx=$(clang++ -print-file-name=libstdc++.so)
 sndfile=$(clang++ -print-file-name=libsndfile.so.1)
+fftw=$(clang++ -print-file-name=libfftw3f.so.3)
 # Compile the library along with the engine: an optimised program that links the
 # finished one can free a value twice (see CINCH.md).
 export CINCH_BASE_ARTIFACT=0
@@ -40,5 +41,6 @@ cinch build src/test.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/t
     --native-object "$libstdcxx" -o "$out/test-cinch" &
 tests=$!
 cinch build src/main.cinch --opt-level "${OPT_LEVEL:-3}" --native-object "$out/plugins.o" \
-    --native-object "$out/jack.o" --native-object "$libstdcxx" --native-object "$sndfile" -o "$out/sccinch"
+    --native-object "$out/jack.o" --native-object "$libstdcxx" --native-object "$sndfile" \
+    --native-object "$fftw" -o "$out/sccinch"
 wait "$tests"

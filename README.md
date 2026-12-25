@@ -22,8 +22,10 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
   seeded noise. So do notifications, queries and the messages that synths send.
 - Buffers can read and write sound files, and synths can stream them from and to the
   disk.
-- Commands that go to a plugin (`/u_cmd`, `/cmd`) don't work yet. Neither do
-  `/n_trace` or the FFT units.
+- The FFT units work. Their Fourier transforms come from [FFTW](https://www.fftw.org/),
+  as they do in `scsynth`.
+- Commands that go to a plugin (`/u_cmd`, `/cmd`) don't work yet. Neither does
+  `/n_trace`.
 - It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
@@ -104,6 +106,8 @@ shouldn't or loses track of something.
 | `/b_write` with a format that can't be written | a file with the same name is emptied | the file stays |
 | `/b_write` when the disk fills up | `/done` | `/fail` |
 | `/b_alloc` with a sample rate | ignored | used |
+| `Convolution` with a size that isn't a power of two | crashes | silent, and the plugin prints an error |
+| an FFT of 8 samples, or with a window of 8 | crashes | works |
 | `-P sounds`, for files in `sounds-old` or a pattern that matches `..` | clients can use them | clients can't use them |
 | a path that is empty or ends in `..`, with `-P` | can end with part of an earlier path | ends there |
 | `-P` with an empty name | no limit | error |
@@ -127,7 +131,7 @@ of its own, which a score doesn't wait for.
 
 [MIT](LICENSE), by Ben Swift.
 
-SuperCollider and its plugins are under the GPL. This repository has none of
-SuperCollider's files and there are no binary releases. A build uses
-SuperCollider's headers and loads its plugins, so check what the GPL asks of you
-before you pass one on.
+SuperCollider, its plugins and FFTW are under the GPL. This repository has none of
+their files and there are no binary releases. A build uses SuperCollider's headers,
+links to FFTW and loads the plugins, so check what the GPL asks of you before you pass
+one on.

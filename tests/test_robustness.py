@@ -20,6 +20,14 @@ def drone() -> bytes:
     return d.encode()
 
 
+def spectral() -> bytes:
+    d = SynthDef("spectral")
+    buffer = d.ir("LocalBuf", 1.0, 512.0, d.ir("MaxLocalBufs", 1.0))
+    chain = d.kr("FFT", buffer, d.ar("LFSaw", 311.0, 0.0), 0.5, 0.0, 1.0, 0.0)
+    d.out(0.0, d.ar("IFFT", chain, 0.0, 0.0))
+    return d.encode()
+
+
 DRONE = drone()
 
 
@@ -29,6 +37,7 @@ def song(seconds: float) -> Score:
         Score(seconds)
         .at(0.0, *start, ("/b_setn", 0, 0, 3, 0.1, 0.2, 0.3), ("/b_gen", 0, "sine1", 7, 1.0))
         .at(0.0, ("/s_new", "drone.low", 1000, 0, 1, "freq", ["c1", 2.0]))
+        .at(0.0, ("/d_recv", spectral()), ("/s_new", "spectral", 1001, 0, 1))
         .at(0.005, ("/n_set", 1000, "freq", 220.0), ("/n_order", 0, 1, 1000))
     )
 

@@ -52,6 +52,17 @@ class SynthDef:
             self.values += value if isinstance(value, list) else [value]
         self.controls = self.control_unit("Control", KR, 0, len(self.values)) if controls else []
 
+    def __repr__(self) -> str:
+        """Its units in order. An input like `u3.1` is the second output of unit 3."""
+
+        def wire(signal: Signal) -> str:
+            return f"u{signal.unit}.{signal.index}" if isinstance(signal, Output) else f"{signal:g}"
+
+        return "; ".join(
+            f"u{i} {u.name}.{u.rate.name}[{u.special}]({', '.join(map(wire, u.inputs))})"
+            for i, u in enumerate(self.units)
+        )
+
     def control_unit(self, kind: str, rate: Rate, first: int, count: int, *inputs: Signal):
         """A unit that reads `count` controls from index `first`."""
         return self.many(kind, rate, count, *inputs, special=first)

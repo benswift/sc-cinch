@@ -15,14 +15,17 @@ from sc.render import SCCINCH
 FUNCTIONS = disassemble(SCCINCH)
 
 MODULES = [
-    "audio", "block", "callbacks", "event", "execute", "index", "lifecycle", "lookup",
+    "audio", "block", "callbacks", "event", "execute", "fourier", "index", "lifecycle", "lookup",
     "memory", "nodes", "parcel", "plugin", "pool", "record", "returns", "ring", "schedule", "state",
     "synth", "template", "tree", "word",
 ]  # fmt: skip
 OURS = re.compile(rf"({'|'.join(MODULES)}|data/bool|data/machine)\..*|engine_\w+")
 
-ELSEWHERE = re.compile(r"unit_(construct|calculate|destroy)|mem(cpy|set|move)(@plt)?")
-"""Calls into plugins, and into the C library for copying and clearing."""
+ELSEWHERE = re.compile(
+    r"unit_(construct|calculate|destroy)|mem(cpy|set|move)(@plt)?|fftwf_execute_dft_(r2c|c2r)@plt"
+)
+"""Calls into plugins, into the C library for copying and clearing, and into FFTW for
+transforms, which take no memory from the heap once they're planned."""
 
 ROOTS = sorted(name for name in FUNCTIONS if re.fullmatch(r"engine_\w+", name))
 

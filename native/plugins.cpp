@@ -47,7 +47,16 @@ void engine_trigger(Node* node, int64_t id, float value);
 void engine_reply(
     Node* node, int64_t id, const char* address, int64_t length, const float* values, int64_t count);
 void engine_print(World* world, const char* text, int64_t length);
+int64_t engine_transform_size(
+    const void* plans, int64_t length, int64_t window, int64_t shape, const float* output);
+void engine_start_transform(scfft* transform, const void* plans, int64_t length, int64_t window,
+    int64_t shape, int64_t direction, const float* input, float* output);
+void engine_transform_forward(scfft* transform);
+void engine_transform_inverse(scfft* transform);
 }
+
+// Exported by src/fourier.cinch, and not for the audio thread.
+extern "C" void plan_transform(void* plans, int64_t length);
 
 extern "C" int64_t buffer_allocate(SndBuf* buffer, int64_t channels, int64_t frames, double rate);
 
@@ -58,6 +67,9 @@ std::unordered_map<std::string, UnitDef> units;
 std::unordered_map<std::string, BufGenFunc> generators;
 std::mutex non_real_time;
 InterfaceTable table;
+
+// What src/fourier.cinch has ready for transforms.
+void* plans;
 thread_local World* running_world = nullptr;
 
 // Time
@@ -171,9 +183,24 @@ bool no_scope(World*, int, int, int, ScopeBufferHnd&) { return false; }
 void no_scope_push(World*, ScopeBufferHnd&, int) { }
 void no_scope_release(World*, ScopeBufferHnd&) { }
 
-scfft* no_fft(size_t, size_t, SCFFT_WindowFunction, float*, float*, SCFFT_Direction, SCFFT_Allocator&)
+// Fourier transforms
+
+scfft* create_transform(size_t length, size_t window, SCFFT_WindowFunction shape, float* input, float* output,
+    SCFFT_Direction direction, SCFFT_Allocator& memory)
 {
-    return nullptr;
+    const auto samples = static_cast<int64_t>(length);
+    const auto covered = static_cast<int64_t>(window);
+    if (!running_world) {
+        plan_transform(plans, samples);
+        plan_transform(plans, covered);
+    }
+    const int64_t size = engine_transform_size(plans, samples, covered, shape, output);
+    void* const transform = size ? memory.alloc(static_cast<size_t>(size)) : nullptr;
+    if (transform) {
+        engine_start_transform(
+            static_cast<scfft*>(transform), plans, samples, covered, shape, direction, input, output);
+    }
+    return static_cast<scfft*>(transform);
 }
 
 void fill_interface()
@@ -225,7 +252,14 @@ void fill_interface()
     table.fBufAlloc = [](SndBuf* buffer, int channels, int frames, double rate) -> int {
         return buffer_allocate(buffer, channels, frames, rate) ? 0 : 1;
     };
-    table.fSCfftCreate = no_fft;
+    table.fSCfftCreate = create_transform;
+    table.fSCfftDoFFT = engine_transform_forward;
+    table.fSCfftDoIFFT = engine_transform_inverse;
+    table.fSCfftDestroy = [](scfft* transform, SCFFT_Allocator& memory) {
+        if (transform) {
+            memory.free(transform);
+        }
+    };
     table.fGetScopeBuffer = no_scope;
     table.fPushScopeBuffer = no_scope_push;
     table.fReleaseScopeBuffer = no_scope_release;
@@ -268,8 +302,9 @@ extern "C" {
 
 // Load every plugin in the folders of a colon-separated list and below them.
 // Returns how many there were.
-int64_t plugins_open(const char* folders, int64_t length)
+int64_t plugins_open(const char* folders, int64_t length, void* transform_plans)
 {
+    plans = transform_plans;
     fill_tables();
     fill_interface();
     std::vector<std::string> paths;

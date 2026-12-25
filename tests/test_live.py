@@ -11,7 +11,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from sc.live import Engine, both
+from sc.live import ANSWER_TIME, Engine, both
 from sc.osc import Arg, Message, bundle
 from sc.osc import message as message_bytes
 from sc.pair import (
@@ -270,6 +270,24 @@ def test_slow_jobs(pair: Pair) -> None:
         engine.send(("/g_new", 100, 0, 0))
         assert [reply[0] for reply in engine.replies()] == ["/n_go", "/done"]
     same(pair, [("/b_get", 0, 5_000_000, 19_999_999)], [("/b_free", 0)])
+
+
+def test_transforms(pair: Pair) -> None:
+    """A unit asks for these on the audio thread, which has no time to plan them."""
+    reset(pair)
+    d = SynthDef("spectral")
+    buffer = d.ir("LocalBuf", 1.0, 1024.0, d.ir("MaxLocalBufs", 1.0))
+    chain = d.kr("FFT", buffer, d.ar("LFSaw", 700.0, 0.0), 0.5, 0.0, 1.0, 0.0)
+    back = d.ar("IFFT", d.kr("PV_MagAbove", chain, 3.0), 0.0, 0.0)
+    d.ar("RecordBuf", 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 2.0, back)
+    same(pair, [("/b_alloc", 0, 4096, 1)], [("/d_recv", d.encode())])
+    for engine in pair:
+        engine.send(("/s_new", "spectral", 1000, 0, 0))
+        end = time.monotonic() + ANSWER_TIME
+        while not any(reply[:2] == ("/n_end", 1000) for reply in engine.receive(0.02)):
+            assert time.monotonic() < end, f"{engine.name} is still recording"
+    [(_, _, _, _, *samples)] = same(pair, [("/b_getn", 0, 0, 4096)])
+    assert any(samples)
 
 
 def test_controls_with_the_same_name(pair: Pair) -> None:

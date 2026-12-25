@@ -6,16 +6,19 @@
 //   Inspect.kr(buffer)     prints when it is constructed and when it first runs
 //   InspectTables.ir       prints checksums of the lookup tables
 //
-// The buffer generator "hold" keeps the host's lock for some seconds, as DiskIO's own
-// thread does, and then prints whether the control side's record of the buffer changed.
+// There are also two buffer generators. "hold" keeps the host's lock for some seconds, as
+// DiskIO's own thread does, and then prints whether the control side's record of the buffer
+// changed. "transform" does a Fourier transform and prints a checksum of the result.
 
 #include "SC_PlugIn.h"
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <thread>
+#include <vector>
 
 static InterfaceTable* ft;
 
@@ -194,10 +197,61 @@ static void hold(World* world, SndBuf* buffer, sc_msg_iter* arguments)
     locked.get_future().wait();
 }
 
+struct Heap : public SCFFT_Allocator {
+    void* alloc(size_t size) override { return std::malloc(size); }
+    void free(void* memory) override { std::free(memory); }
+};
+
+// The arguments are the size, the length and shape of the window, 1 for a forward transform,
+// 1 for an output that replaces the input, and how many samples after a multiple of 64
+// bytes both of them start.
+static void transform(World*, SndBuf*, sc_msg_iter* arguments)
+{
+    const int size = arguments->geti();
+    const int window = arguments->geti();
+    const int shape = arguments->geti();
+    const bool forward = arguments->geti() != 0;
+    const bool replace = arguments->geti() != 0;
+    const int start = arguments->geti();
+    const size_t line = 16;
+    const size_t room = (static_cast<size_t>(std::max(size, 0)) / line + 2) * line;
+    std::vector<float> memory(2 * room + line);
+    const size_t skipped = (64 - reinterpret_cast<uintptr_t>(memory.data()) % 64) % 64 / sizeof(float);
+    float* const input = memory.data() + skipped + start;
+    float* const output = replace ? input : input + room;
+    RGen random;
+    random.init(1234);
+    for (int i = 0; i < size; ++i) {
+        input[i] = random.frand2();
+    }
+    Heap heap;
+    scfft* const made = scfft_create(static_cast<size_t>(size), static_cast<size_t>(window),
+        static_cast<SCFFT_WindowFunction>(shape), input, output, forward ? kForward : kBackward, heap);
+    Print("transform %d window %d %d forward %d replace %d: ", size, window, shape, forward, replace);
+    if (!made) {
+        Print("none\n");
+        return;
+    }
+    if (forward) {
+        scfft_dofft(made);
+    } else {
+        scfft_doifft(made);
+    }
+    scfft_destroy(made, heap);
+    uint32 sum = 0;
+    for (int i = 0; i < size; ++i) {
+        uint32 bits;
+        std::memcpy(&bits, output + i, sizeof bits);
+        sum = sum * 16777619u + bits;
+    }
+    Print("%08x\n", sum);
+}
+
 PluginLoad(Inspect)
 {
     ft = inTable;
     DefineSimpleUnit(Inspect);
     (*ft->fDefineBufGen)("hold", &hold);
+    (*ft->fDefineBufGen)("transform", &transform);
     (*ft->fDefineUnit)("InspectTables", sizeof(Unit), (UnitCtorFunc)&InspectTables_Ctor, 0, 0);
 }
