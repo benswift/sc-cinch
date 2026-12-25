@@ -1,0 +1,123 @@
+-- What `/n_trace` prints, compared with scsynth.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, assert-eq)
+import tests/harness/definition (received)
+import tests/harness/score (Score, score, same, mentions)
+
+definitions: String
+definitions = received """
+  def bare
+  Out.ar(0, DC.ar(0))
+  variant low()
+
+  def ending(action = 2)
+  Line.kr(0, 1, 0, action)
+
+  def later(action = 2)
+  Line.kr(0, 1, 0.004, action)
+  """
+
+-- | Require the same traces from both engines, and this many of them.
+traces: Nat -> List (F64, List String) -> [IO] Check
+traces count events = do
+  sound <- same (score 2 0.1 ((0.0, [definitions]) : events))
+  assert-eq "how many traces" count (mentions "TRACE" sound)
+
+-- | Only the units that run in every block are in a trace. What a unit prints comes between its
+-- inputs and its outputs.
+#[test]
+units: Unit -> [IO] Check
+units () = traces 5 [
+  (0.0, [received """
+    def kinds(a = 1)
+    rate = SampleRate.ir()
+    r = Rand.ir(3, 3)
+    x = DC.ar(1) + 1
+    y = x + 1
+    Out.ar(0, y * r)
+
+    def counts
+    tick = Impulse.kr(375, 0)
+    d = Demand.kr(tick, 0, Dseries.dr(100, 0, 1))
+    Poll.kr/1(tick, d, -1, 2, 104, 105)
+
+    def numbers(a = 0.1, b = 1e10, c = -1e-10, d = 123456789, e = 1000000, f = 0.0001234567, g = 1e-40)
+    Out.kr(0, a, b, c, d, e, f, g)
+    Out.kr(0, a / 0, a * 0, 0 - b)
+
+    def once
+    SampleRate.ir()
+    """]),
+  (0.01, ["/s_new kinds 1000 0 0", "/s_new counts 1001 1 0", "/s_new numbers 1002 1 0", "/s_new once 1003 1 0"]),
+  (0.02, ["/n_trace 1000 1003"]),
+  (0.0215, ["/n_trace 1001"]),
+  (0.0228, ["/n_trace 1001"]),
+  (0.03, ["/n_trace 1002"])]
+
+-- | Some plugins print through the engine, and some straight through the C library. The lines
+-- stay in order, and a trace in the same block comes in its place among the engine's.
+#[test]
+what-units-print: Unit -> [IO] Check
+what-units-print () = do
+  let messages = \nodes -> list/map (\(name, id) -> string/concat-all ["/s_new ", name, " ", id, " 1 0"]) nodes
+  traces 1 [
+    (0.0, [received """
+      def speaks(value = 1)
+      Poll.kr/1(Impulse.kr(0, 0), value, -1, 2, 104, 105)
+
+      def warns
+      MaxLocalBufs.ir(1) + MaxLocalBufs.ir(1)
+      """]),
+    (0.01, messages [("speaks", "1000"), ("warns", "1001"), ("speaks", "1002"), ("warns", "1003"), ("warns", "1004"), ("speaks", "1005")]),
+    (0.02, "/n_trace 1002" : messages [("speaks", "1006"), ("speaks", "1007")])]
+
+-- | A group tells about each node in it when that node's turn comes.
+#[test]
+groups: Unit -> [IO] Check
+groups () = traces 10 [
+  (0.01, ["/g_new 1 0 0 2 0 1", "/s_new bare 1000 0 1", "/s_new bare 1001 1 1", "/s_new bare.low 1002 1 2"]),
+  (0.02, ["/n_trace 0"]),
+  (0.03, ["/n_trace 1002 1 0 1000 2"]),
+  (0.04, ["/p_new 3 1 0", "/s_new bare 1003 0 3", "/n_trace 3"]),
+  (0.05, ["/n_trace -1"]),
+  (0.06, ["/n_trace 1000", "/n_before 1000 1001", "/n_order 1 0 1000"]),
+  (0.07, ["/g_freeAll 1", "/n_trace 1 1"]),
+  (0.08, ["/n_trace 77 0"])]
+
+-- | Pausing a node takes its trace back, but one inside a paused group waits. A new synth or a
+-- paused node can't be traced.
+#[test]
+waiting: Unit -> [IO] Check
+waiting () = traces 4 [
+  (0.01, ["/g_new 1 0 0", "/s_new bare 1000 0 1", "/n_trace 1000"]),
+  (0.015, ["/n_trace 1", "/n_run 1 0"]),
+  (0.02, ["/n_trace 1 1000"]),
+  (0.025, ["/n_run 1 1"]),
+  (0.03, ["/n_trace 1000", "/n_run 1000 0"]),
+  (0.035, ["/n_run 1000 1"]),
+  (0.04, ["/n_trace 1000", "/n_run 1000 1"]),
+  (0.045, ["/n_trace 1000", "/n_free 1000"]),
+  (0.05, ["/s_new bare 1001 0 0", "/n_run 1001 0"]),
+  (0.055, ["/n_trace 1001"]),
+  (0.06, ["/n_run 1001 1"]),
+  (0.065, ["/n_trace 1001"]),
+  (0.07, ["/n_run 1 0", "/s_new bare 1002 0 1"]),
+  (0.075, ["/n_trace 1002"]),
+  (0.08, ["/n_run 1 1"]),
+  (0.085, ["/n_trace 1002"])]
+
+-- | Nodes that pause or free themselves and others.
+#[test]
+endings: Unit -> [IO] Check
+endings () = traces 8 [
+  (0.01, ["/g_new 1 0 0", "/s_new bare 1000 0 1", "/s_new ending 1001 1 1", "/s_new bare 1002 1 1"]),
+  (0.0114, ["/n_trace 1 1001 1002"]),
+  (0.02, ["/s_new ending 1003 0 1 action 1", "/s_new bare 1004 0 1"]),
+  (0.0214, ["/n_trace 1 1003"]),
+  (0.03, ["/n_run 1003 1"]),
+  (0.0314, ["/n_trace 1 1003"]),
+  (0.04, ["/s_new later 1005 0 1 action 13", "/n_trace 1"]),
+  (0.046, ["/n_trace 1"]),
+  (0.05, ["/n_trace 1"])]

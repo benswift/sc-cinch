@@ -8,7 +8,7 @@
 import allocation as allocation
 import data/bytes as bytes
 import data/string as string
-import event (Events, Event, NodeChanged, Triggered, Replied, Printed, Asked)
+import event (Events, Event, Triggered, Replied, Asked)
 import event as event
 import memory
 import parcel (Parcel, open, seal)
@@ -129,8 +129,7 @@ in-turn before arrived =
         has-words = word/eq relay.third size && word/eq relay.subject (word/sub 0 relay.second)
         completes = word/eq (maybe 0 bytes/len-i64 relay.completion) (word/shr size 1)
       in accept (word/to-i32 relay.second) (has-words && is-named && completes && letters-in relay.client == size)
-    NodeChanged _ _ -> -1
-    Printed _ -> -1
+    _ -> -1
 
 -- | How many bytes there are in some text, if they are all the same letter, or -1.
 letters-in: String -> I64

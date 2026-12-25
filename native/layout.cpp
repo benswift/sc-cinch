@@ -52,7 +52,7 @@ template <class T, size_t N> struct Name<T[N]> : Name<T> { };
 template <class T> std::string type_name()
 {
     if constexpr (std::is_pointer_v<T>) {
-        using Target = std::remove_pointer_t<T>;
+        using Target = std::remove_const_t<std::remove_pointer_t<T>>;
         if constexpr (std::is_function_v<Target>) {
             return "(Ptr Routine)";
         } else {
@@ -224,7 +224,9 @@ int main(int count, char** arguments)
         .FIELD(UnitDef, size, "unit-size")
         .FIELD(UnitDef, flags, "flags")
         .FIELD(UnitDef, commands, "commands")
-        .FIELD(UnitDef, command_count, "command-count");
+        .FIELD(UnitDef, command_count, "command-count")
+        .FIELD(UnitDef, name, "name")
+        .FIELD(UnitDef, name_size, "name-size");
     Module(folder, "entry", "Entry", sizeof(dirent)).FIELD(dirent, d_name, "name");
     return 0;
 }

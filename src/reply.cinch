@@ -4,7 +4,9 @@ import data/list (concat)
 import data/map as table
 import data/string as string
 import decimal as decimal
-import event (Event, NodeChanged, Triggered, Replied, Printed, Asked, Change, Started, Ended, Paused, Woken, Moved, Described)
+import event (
+  Event, NodeChanged, Triggered, Replied, Printed, Asked, Traced, Trace, GroupTraced, NodeListed, SynthTraced, InputsTraced,
+  OutputsTraced, Change, Started, Ended, Paused, Woken, Moved, Described)
 import osc (Argument, Integer, Number, Precise, Text)
 import record (
   Source, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode, NoSuchGroup, NoSuchTarget,
@@ -16,7 +18,7 @@ import request (
   WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
 import word as word
 
-export Answer (..), Label (..), fill, tree, tree-text, event-message, outcome-text, refusal-text
+export Answer (..), Label (..), fill, tree, tree-text, event-message, trace-text, outcome-text, refusal-text
 
 -- | An entry in a batch that the audio thread has answered. What each field means
 -- depends on the question.
@@ -164,6 +166,26 @@ event-message event = case event of
   Replied address node id values -> Some (address, Integer node : Integer id : map Number values)
   Printed _ -> None
   Asked _ -> None
+  Traced _ -> None
+
+-- | What a trace prints. `labels` finds the label for the address of a template.
+trace-text: (I64 -> Label) -> Trace -> String
+trace-text labels trace = case trace of
+  GroupTraced id -> string/concat-all ["TRACE Group ", decimal-of id, "\n"]
+  NodeListed id template ->
+    let kind = if template == 0 then "group" else (labels template).name
+    in string/concat-all ["   ", decimal-of id, " ", kind, "\n"]
+  SynthTraced id template units ->
+    string/concat-all ["\nTRACE ", decimal-of id, "  ", (labels template).name, "    #units: ", decimal-of units, "\n"]
+  InputsTraced place name inputs ->
+    string/concat-all ["  unit ", decimal-of place, " ", name, "\n    in ", levels-text inputs, "\n"]
+  OutputsTraced outputs -> string/concat-all ["    out", levels-text outputs, "\n"]
+
+decimal-of: I32 -> String
+decimal-of n = string/from-i64 (i32-to-i64 n)
+
+levels-text: List F32 -> String
+levels-text levels = string/concat-all (map (\x -> string/concat " " (decimal/single 6 x)) levels)
 
 change-address: Change -> String
 change-address change = case change of

@@ -12,9 +12,9 @@ import osc as osc
 import record (
   Operation, MakeSynth, MakeGroup, FreeNode, PauseNode, WakeNode, SetControls, MoveInto,
   MoveBeside, OrderNodes, EmptyGroup, DeepFreeGroup, ForgetId, SetBuses, FillBuses, SetSamples,
-  FillSamples, ForgetTemplate, ForgetTemplates, ClearSchedule, DescribeNode, ReadControls, ReadBuses,
-  ReadSamples, ReadBuffer, ReadStatus, ListTree, RunCommand, RunUnitCommand, Place, First, Last, Before,
-  After, Replace, Source, Value, ControlBus, AudioBus)
+  FillSamples, ForgetTemplate, ForgetTemplates, ClearSchedule, DescribeNode, TraceNode, ReadControls,
+  ReadBuses, ReadSamples, ReadBuffer, ReadStatus, ListTree, RunCommand, RunUnitCommand, Place, First, Last,
+  Before, After, Replace, Source, Value, ControlBus, AudioBus)
 import request as request
 import request (
   Request, Next, Nothing, WarnMissing, Reply, ReplyTree, PrintTree, ClearSynths, ClearAllSynths, Begin,
@@ -105,6 +105,7 @@ requests-of reach name m =
   "/n_before" -> pairs (\id target -> Order { ..order MoveBeside id, place = Before, other = target }) arguments
   "/n_after" -> pairs (\id target -> Order { ..order MoveBeside id, place = After, other = target }) arguments
   "/n_query" -> each-node DescribeNode arguments
+  "/n_trace" -> each-node TraceNode arguments
   "/g_head" -> pairs (\target id -> Order { ..order MoveInto id, place = First, other = target }) arguments
   "/g_tail" -> pairs (\target id -> Order { ..order MoveInto id, place = Last, other = target }) arguments
   "/n_order" -> order-nodes arguments

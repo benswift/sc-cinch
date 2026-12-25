@@ -12,7 +12,7 @@ import data/option
 import event (Change, Started, Ended, Paused, Woken, Moved, Described)
 import event as event
 import index as index
-import lifecycle (Phase, Awake, Asleep, Ending, pausing, waking, ending)
+import lifecycle (Phase, Awake, Asleep, Ending, Traced, pausing, waking, ending, tracing)
 import memory
 import pool (adopt, reclaim)
 import pool as pool
@@ -21,7 +21,7 @@ import synth as synth
 import tree as tree
 import word as word
 
-export find, make-group, register, end, release, empty, deep-free, pause, wake
+export find, make-group, register, end, release, empty, deep-free, pause, wake, trace
 export next-within, step-limit, contains, run-tree, tell
 
 -- | More steps than any walk through the tree can need. A walk comes to each node
@@ -113,13 +113,20 @@ wake n = do
   change n waking
   if asleep then tell-of n Woken else ()
 
+-- | Tell what happens in a node the next time that it runs. This does nothing for one that is
+-- paused, or that hasn't been constructed.
+trace: Ptr Node -> Engine Unit
+trace n = do
+  group <- tree/is-group n
+  constructed <- peek (tree/constructed n)
+  if group || word/ne (word/of-i16 constructed) 0 then change n tracing else ()
+
 is-asleep: Ptr Node -> Engine Bool
 is-asleep n = do
   phase <- peek (tree/phase n)
   case phase of
     Asleep -> True
-    Awake -> False
-    Ending -> False
+    _ -> False
 
 tell-of: Ptr Node -> Change -> Engine Unit
 tell-of n change = do
@@ -297,6 +304,43 @@ walk w s cursor steps =
       walk w s next (word/sub steps 1)
   else ()
 
+-- | Tell that a node's turn has come, since its group is being traced.
+list: Ptr State -> Ptr Node -> Engine Unit
+list s n = do
+  poke (tree/listed n) 0
+  queue <- peek (state/events s)
+  id <- peek (node/id n)
+  group <- tree/is-group n
+  t <- peek (node/template n)
+  event/node-listed queue id (if group then 0 else address t)
+
+#[decreases(steps)]
+list-from: Ptr Node -> I64 -> Engine Unit
+list-from n steps =
+  if word/gt steps 0 && not (is-null n) then do
+    poke (tree/listed n) 1
+    next <- peek (node/next n)
+    list-from next (word/sub steps 1)
+  else ()
+
+-- | Run a synth and tell what happens in it, or tell about each node in a group when its turn
+-- comes.
+run-traced: Ptr State -> Ptr Node -> Engine Unit
+run-traced s n = do
+  poke (tree/phase n) Awake
+  group <- tree/as-group n
+  if is-null group then do
+      poke (state/current s) n
+      synth/trace s (cast n)
+      poke (state/current s) (null ())
+    else do
+      queue <- peek (state/events s)
+      id <- peek (node/id n)
+      event/group-traced queue id
+      first <- peek (tree/head group)
+      steps <- step-limit s
+      list-from first steps
+
 -- | Deal with one node, and say where to go from there.
 #[inline(always)]
 step: Ptr World -> Ptr State -> Cursor -> Engine Cursor
@@ -304,6 +348,8 @@ step w s cursor = do
   let n = node-of cursor
   if is-leaving cursor then after n
     else do
+      listed <- peek (tree/listed n)
+      if word/ne (word/of-i16 listed) 0 then list s n else ()
       phase <- peek (tree/phase n)
       case phase of
         Awake -> do
@@ -328,6 +374,16 @@ step w s cursor = do
           next <- after n
           finish w s n
           next
+        Traced -> do
+          run-traced s n
+          child <- first-in n
+          if is-null child then after n else at-node child
+
+-- | The first node in a group, or null if it has none or isn't a group.
+first-in: Ptr Node -> Engine (Ptr Node)
+first-in n = do
+  group <- tree/as-group n
+  if is-null group then null () else peek (tree/head group)
 
 -- | The place after a node and everything in it.
 #[inline(always)]

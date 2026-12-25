@@ -18,8 +18,8 @@ import plugin as plugin
 import record (
   Batch, Record, Assign, MakeSynth, MakeGroup, FreeNode, PauseNode, WakeNode, SetControls,
   MoveInto, MoveBeside, OrderNodes, EmptyGroup, DeepFreeGroup, ForgetId, SetBuses, FillBuses,
-  SetSamples, FillSamples, SwapBuffer, SwapTemplates, ForgetTemplate, ForgetTemplates, ClearSchedule, DescribeNode, ReadControls,
-  ReadBuses, ReadSamples, ReadBuffer, ReadStatus, ListTree, RunCommand, RunUnitCommand, RunStage, CleanUp,
+  SetSamples, FillSamples, SwapBuffer, SwapTemplates, ForgetTemplate, ForgetTemplates, ClearSchedule, DescribeNode, TraceNode,
+  ReadControls, ReadBuses, ReadSamples, ReadBuffer, ReadStatus, ListTree, RunCommand, RunUnitCommand, RunStage, CleanUp,
   Place, First, Last, Before, After, Replace, Value, ControlBus, AudioBus, Outcome, Fine, NoSuchNode,
   NoSuchGroup, NoSuchTarget, NoSuchTemplate, NoSuchCommand, DuplicateId, ReservedId, TooManyNodes, NoMemory,
   OutOfRange, BesideRoot, InsideItself, TooLong, Cancelled, Declined)
@@ -126,6 +126,7 @@ carry-out w s r = do
     ForgetTemplates -> forget-templates s r
     ClearSchedule -> clear-schedule s
     DescribeNode -> with-node s r (\n -> nodes/tell w s Described n)
+    TraceNode -> with-node s r nodes/trace
     ReadControls -> read-controls s r
     ReadBuses -> read-buses w s r
     ReadSamples -> read-samples w s r

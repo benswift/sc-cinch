@@ -46,6 +46,7 @@ data Operation
   | ForgetTemplates
   | ClearSchedule
   | DescribeNode
+  | TraceNode
   | ReadControls
   | ReadBuses
   | ReadSamples
@@ -253,15 +254,16 @@ operation-of word = case word of
   19 -> ForgetTemplates
   20 -> ClearSchedule
   21 -> DescribeNode
-  22 -> ReadControls
-  23 -> ReadBuses
-  24 -> ReadSamples
-  25 -> ReadBuffer
-  26 -> ReadStatus
-  27 -> ListTree
-  28 -> RunCommand
-  29 -> RunUnitCommand
-  30 -> RunStage
+  22 -> TraceNode
+  23 -> ReadControls
+  24 -> ReadBuses
+  25 -> ReadSamples
+  26 -> ReadBuffer
+  27 -> ReadStatus
+  28 -> ListTree
+  29 -> RunCommand
+  30 -> RunUnitCommand
+  31 -> RunStage
   _ -> CleanUp
 
 operation-word: Operation -> I64
@@ -288,16 +290,17 @@ operation-word o = case o of
   ForgetTemplates -> 19
   ClearSchedule -> 20
   DescribeNode -> 21
-  ReadControls -> 22
-  ReadBuses -> 23
-  ReadSamples -> 24
-  ReadBuffer -> 25
-  ReadStatus -> 26
-  ListTree -> 27
-  RunCommand -> 28
-  RunUnitCommand -> 29
-  RunStage -> 30
-  CleanUp -> 31
+  TraceNode -> 22
+  ReadControls -> 23
+  ReadBuses -> 24
+  ReadSamples -> 25
+  ReadBuffer -> 26
+  ReadStatus -> 27
+  ListTree -> 28
+  RunCommand -> 29
+  RunUnitCommand -> 30
+  RunStage -> 31
+  CleanUp -> 32
 
 instance Stored Operation
   peek p = do

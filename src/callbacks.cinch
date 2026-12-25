@@ -171,6 +171,16 @@ send-reply n id text size values count = do
       self <- peek (node/id (Ptr n))
       event/replied queue self (word/to-i32 id) (Ptr text) size (Ptr values) count
 
+-- | Whether text has to go into the queue. In a score, it goes straight out unless something
+-- in the queue comes before it.
+holds-text: I64 -> Engine I64
+holds-text w = do
+  live <- peek (world/real-time (Ptr w))
+  s <- state/of-world (Ptr w)
+  queue <- peek (state/events s)
+  waiting <- event/has-entries queue
+  if word/ne (word/of-u8 live) 0 || waiting then 1 else 0
+
 print: I64 -> I64 -> I64 -> Engine Unit
 print w text size = do
   s <- state/of-world (Ptr w)
@@ -192,6 +202,7 @@ ask w runs-world words client client-size name name-size completion completion-s
 
 foreign export ccall "engine_trigger" trigger: I64 -> I64 -> F32 -> Engine Unit
 foreign export ccall "engine_reply" send-reply: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
+foreign export ccall "engine_holds_text" holds-text: I64 -> Engine I64
 foreign export ccall "engine_print" print: I64 -> I64 -> I64 -> Engine Unit
 foreign export ccall "engine_ask" ask: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
 

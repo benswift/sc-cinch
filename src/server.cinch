@@ -21,7 +21,7 @@ import data/map as table
 import data/option (is-none)
 import data/string as string
 import decimal as decimal
-import event (Event, Printed, Asked, Relay)
+import event (Event, Printed, Asked, Traced, Relay)
 import event as event
 import library (Library, Version, Change, Product, Progress, Finished, Paused, Waiting)
 import library as library
@@ -492,6 +492,9 @@ tell-all server events = case events of
   Nil -> server
   Cons (Printed text) others -> do
     console/print text
+    tell-all server others
+  Cons (Traced trace) others -> do
+    console/print (reply/trace-text (label-of server) trace)
     tell-all server others
   Cons happened others -> tell-all (tell server (reply/event-message happened)) others
 

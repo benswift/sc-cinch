@@ -1,17 +1,21 @@
 -- What the audio thread tells the control side as it happens: nodes that come and
--- go, messages from synths, text that plugins print, and relays that they ask for.
+-- go, messages from synths, text that plugins print, relays that they ask for, and
+-- traces.
 --
 -- Entries go into a queue of bytes with one writer and one reader. The writer never
 -- waits. If there is no room, the entry is dropped and counted.
 
+import abi/kind as kind-of
+import abi/types
 import data/machine
 import memory
 import outside as outside
 import word as word
 
-export Events, Event (..), Change (..), Position (..), Relay (..)
+export Events, Event (..), Change (..), Position (..), Relay (..), Trace (..)
 export size-for, start, has-entries
 export node-changed, triggered, replied, printed, asked
+export group-traced, node-listed, synth-traced, inputs-traced, outputs-traced
 export take-all, take-lost
 
 data Events
@@ -55,6 +59,18 @@ data Relay = {
   completion: Option Bytes
 }
 
+-- | A part of what `/n_trace` prints. A template is given by its address.
+data Trace
+  | GroupTraced I32
+  -- | A node in that group, whose turn has come. It has no template if it's a group itself.
+  | NodeListed I32 I64
+  -- | A synth and how many units it runs.
+  | SynthTraced I32 I64 I32
+  -- | The place and the name of a unit that is about to run, and its inputs.
+  | InputsTraced I32 String (List F32)
+  -- | The outputs that it had after that.
+  | OutputsTraced (List F32)
+
 -- | An event as the control side reads it.
 data Event
   | NodeChanged Change Position
@@ -64,6 +80,7 @@ data Event
   | Replied String I32 I32 (List F32)
   | Printed String
   | Asked Relay
+  | Traced Trace
 
 -- The queue
 
@@ -205,6 +222,54 @@ asked q words client client-size name name-size completion completion-size = do
 text-of: Ptr Entry -> I64 -> Ptr U8
 text-of e i = at (cast (field e 13)) i
 
+group-traced: Ptr Events -> I32 -> Engine Unit
+group-traced q id = do
+  _ <- add q 11 4 (\e -> poke (field e 0) id)
+  ()
+
+node-listed: Ptr Events -> I32 -> I64 -> Engine Unit
+node-listed q id template = do
+  _ <- add q 12 12 (\e -> do
+    poke (cast (field e 0)) template
+    poke (field e 2) id)
+  ()
+
+synth-traced: Ptr Events -> I32 -> I64 -> I32 -> Engine Unit
+synth-traced q id template units = do
+  _ <- add q 13 16 (\e -> do
+    poke (cast (field e 0)) template
+    poke (field e 2) id
+    poke (field e 3) units)
+  ()
+
+-- | The first samples in each of a unit's inputs.
+inputs-traced: Ptr Events -> I32 -> Ptr Kind -> Ptr (Ptr F32) -> I64 -> Engine Unit
+inputs-traced q place its-kind inputs count = do
+  _ <- add q 14 (word/add 16 (word/mul count 4)) (\e -> do
+    poke (cast (field e 0)) its-kind
+    poke (field e 2) place
+    poke (field e 3) (word/to-i32 count)
+    copy-firsts (level e 4) inputs count)
+  ()
+
+outputs-traced: Ptr Events -> Ptr (Ptr F32) -> I64 -> Engine Unit
+outputs-traced q outputs count = do
+  _ <- add q 15 (word/add 4 (word/mul count 4)) (\e -> do
+    poke (field e 0) (word/to-i32 count)
+    copy-firsts (level e 1) outputs count)
+  ()
+
+#[decreases(count)]
+copy-firsts: Ptr F32 -> Ptr (Ptr F32) -> I64 -> Engine Unit
+copy-firsts to from count =
+  if word/gt count 0 then do
+    let i = word/sub count 1
+    samples <- load from i
+    x <- peek samples
+    store to i x
+    copy-firsts to from i
+  else ()
+
 change-word: Change -> I64
 change-word change = case change of
   Started -> 1
@@ -301,6 +366,31 @@ read-entry e what = case what of
       name = if name-size < 0 then None else Some name,
       completion = if completion-size > 0 then Some completion else None
     })
+  11 -> do
+    id <- peek (field e 0)
+    Traced (GroupTraced id)
+  12 -> do
+    template <- peek (cast (field e 0))
+    id <- peek (field e 2)
+    Traced (NodeListed id template)
+  13 -> do
+    template <- peek (cast (field e 0))
+    id <- peek (field e 2)
+    units <- peek (field e 3)
+    Traced (SynthTraced id template units)
+  14 -> do
+    its-kind <- peek (cast (field e 0): Ptr (Ptr Kind))
+    place <- peek (field e 2)
+    count <- peek (field e 3)
+    inputs <- levels (level e 4) (word/of-i32 count) []
+    text <- peek (kind-of/name its-kind)
+    size <- peek (kind-of/name-size its-kind)
+    name <- text-at text size
+    Traced (InputsTraced place name inputs)
+  15 -> do
+    count <- peek (field e 0)
+    outputs <- levels (level e 1) (word/of-i32 count) []
+    Traced (OutputsTraced outputs)
   _ -> do
     id <- peek (field e 0)
     parent <- peek (field e 1)

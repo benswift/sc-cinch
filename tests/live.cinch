@@ -292,8 +292,10 @@ tree = [
 trees: Unit -> [IO] List Check
 trees () = sharing [\pair -> do
   _ <- same pair [tree]
-  all-of ["0", "99", "100", "101", "102", "1000", "77"] (\group -> each ["0", "1"] (\flag ->
-    agrees (join " " [group, flag]) pair [[fill "/g_queryTree % %" [group, flag]], [fill "/g_dumpTree % %" [group, flag]]]))]
+  checks <- all-of ["0", "99", "100", "101", "102", "1000", "77"] (\group -> each ["0", "1"] (\flag ->
+    agrees (join " " [group, flag]) pair [[fill "/g_queryTree % %" [group, flag]], [fill "/g_dumpTree % %" [group, flag]]]))
+  traces <- agrees "traces" pair [["/n_trace 0 99 100 1003"]]
+  traces : checks]
 
 -- | What clients hear when a synth ends and does something to the nodes around it. Another
 -- synth in another group ends some blocks later.

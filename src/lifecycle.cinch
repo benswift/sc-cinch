@@ -8,7 +8,7 @@ import data/option
 import memory
 import word as word
 
-export Phase (..), pausing, waking, ending
+export Phase (..), pausing, waking, ending, tracing
 
 -- | What to do when a node's turn to run comes.
 data Phase
@@ -18,6 +18,8 @@ data Phase
   | Asleep
   -- | Free it.
   | Ending
+  -- | Run it, and tell what happens in it this once.
+  | Traced
 
 -- | A node that is paused before its turn to be freed is not freed.
 pausing: Phase -> Phase
@@ -28,21 +30,30 @@ waking phase = case phase of
   Awake -> Awake
   Asleep -> Awake
   Ending -> Ending
+  Traced -> Traced
 
 ending: Phase -> Phase
 ending _ = Ending
+
+-- | This is for a group, or for a synth that has been constructed.
+tracing: Phase -> Phase
+tracing phase = case phase of
+  Awake -> Traced
+  _ -> phase
 
 phase-of: I64 -> Phase
 phase-of word =
   if word/eq word 0 then Awake
   else if word/eq word 1 then Asleep
-  else Ending
+  else if word/eq word 2 then Ending
+  else Traced
 
 phase-word: Phase -> I64
 phase-word phase = case phase of
   Awake -> 0
   Asleep -> 1
   Ending -> 2
+  Traced -> 3
 
 instance Stored Phase
   peek p = do
@@ -73,6 +84,9 @@ wakes s = change waking s
 ends: Life -> Option Life
 ends s = change ending s
 
+traces: Life -> Option Life
+traces s = if s.constructed then change tracing s else None
+
 -- | A synth that is freed while it runs has to wait for its next turn.
 frees: Life -> Option Life
 frees s =
@@ -89,6 +103,7 @@ starts s =
     Awake -> Some (Life { ..s, constructed = True, running = True })
     Asleep -> if s.constructed then None else Some (Life { ..s, constructed = True, running = True })
     Ending -> frees s
+    Traced -> Some (Life { ..s, phase = Awake, running = True })
 
 stops: Life -> Option Life
 stops s = if s.running then Some (Life { ..s, running = False }) else None
@@ -96,7 +111,7 @@ stops s = if s.running then Some (Life { ..s, running = False }) else None
 machine Synth
   state = Life
   init = Life { phase = Awake, constructed = False, running = False, freed = False }
-  actions = [pauses, wakes, ends, frees, starts, stops]
+  actions = [pauses, wakes, ends, traces, frees, starts, stops]
   fair = [starts, stops]
 
 -- | A plugin never loses its memory while it is using it.
@@ -115,6 +130,7 @@ is-ending s = case s.phase of
   Ending -> True
   Awake -> False
   Asleep -> False
+  Traced -> False
 
 is-freed: Life -> Bool
 is-freed s = s.freed
@@ -124,3 +140,4 @@ is-not-asleep s = case s.phase of
   Asleep -> False
   Awake -> True
   Ending -> True
+  Traced -> True

@@ -2,10 +2,13 @@
 
 import abi/graph as graph
 import abi/node as node
+import abi/ugen as ugen
 import abi/types
 import abi/world as world
 import data/machine
 import data/option
+import event (Events)
+import event as event
 import held as held
 import lookup as lookup
 import memory
@@ -19,7 +22,7 @@ import template as template
 import tree as tree
 import word as word
 
-export make, prepare, run, unmake, command
+export make, prepare, run, trace, unmake, command
 export find-control, set-control, map-to-control-bus, map-to-audio-bus
 export control-value, describe-control
 
@@ -98,7 +101,7 @@ destroy-units units count =
 prepare: Ptr State -> Ptr Graph -> Engine Unit
 prepare s g = do
   constructed <- peek (tree/constructed (cast g))
-  if word/eq (word/of-i32 constructed) 0 then do
+  if word/eq (word/of-i16 constructed) 0 then do
       poke (tree/constructed (cast g)) 1
       units <- peek (graph/units g)
       count <- peek (graph/unit-count g)
@@ -115,13 +118,40 @@ run s g = do
   active-count <- peek (graph/active-count g)
   calculate-units active (word/of-u32 active-count)
 
+-- | The same, and tell what goes into each unit and what comes out.
+trace: Ptr State -> Ptr Graph -> Engine Unit
+trace s g = do
+  queue <- peek (state/events s)
+  id <- peek (node/id (cast g))
+  t <- peek (node/template (cast g))
+  active <- peek (graph/active-units g)
+  active-count <- peek (graph/active-count g)
+  event/synth-traced queue id (address t) (word/to-i32 (word/of-u32 active-count))
+  trace-units queue active 0 (word/of-u32 active-count)
+
+#[decreases(count - i)]
+trace-units: Ptr Events -> Ptr (Ptr Ugen) -> I64 -> I64 -> Engine Unit
+trace-units queue units i count =
+  if word/lt i count then do
+    u <- load units i
+    its-kind <- peek (ugen/kind u)
+    inputs <- peek (ugen/input-samples u)
+    input-count <- peek (ugen/input-count u)
+    event/inputs-traced queue (word/to-i32 i) its-kind inputs (word/of-u32 input-count)
+    plugin/calculate u
+    outputs <- peek (ugen/output-samples u)
+    output-count <- peek (ugen/output-count u)
+    event/outputs-traced queue outputs (word/of-u32 output-count)
+    trace-units queue units (word/add i 1) count
+  else ()
+
 -- | Run a command for one of a synth's units, or keep it until they are constructed. The
 -- function is an address, and the arguments are OSC data of some size. Returns whether
 -- there was memory for it.
 command: Ptr State -> Ptr Graph -> Ptr Ugen -> I64 -> Ptr U8 -> I64 -> Engine Bool
 command s g u function arguments size = do
   constructed <- peek (tree/constructed (cast g))
-  if word/eq (word/of-i32 constructed) 0 then do
+  if word/eq (word/of-i16 constructed) 0 then do
       memory <- peek (state/pool s)
       held/hold memory g u function arguments size
     else do
@@ -135,7 +165,7 @@ unmake w s g = do
   units <- peek (graph/units g)
   count <- peek (graph/unit-count g)
   constructed <- peek (tree/constructed (cast g))
-  if word/eq (word/of-i32 constructed) 0 then () else destroy-units units (word/of-u32 count)
+  if word/eq (word/of-i16 constructed) 0 then () else destroy-units units (word/of-u32 count)
   all-units <- peek (world/unit-count w)
   poke (world/unit-count w) (wrapping-sub-u32 all-units count)
   graphs <- peek (world/graph-count w)

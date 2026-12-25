@@ -26,8 +26,8 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
   as they do in `scsynth`.
 - Plugins can have commands of their own (`/u_cmd`, `/cmd`), do slow work on another
   thread and send messages between threads.
-- `/n_trace` doesn't work yet. Neither do the scopes of a graphical client, which read
-  buses and buffers from shared memory.
+- The scopes of a graphical client don't work yet. They read buses and buffers from
+  shared memory.
 - It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.

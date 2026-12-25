@@ -51,6 +51,7 @@ void engine_trigger(Node* node, int64_t id, float value);
 void engine_reply(
     Node* node, int64_t id, const char* address, int64_t length, const float* values, int64_t count);
 void engine_print(World* world, const char* text, int64_t length);
+int64_t engine_holds_text(World* world);
 int64_t engine_ask(World* world, int64_t runs_world, const void* relay, const char* client,
     int64_t client_length, const char* name, int64_t name_length, const void* message, int64_t size);
 int64_t engine_transform_size(
@@ -115,6 +116,8 @@ InterfaceTable table;
 // What src/fourier.cinch has ready for transforms.
 void* plans;
 thread_local World* running_world = nullptr;
+// The world that this thread runs, even for a score.
+thread_local World* printing_world = nullptr;
 
 // Time
 
@@ -163,8 +166,14 @@ void fill_tables()
 
 bool define_unit(const char* name, size_t size, UnitCtorFunc construct, UnitDtorFunc destroy, uint32 flags)
 {
-    const UnitDef definition { construct, destroy, static_cast<int64_t>(size), flags, nullptr, 0 };
-    return units.try_emplace(name, UnitClass { definition, { } }).second;
+    const UnitDef definition { construct, destroy, static_cast<int64_t>(size), flags };
+    const auto [place, is_new] = units.try_emplace(name, UnitClass { definition, Lookup() });
+    if (is_new) {
+        // The map's copy of the name stays where it is.
+        place->second.name = place->first.c_str();
+        place->second.name_size = static_cast<int64_t>(place->first.size());
+    }
+    return is_new;
 }
 
 bool define_generator(const char* name, BufGenFunc function)
@@ -199,10 +208,10 @@ int print(const char* format, ...)
     va_list arguments;
     va_start(arguments, format);
     int count = 0;
-    if (running_world) {
+    if (printing_world && engine_holds_text(printing_world)) {
         char text[1024];
         count = std::vsnprintf(text, sizeof text, format, arguments);
-        engine_print(running_world, text, std::clamp(count, 0, static_cast<int>(sizeof text) - 1));
+        engine_print(printing_world, text, std::clamp(count, 0, static_cast<int>(sizeof text) - 1));
     } else {
         count = std::vprintf(format, arguments);
     }
@@ -470,6 +479,7 @@ void audio_thread_enter(World* world)
 {
     flush_tiny_numbers();
     running_world = world;
+    printing_world = world;
 }
 
 extern "C" {
@@ -665,6 +675,9 @@ int64_t start_stamp()
     const uint64_t fraction = (static_cast<uint64_t>(program_start.tv_nsec) << 32) / 1000000000u;
     return static_cast<int64_t>((seconds << 32) + fraction);
 }
+
+// Note that this thread runs a score.
+void score_enter(World* world) { printing_world = world; }
 
 // Write out each line as it ends, for a program that reads what this one prints.
 void console_by_line() { std::setvbuf(stdout, nullptr, _IOLBF, 0); }

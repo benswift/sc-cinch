@@ -178,6 +178,7 @@ commands = gen-one-of [
   orders,
   filled "/n_free %" [anything],
   filled "/n_run % %" [anything, integer 0 1],
+  filled "/n_trace % %" [anything, anything],
   filled "/n_set % %" [anything, settings],
   filled "/n_setn % % 2 % %" [anything, controls, quarter, quarter],
   filled "/n_fill % % % % missing 1 0.0" [anything, controls, integer 0 3, quarter],
