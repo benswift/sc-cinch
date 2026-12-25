@@ -109,9 +109,17 @@ render engines raw s = do
 -- | A shell command that renders the score in the file `score.osc`.
 rendering: Score -> Program -> String
 rendering s engine = fill
-  "% LD_LIBRARY_PATH=% timeout -s KILL 20 % -N score.osc % %.wav % % -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1"
-  [join " " s.variables, libraries, command engine, s.input, title engine, int s.rate, s.format, int s.channels, plugins,
-    join " " s.options, title engine]
+  "% LD_LIBRARY_PATH=% timeout -s KILL 20 % % -N score.osc % %.wav % % -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1"
+  [join " " s.variables, libraries, addresses s engine, command engine, s.input, title engine, int s.rate, s.format,
+    int s.channels, plugins, join " " s.options, title engine]
+
+-- | scsynth doesn't fill in what it gives libsndfile to open an input file with. Part of a
+-- random address is there, and for one in 3000 of them libsndfile can't open the file. So
+-- its addresses are the same every time.
+addresses: Score -> Program -> String
+addresses s engine = case engine of
+  Theirs | s.input /= "_" -> "setarch -R"
+  _ -> ""
 
 -- | How many seconds of processor time an engine takes for a score, without the system's.
 processor-time: Program -> Bytes -> Score -> [IO] F64
