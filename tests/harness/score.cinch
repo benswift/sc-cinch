@@ -219,15 +219,16 @@ ours s = do
 -- round, which has some length.
 --
 -- The engine reads the whole score first, and frees each message after playing it. Cinch has
--- memory of its own for short ones, but those of a kilobyte or more would count here.
+-- memory of its own for short ones, but those of a kilobyte or more would count here. So would
+-- what the C library keeps in a cache for each thread, which is why there is none.
 growth: List String -> F64 -> List (F64, List String) -> [IO] Option String
 growth once length events = do
   let first = (0.0, received "def memory\nInspectMemory.ir()" : once)
   let rounds = concat-map (\i -> one-round length events (mul-f64 length (number i))) (upto 6)
-  sound <- ours (looking-inside (score 2 (mul-f64 6.0 length) (first : rounds)))
+  let s = with-variables ["GLIBC_TUNABLES=glibc.malloc.tcache_count=0"] (score 2 (mul-f64 6.0 length) (first : rounds))
+  sound <- ours (looking-inside s)
   let used = lines-with "memory: " sound
-  -- The C library keeps some blocks for later in the first rounds.
-  case list/nub (list/drop 2 used) of
+  case list/nub (list/drop 1 used) of
     [_] -> None
     _ -> Some (join "\n" used)
 
