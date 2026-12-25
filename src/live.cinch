@@ -13,7 +13,6 @@ import client (Client)
 import client as client
 import console as console
 import data/bytes as bytes
-import data/option (is-none)
 import data/string as string
 import dump as dump
 import effect/channel (Channel)
@@ -28,7 +27,7 @@ import score (Event)
 import score as score
 import server (Server)
 import server as server
-import sockets (Sockets)
+import sockets (Sockets, Heard, Packet, Gone)
 import sockets as sockets
 import word as word
 
@@ -45,19 +44,37 @@ foreign import ccall "console_by_line" console-by-line: [IO] Unit
 
 -- | Run until a client says to quit. Returns why the server stopped or could not
 -- start, if that was not it.
-serve: Options -> I64 -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
-serve chosen port = do
+serve: Options -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
+serve chosen = do
   console-by-line
-  opened <- sockets/open chosen.address port
+  opened <- open-sockets chosen
   case opened of
-    None -> Some (string/concat "cannot listen on " (client/describe (client/over-udp chosen.address port)))
-    Some listening -> do
+    Err reason -> Some reason
+    Ok listening -> do
       let device = string/to-bytes chosen.device
       rate <- driver-open (bytes/bytes-data device) (bytes/len-i64 device) chosen.inputs chosen.outputs
       console/keep device
       w <- if word/eq rate 0 then null () else build/build chosen True (i64-to-f64 rate)
       if is-null w then Some "there is no sound"
         else play chosen listening w
+
+open-sockets: Options -> [IO, Foreign r] Result String Sockets
+open-sockets chosen = do
+  none <- sockets/start chosen.logins chosen.password
+  first <- case chosen.udp-port of
+    None -> Ok none
+    Some port -> do
+      opened <- sockets/open-datagrams none chosen.address port
+      maybe (cannot-listen "UDP" chosen.address port) Ok opened
+  case (first, chosen.tcp-port) of
+    (Ok sockets, Some port) -> do
+      opened <- sockets/open-listener sockets chosen.address port
+      maybe (cannot-listen "TCP" chosen.address port) Ok opened
+    _ -> first
+
+cannot-listen: String -> I64 -> I64 -> Result String Sockets
+cannot-listen protocol address port =
+  Err (string/concat-all ["cannot listen on ", client/describe (client/over-udp address port), " over ", protocol])
 
 play: Options -> Sockets -> Ptr World -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
 play chosen listening w = do
@@ -67,12 +84,13 @@ play chosen listening w = do
   if word/eq started 0 then Some "JACK would not start"
     else do
       console/print-line "sccinch is ready"
-      last <- with-helper listening loaded
+      last <- with-helper (Service { sockets = listening, engine = loaded, since = 0.0 })
       driver-stop
       -- Nothing else uses the world now.
-      after <- server/shut-down last
-      send-all listening after
-      if server/is-finished last then None else Some "the sound server has gone away"
+      after <- server/shut-down last.engine
+      told <- send-all (Service { ..last, engine = after })
+      sockets/finish told.sockets
+      if server/is-finished last.engine then None else Some "the sound server has gone away"
 
 -- | Load the definitions in the usual folders.
 load-definitions: Server r -> [IO, Foreign r] Server r
@@ -92,9 +110,16 @@ maybe-text found = case found of
 -- | What the loop works with. Chores go to the helper through one channel, and what
 -- came of them returns through the other. There is only ever one at a time.
 data Desk = {
-  listening: Sockets,
   chores: Channel Chore,
   findings: Channel Finding
+}
+
+-- | What changes each time that the loop goes round. `since` is when the jobs last had a
+-- turn.
+data Service (r: Region) = {
+  sockets: Sockets,
+  engine: Server r,
+  since: F64
 }
 
 -- | Do chores until there will be no more. `loop-thread` is the one that the loop is on.
@@ -176,47 +201,43 @@ moment = 0.0001
 patience: F64
 patience = 0.005
 
--- | `since` is when the jobs last had a turn. Nothing cancels this loop, but the compiler
--- accepts a loop without an end beside a task only if it could be cancelled.
+-- | Nothing cancels this loop, but the compiler accepts a loop without an end beside a task
+-- only if it could be cancelled.
 #[diverges]
-listen: Desk -> Server r -> F64 -> [IO, Cancel r, Channel, Foreign r] Server r
-listen desk engine since = case pollCancel () of
-  True -> engine
+listen: Desk -> Service r -> [IO, Cancel r, Channel, Foreign r] Service r
+listen desk service = case pollCancel () of
+  True -> service
   False -> do
-    (next, later) <- listen-once desk engine since
+    next <- listen-once desk service
     playing <- driver-running
-    if server/is-finished next || word/eq playing 0 then next else listen desk next later
+    if server/is-finished next.engine || word/eq playing 0 then next else listen desk next
 
--- | Hear a packet if there is one, and catch up with everything else.
-listen-once: Desk -> Server r -> F64 -> [IO, Channel, Foreign r] (Server r, F64)
-listen-once desk engine since = do
-  first <- sockets/hear desk.listening 0
-  got <- if is-none first then sockets/hear desk.listening 1 else first
+-- | Hear what there is, and catch up with everything else.
+listen-once: Desk -> Service r -> [IO, Channel, Foreign r] Service r
+listen-once desk service = do
+  (first, kept) <- sockets/hear service.sockets 0
+  -- If there was something already, there may be more.
+  let is-behind = not (is-empty first)
+  (heard, sockets) <- if is-behind then (first, kept) else sockets/hear kept 1
   now <- steady-seconds
-  heard <- case got of
-    None -> engine
-    Some (client, packet) -> hear engine client packet
-  -- If this one was there already, there may be more.
-  let is-behind = not (is-none first)
-  attended <- server/attend heard
+  told <- hear-each service.engine heard
+  attended <- server/attend told
   helped <- take-finding desk attended
-  let wait = is-behind && flt-f64 (sub-f64 now since) patience
+  let wait = is-behind && flt-f64 (sub-f64 now service.since) patience
   worked <- if wait then helped else work-until desk (add-f64 now turn) helped most-jobs
-  given <- give-out desk worked
-  sent <- send-all desk.listening given
-  (sent, if wait then since else now)
+  engine <- give-out desk worked
+  send-all (Service { sockets, engine, since = if wait then service.since else now })
 
 -- | Run the loop with a helper beside it. The compiler can only tell that both of them
 -- could be cancelled if they come before this in the file.
-with-helper: Sockets -> Server r -> [Async r, IO, Cancel r, Channel, Foreign r] Server r
-with-helper listening engine = do
+with-helper: Service r -> [Async r, IO, Cancel r, Channel, Foreign r] Service r
+with-helper service = do
   chores <- channel/new 1
   findings <- channel/new 1
-  now <- steady-seconds
   loop-thread <- this-thread
   withScope (\s -> do
     helper <- spawn s (help loop-thread chores findings)
-    last <- listen (Desk { listening, chores, findings }) engine now
+    last <- listen (Desk { chores, findings }) service
     channel/close chores
     ended <- joinAllOrCancel s helper
     ignore ended
@@ -251,11 +272,20 @@ work-until desk end engine count = do
           else waiting
 
 -- | Send what the server has for its clients.
-send-all: Sockets -> Server r -> [IO, Foreign r] Server r
-send-all listening engine = do
-  let (messages, rest) = server/take-outbox engine
-  sockets/send-each listening messages
-  rest
+send-all: Service r -> [IO, Foreign r] Service r
+send-all service = do
+  let (messages, rest) = server/take-outbox service.engine
+  (gone, sockets) <- sockets/send-each service.sockets messages
+  -- A client can go away before the server gets to its `/notify`.
+  Service { ..service, sockets, engine = foldl server/forget rest gone }
+
+hear-each: Server r -> List Heard -> [IO, Foreign r] Server r
+hear-each engine heard = case heard of
+  Nil -> engine
+  Cons (Packet client raw) others -> do
+    next <- hear engine client raw
+    hear-each next others
+  Cons (Gone client) others -> hear-each (server/forget engine client) others
 
 -- | Pass on a packet from a client.
 hear: Server r -> Client -> Bytes -> [IO, Foreign r] Server r

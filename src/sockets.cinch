@@ -1,4 +1,5 @@
--- The live server's socket, where clients send packets over UDP.
+-- The live server's sockets: one for clients that send packets over UDP, and one for each TCP
+-- connection.
 --
 -- The library's functions wait for one socket at a time, and at least a millisecond. These
 -- are the C library's.
@@ -8,50 +9,105 @@ import abi/slot as slot
 import abi/sockets as c
 import abi/types
 import allocation as allocation
-import client (Client, Port)
+import client (Client, Port, Connected, Nowhere)
 import client as client
+import connection (Connection, Stays, Leaves, Dismissed)
+import connection as connection
 import console as console
 import data/bytes as bytes
 import data/machine (u16-to-be, u16-from-be, u32-to-be, u32-from-be)
+import data/map (Map)
+import data/map as table
+import data/string as string
 import memory
 import outside as outside
 import word as word
 
-export Sockets, open, hear, send-each
+export Sockets, Heard (..), start, open-datagrams, open-listener
+export hear, send-each, finish
 
 foreign import ccall "socket" c-socket: I32 -> I32 -> I32 -> [IO] I32
+foreign import ccall "setsockopt" c-setsockopt: I32 -> I32 -> I32 -> I64 -> I32 -> [IO] I32
 foreign import ccall "bind" c-bind: I32 -> I64 -> I32 -> [IO] I32
+foreign import ccall "listen" c-listen: I32 -> I32 -> [IO] I32
+foreign import ccall "accept4" c-accept: I32 -> I64 -> I64 -> I32 -> [IO] I32
 foreign import ccall "poll" c-poll: I64 -> I64 -> I32 -> [IO] I32
 foreign import ccall "recvfrom" c-recvfrom: I32 -> I64 -> I64 -> I32 -> I64 -> I64 -> [IO] I64
 foreign import ccall "sendto" c-sendto: I32 -> I64 -> I64 -> I32 -> I64 -> I32 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
+foreign import ccall "steady_seconds" steady-seconds: [IO] F64
 
 data Sockets = {
+  -- | Where packets arrive over UDP, and where TCP clients connect. These are -1 if the server
+  -- doesn't listen there.
   datagrams: I32,
-  -- | Memory for what to ask `poll`.
+  listener: I32,
+  connections: Map I64 Connection,
+  -- | The number of the next connection. No two have the same.
+  next-number: I64,
+  most-connections: I64,
+  password: Option String,
+  -- | When to look for new connections again, after one couldn't be accepted.
+  rested: F64,
+  -- | Memory for what to ask `poll`: the first two are for the sockets above.
   slots: Ptr Slot,
-  -- | Memory for an address, for its size and for what arrives.
+  -- | Memory for an address, for a number and for what arrives.
   place: Ptr Endpoint,
-  place-size: Ptr I32,
+  cell: Ptr I32,
   room: Ptr U8
 }
 
--- | More than fits in a packet.
+data Heard
+  | Packet Client Bytes
+  -- | A client's connection has ended.
+  | Gone Client
+
+-- | More than fits in a packet over UDP.
 room-size: I64
 room-size = 65536
 
--- | Listen on a port of an IPv4 address. There is nothing if that isn't possible.
-open: I64 -> I64 -> [IO, ..Engine] Option Sockets
-open host port = do
-  file <- c-socket c/internet c/datagrams 0
+-- | Without any sockets yet.
+start: I64 -> Option String -> [IO, ..Engine] Sockets
+start most-connections password = do
+  slots <- allocation/allocate (word/mul (word/add most-connections 2) slot/size)
   place <- allocation/allocate endpoint/size
-  write-place place host port
-  bound <- c-bind file (address place) (word/to-i32 endpoint/size)
-  if bound < 0 then None
-    else do
-      slots <- allocation/allocate slot/size
-      place-size <- allocation/allocate 4
-      room <- allocation/allocate room-size
-      Some (Sockets { datagrams = file, slots, place, place-size, room })
+  cell <- allocation/allocate 4
+  room <- allocation/allocate room-size
+  Sockets {
+    datagrams = -1,
+    listener = -1,
+    connections = table/empty,
+    next-number = 1,
+    most-connections,
+    password,
+    rested = 0.0,
+    slots,
+    place,
+    cell,
+    room
+  }
+
+-- | Listen to a UDP port of an IPv4 address. There is nothing if that isn't possible.
+open-datagrams: Sockets -> I64 -> I64 -> [IO, ..Engine] Option Sockets
+open-datagrams sockets host port = do
+  file <- c-socket c/internet c/datagrams 0
+  bound <- take-place sockets file host port
+  if bound < 0 then None else Some (Sockets { ..sockets, datagrams = file })
+
+-- | The same for a TCP port.
+open-listener: Sockets -> I64 -> I64 -> [IO, ..Engine] Option Sockets
+open-listener sockets host port = do
+  file <- c-socket c/internet c/connections 0
+  -- The port can still have old connections of a server that has ended.
+  turn-on sockets file c/socket-level c/reuse-address
+  bound <- take-place sockets file host port
+  listens <- if bound < 0 then bound else c-listen file c/longest-queue
+  if listens < 0 then None else Some (Sockets { ..sockets, listener = file })
+
+take-place: Sockets -> I32 -> I64 -> I64 -> [IO, ..Engine] I32
+take-place sockets file host port = do
+  write-place sockets.place host port
+  c-bind file (address sockets.place) (word/to-i32 endpoint/size)
 
 write-place: Ptr Endpoint -> I64 -> I64 -> Engine Unit
 write-place place host port = do
@@ -59,36 +115,177 @@ write-place place host port = do
   poke (endpoint/port place) (u16-to-be (wrapping-i64-to-u16 port))
   poke (endpoint/host place) (u32-to-be (word/to-u32 host))
 
--- | The next packet, if one comes within some milliseconds.
-hear: Sockets -> I32 -> [IO, ..Engine] Option (Client, Bytes)
-hear sockets patience = do
-  poke (slot/file sockets.slots) sockets.datagrams
-  poke (slot/wanted sockets.slots) c/can-read
-  poke (slot/found sockets.slots) 0
-  _ <- c-poll (address sockets.slots) 1 patience
-  found <- peek (slot/found sockets.slots)
-  if found == 0 then None else receive sockets
+turn-on: Sockets -> I32 -> I32 -> I32 -> [IO, ..Engine] Unit
+turn-on sockets file level option = do
+  poke sockets.cell 1
+  _ <- c-setsockopt file level option (address sockets.cell) 4
+  ()
 
-receive: Sockets -> [IO, ..Engine] Option (Client, Bytes)
+-- Hearing
+
+-- | What there is to hear, with one packet at most from each client. Waits for some
+-- milliseconds if there is nothing.
+hear: Sockets -> I32 -> [IO, ..Engine] (List Heard, Sockets)
+hear sockets patience = do
+  now <- steady-seconds
+  let all = table/values sockets.connections
+  let count = wrapping-u64-to-i64 (table/size sockets.connections)
+  let accepts = count < sockets.most-connections && fge-f64 now sockets.rested
+  ask-about sockets.slots sockets.datagrams c/can-read
+  ask-about (slot-at sockets.slots 1) (if accepts then sockets.listener else -1) c/can-read
+  ask-about-each (slot-at sockets.slots 2) all
+  _ <- c-poll (address sockets.slots) (word/add count 2) (if any connection/is-ready all then 0 else patience)
+  has-packet <- peek (slot/found sockets.slots)
+  has-caller <- peek (slot/found (slot-at sockets.slots 1))
+  packets <- if has-packet == 0 then [] else receive sockets
+  (heard, served) <- serve-each sockets now (slot-at sockets.slots 2) all packets
+  accepted <- if has-caller == 0 then served else accept served now
+  (reverse heard, accepted)
+
+slot-at: Ptr Slot -> I64 -> Ptr Slot
+slot-at p i = offset p (word/mul i slot/size)
+
+-- | Ask whether a file is ready for something. There is no answer about a negative one.
+ask-about: Ptr Slot -> I32 -> I64 -> Engine Unit
+ask-about p file events = do
+  poke (slot/file p) file
+  poke (slot/wanted p) (word/to-i16 events)
+  poke (slot/found p) 0
+
+ask-about-each: Ptr Slot -> List Connection -> Engine Unit
+ask-about-each p all = case all of
+  Nil -> ()
+  Cons one others -> do
+    let reads = if connection/wants-more one then c/can-read else 0
+    let writes = if one.owed > 0 then c/can-write else 0
+    ask-about p (if connection/is-shut one then -1 else one.file) (word/or reads writes)
+    ask-about-each (slot-at p 1) others
+
+receive: Sockets -> [IO, ..Engine] List Heard
 receive sockets = do
-  poke sockets.place-size (word/to-i32 endpoint/size)
-  size <- c-recvfrom sockets.datagrams (address sockets.room) room-size c/no-waiting (address sockets.place) (address sockets.place-size)
-  if size < 0 then None
+  poke sockets.cell (word/to-i32 endpoint/size)
+  size <- c-recvfrom sockets.datagrams (address sockets.room) room-size c/no-waiting (address sockets.place) (address sockets.cell)
+  if size < 0 then []
     else do
       host <- peek (endpoint/host sockets.place)
       port <- peek (endpoint/port sockets.place)
       packet <- outside/bytes-at sockets.room size
-      Some (client/over-udp (word/of-u32 (u32-from-be host)) (wrapping-u16-to-i64 (u16-from-be port)), packet)
+      [Packet (client/over-udp (word/of-u32 (u32-from-be host)) (wrapping-u16-to-i64 (u16-from-be port))) packet]
 
--- | Send packets to clients. One that has gone away is no trouble to the others.
-send-each: Sockets -> List (Client, Bytes) -> [IO, ..Engine] Unit
-send-each sockets packets = case packets of
-  Nil -> ()
-  Cons (to, packet) others -> do
-    case client/way to of
-      Port host port -> do
-        write-place sockets.place host port
-        _ <- c-sendto sockets.datagrams (bytes/bytes-data packet) (bytes/len-i64 packet) 0 (address sockets.place) (word/to-i32 endpoint/size)
-        console/keep packet
-      _ -> ()
-    send-each sockets others
+accept: Sockets -> F64 -> [IO, ..Engine] Sockets
+accept sockets now = do
+  file <- c-accept sockets.listener 0 0 c/close-on-exec
+  if file < 0 then Sockets { ..sockets, rested = add-f64 now 1.0 }
+    else do
+      turn-on sockets file c/tcp-level c/no-delay
+      -- Without this, a client whose computer has gone away would keep its place for ever.
+      turn-on sockets file c/socket-level c/keep-alive
+      let one = connection/start sockets.next-number file sockets.password
+      put (Sockets { ..sockets, next-number = word/add sockets.next-number 1 }) one
+
+put: Sockets -> Connection -> Sockets
+put sockets one = Sockets { ..sockets, connections = table/insert one.number one sockets.connections }
+
+-- | See to every connection that has something to do. What there is to hear is newest first.
+serve-each: Sockets -> F64 -> Ptr Slot -> List Connection -> List Heard -> [IO, ..Engine] (List Heard, Sockets)
+serve-each sockets now p all heard = case all of
+  Nil -> (heard, sockets)
+  Cons one others -> do
+    found <- peek (slot/found p)
+    let is-idle = found == 0 && not (connection/is-ready one)
+    moved <- exchange sockets now (word/of-i16 found) one
+    let (packet, next) = connection/take moved now
+    let from = client/over-tcp one.number
+    let news = maybe heard (\raw -> Packet from raw : heard) packet
+    case connection/outlook next now of
+      Stays -> serve-each (if is-idle then sockets else put sockets next) now (slot-at p 1) others news
+      Leaves -> do
+        left <- drop sockets next
+        serve-each left now (slot-at p 1) others (Gone from : news)
+      Dismissed reason -> do
+        console/print-line (string/concat-all [client/describe from, " ", reason])
+        left <- drop sockets next
+        serve-each left now (slot-at p 1) others (Gone from : news)
+
+drop: Sockets -> Connection -> [IO] Sockets
+drop sockets one = do
+  _ <- c-close one.file
+  Sockets { ..sockets, connections = table/delete one.number sockets.connections }
+
+-- | Move the bytes that a connection is ready for. Whatever else there is to know about it, such
+-- as an error or the client's end, shows up when reading.
+exchange: Sockets -> F64 -> I64 -> Connection -> [IO, ..Engine] Connection
+exchange sockets now events one = do
+  sent <- if word/and events c/can-write == 0 then one else flush now one
+  if word/and events (word/not c/can-write) == 0 then sent
+    else do
+      size <- c-recvfrom one.file (address sockets.room) room-size c/no-waiting 0 0
+      if size > 0 then do
+          -- Say straight away that the bytes have come. Most clients hold a small message back
+          -- until they know that about the one before, and Linux would wait for 40 ms. This
+          -- only lasts until the next time.
+          turn-on sockets one.file c/tcp-level c/quick-reply
+          piece <- outside/bytes-at sockets.room size
+          connection/add-bytes sent piece
+        else if size == 0 then connection/end sent
+        else sent
+
+-- Sending
+
+-- | Send packets to clients. Returns the clients that have gone. One of those is no trouble
+-- to the others.
+send-each: Sockets -> List (Client, Bytes) -> [IO, ..Engine] (List Client, Sockets)
+send-each sockets packets =
+  if is-empty packets then ([], sockets)
+  else do
+    now <- steady-seconds
+    (gone, posted) <- post-each sockets now packets []
+    flushed <- flush-each posted now (table/values posted.connections)
+    (gone, flushed)
+
+post-each: Sockets -> F64 -> List (Client, Bytes) -> List Client -> [IO, ..Engine] (List Client, Sockets)
+post-each sockets now packets gone = case packets of
+  Nil -> (gone, sockets)
+  Cons (to, packet) others -> case client/way to of
+    Nowhere -> post-each sockets now others gone
+    Port host port -> do
+      write-place sockets.place host port
+      _ <- c-sendto sockets.datagrams (bytes/bytes-data packet) (bytes/len-i64 packet) 0 (address sockets.place) (word/to-i32 endpoint/size)
+      console/keep packet
+      post-each sockets now others gone
+    Connected number -> case table/lookup number sockets.connections of
+      None -> post-each sockets now others (to : gone)
+      Some one -> post-each (put sockets (connection/add-reply one now packet)) now others gone
+
+flush-each: Sockets -> F64 -> List Connection -> [IO, ..Engine] Sockets
+flush-each sockets now all = case all of
+  Nil -> sockets
+  Cons one others ->
+    if one.owed == 0 then flush-each sockets now others
+    else do
+      flushed <- flush now one
+      flush-each (put sockets flushed) now others
+
+-- | Send as much as the client's system takes now.
+flush: F64 -> Connection -> [IO] Connection
+flush now one = do
+  let ready = connection/prepare one
+  let start = word/add (bytes/bytes-data ready.leaving) ready.gone
+  sent <- c-sendto ready.file start (word/sub (bytes/len-i64 ready.leaving) ready.gone) c/no-waiting 0 0
+  console/keep ready.leaving
+  if sent > 0 then connection/count-sent ready now sent else ready
+
+-- | Give clients what is left for them, for as long as they take it.
+finish: Sockets -> [IO, ..Engine] Unit
+finish sockets = do
+  now <- steady-seconds
+  finish-by (add-f64 now 10.0) sockets 10000000
+
+#[decreases(turns)]
+finish-by: F64 -> Sockets -> I64 -> [IO, ..Engine] Unit
+finish-by end sockets turns = do
+  now <- steady-seconds
+  if word/gt turns 0 && flt-f64 now end && any (connection/is-taking now) (table/values sockets.connections) then do
+      (_, next) <- hear sockets 1
+      finish-by end next (word/sub turns 1)
+    else ()

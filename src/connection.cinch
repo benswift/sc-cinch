@@ -1,0 +1,156 @@
+-- One client's TCP connection: which packets have come, and what is on its way out.
+-- src/sockets.cinch moves the bytes.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/string as string
+import reader as reader
+import stream (Stream, Whole, Part, Broken)
+import stream as stream
+import word as word
+
+export Connection (..), Stage (..), Outlook (..), start, outlook
+export add-bytes, end, take, is-ready, wants-more, is-shut
+export add-reply, prepare, count-sent, is-taking
+
+data Connection = {
+  number: I64,
+  file: I32,
+  stage: Stage,
+  incoming: Stream,
+  -- | What is on its way out, how much of that has gone, and what comes after it, newest
+  -- first.
+  leaving: Bytes,
+  gone: I64,
+  later: List Bytes,
+  -- | How many bytes the client still has to take, and when it last took some.
+  owed: I64,
+  took: F64
+}
+
+data Stage
+  -- | The first packet has to be the password.
+  | Locked String
+  | Open
+  -- | The password was wrong. The connection keeps its place until some time, so that
+  -- guessing is slow.
+  | Refused F64
+  -- | The client has gone. What came before that is still carried out.
+  | Ended
+
+-- | What should happen to a connection.
+data Outlook
+  | Stays
+  | Leaves
+  -- | The server ends it, for some reason.
+  | Dismissed String
+
+start: I64 -> I32 -> Option String -> Connection
+start number file password = Connection {
+  number,
+  file,
+  stage = maybe Open Locked password,
+  incoming = stream/empty,
+  leaving = bytes/new 0,
+  gone = 0,
+  later = [],
+  owed = 0,
+  took = 0.0
+}
+
+outlook: Connection -> F64 -> Outlook
+outlook c now = case c.stage of
+  Ended -> if is-ready c then Stays else Leaves
+  Refused end -> if fge-f64 now end then Dismissed wrong-password else Stays
+  -- There is no telling who this is, so not much is kept.
+  Locked _ -> if stream/size-of c.incoming > 65536 then Dismissed wrong-password else Stays
+  Open -> if c.owed > 16777216 && not (is-taking now c) then Dismissed "doesn't read what it gets" else Stays
+
+wrong-password: String
+wrong-password = "gave a wrong password"
+
+-- Coming in
+
+add-bytes: Connection -> Bytes -> Connection
+add-bytes c piece = Connection { ..c, incoming = stream/add c.incoming piece }
+
+-- | Nothing more will come, and nobody will read what is on its way out.
+end: Connection -> Connection
+end c = Connection { ..c, stage = Ended, leaving = bytes/new 0, gone = 0, later = [], owed = 0 }
+
+-- | Take out a packet for the server, if there is one.
+take: Connection -> F64 -> (Option Bytes, Connection)
+take c now =
+  if not (is-ready c) then (None, c)
+  else
+    let
+      (found, incoming) = stream/next c.incoming
+      next = Connection { ..c, incoming }
+    in case found of
+      Part -> (None, next)
+      Broken -> (None, end next)
+      Whole packet -> case c.stage of
+        Locked password ->
+          let stage = if opens password packet then Open else Refused (add-f64 now 1.0)
+          in (None, Connection { ..next, stage })
+        _ -> (if bytes/len packet == 0 then None else Some packet, next)
+
+-- | Whether a packet is the password. That can have a zero after it, and then anything.
+opens: String -> Bytes -> Bool
+opens password packet =
+  let text = string/to-bytes password in
+  case reader/take (bytes/len text) (reader/start packet) of
+    Err _ -> False
+    Ok (given, after) -> given == text && (case reader/u8 after of
+      Ok (next, _) -> next == 0
+      Err _ -> True)
+
+-- | Whether to look for another packet in what has come.
+is-ready: Connection -> Bool
+is-ready c = is-heard c && stream/is-behind c.incoming
+
+wants-more: Connection -> Bool
+wants-more c = case c.stage of
+  Ended -> False
+  _ -> is-heard c && not (stream/is-behind c.incoming)
+
+-- | Whether nothing goes in or out any more.
+is-shut: Connection -> Bool
+is-shut c = case c.stage of
+  Ended -> True
+  Refused _ -> True
+  _ -> False
+
+-- | A client that doesn't read has to wait, since more commands could mean more replies.
+is-heard: Connection -> Bool
+is-heard c = case c.stage of
+  Refused _ -> False
+  _ -> c.owed <= 1048576
+
+-- Going out
+
+add-reply: Connection -> F64 -> Bytes -> Connection
+add-reply c now packet = case c.stage of
+  Ended -> c
+  _ ->
+    let piece = stream/framed packet
+    in Connection {
+      ..c,
+      later = piece : c.later,
+      owed = word/add c.owed (bytes/len-i64 piece),
+      took = if c.owed == 0 then now else c.took
+    }
+
+-- | Make one piece of everything that there is to send, once the piece before it has gone.
+prepare: Connection -> Connection
+prepare c =
+  if c.gone < bytes/len-i64 c.leaving || is-empty c.later then c
+  else Connection { ..c, leaving = build/concat (reverse c.later), gone = 0, later = [] }
+
+-- | The client's system has taken some more bytes.
+count-sent: Connection -> F64 -> I64 -> Connection
+count-sent c now count = Connection { ..c, gone = word/add c.gone count, owed = word/sub c.owed count, took = now }
+
+-- | Whether there is something left for a client that has taken some in the last few seconds.
+is-taking: F64 -> Connection -> Bool
+is-taking now c = c.owed > 0 && flt-f64 (sub-f64 now c.took) 5.0

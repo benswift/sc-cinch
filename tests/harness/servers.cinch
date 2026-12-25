@@ -12,7 +12,7 @@ import data/list as list
 import data/path (from-string)
 import data/string as string
 import effect/net as net
-import effect/net (UdpSocket)
+import effect/net (Socket, UdpSocket, TimedOut)
 import effect/process as process
 import effect/process (Child)
 import files (with-c-string)
@@ -21,15 +21,16 @@ import tests/harness/message (encoded, fill, int, shown)
 import tests/harness/numbers (nat-to-u32)
 import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/system (
-  each, give-up, lenient, now, own-folder, own-number, piece, quoted, read, read-text, setting, shell, sleep, write)
+  byte-at, each, give-up, lenient, now, own-folder, own-number, piece, quoted, read, read-text, setting, shell, sleep, write)
 import text/binary (u32, u64, BigEndian)
-import text/scan (join, string-split-on, string-starts-with)
+import text/scan (join, string-contains, string-split-on, string-starts-with)
 import word as word
 
-export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, with-both, another, another-at
-export Setup (..), setup, with-one, with-exact-card, until-the-end
+export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, with-both
+export another, another-at, another-over-tcp, disconnect, Protocol (..), Arrival (..), packet-within, send-bytes, sized
+export Setup (..), setup, with-one, with-exact-card, with-successors, until-the-end
 export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
-export printed, skip-printed, quit, is-running, process-of, folder-of, name-of
+export printed, skip-printed, until-printed, quit, is-running, process-of, folder-of, name-of, port-text
 
 foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
 foreign import ccall "close" c-close: I32 -> [IO] I32
@@ -42,12 +43,25 @@ data Server = {
   -- | Where it writes a file that has no folder in its name.
   folder: String,
   child: Child,
-  socket: UdpSocket,
+  line: Line,
   host: String,
   port: U64,
   -- | A file that says how much of what it printed has been read.
   seen: String
 }
+
+-- | How a client talks to a server.
+data Line
+  | Packets UdpSocket
+  | Connection Socket
+  -- | There is no connection until the server listens.
+  | Unconnected
+
+-- | Where a server listens. With both, the first client uses UDP.
+data Protocol
+  | Udp
+  | Tcp
+  | Both
 
 -- | scsynth, and then sccinch.
 type Pair = (Server, Server)
@@ -57,6 +71,9 @@ folder-of server = server.folder
 
 name-of: Server -> String
 name-of server = server.name
+
+port-text: Server -> String
+port-text server = string/from-u64 server.port
 
 -- | How many seconds a server can take to answer.
 patience: F64
@@ -149,7 +166,8 @@ data Setup = {
   before-server: String,
   options: String,
   -- | The address that a server listens on.
-  host: String
+  host: String,
+  protocol: Protocol
 }
 
 -- | Where servers listen, and clients have their sockets, if nothing else is asked for.
@@ -157,7 +175,7 @@ own-host: String
 own-host = "127.0.0.1"
 
 setup: I64 -> String -> String -> Setup
-setup period before-server options = Setup { period, priority = "-r", before-jack = "", before-server, options, host = own-host }
+setup period before-server options = Setup { period, priority = "-r", before-jack = "", before-server, options, host = own-host, protocol = Udp }
 
 -- | The start of every command: where the project and JACK are.
 places: [IO] String
@@ -210,28 +228,48 @@ start-server folder place card program how = do
   start <- places
   let port = port-of place program
   bound <- until-the-end "KILL"
-  let listening = if how.host == own-host then "" else string/concat "-B " how.host
-  let line = string/concat start (fill
-        "rm -rf % && mkdir % && cd % && exec env % % % stdbuf -oL % -u % % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
-        [name, name, name, environment card, how.before-server, bound, command program, string/from-u64 port, listening, plugins, how.options, name])
+  let ports = case how.protocol of
+        Udp -> fill "-u %" [string/from-u64 port]
+        Tcp -> fill "-t %" [string/from-u64 port]
+        Both -> fill "-u % -t %" [string/from-u64 port, string/from-u64 port]
+  let listening = if how.host == own-host then ports else fill "% -B %" [ports, how.host]
+  let shell-line = string/concat start (fill
+        "rm -rf % && mkdir % && cd % && exec env % % % stdbuf -oL % % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
+        [name, name, name, environment card, how.before-server, bound, command program, listening, plugins, how.options, name])
   -- For tools/test.sh, which tidies up after a server that was killed.
   write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
-  child <- run-in folder line
-  socket <- client-socket own-host
+  child <- run-in folder shell-line
+  line <- case how.protocol of
+    Tcp -> Unconnected
+    _ -> packets-from own-host
   let inside = string/concat-all [folder, "/", name]
   let seen = string/concat inside ".seen"
   write seen (string/to-bytes "0")
-  Server { name, folder = inside, child, socket, host = how.host, port, seen }
+  Server { name, folder = inside, child, line, host = how.host, port, seen }
 
-client-socket: String -> [IO] UdpSocket
-client-socket host = do
+packets-from: String -> [IO] Line
+packets-from host = do
   opened <- net/udp-bind host 0
-  must-work "open a socket" opened
+  socket <- must-work "open a socket" opened
+  Packets socket
+
+-- | Connect to a server if it listens.
+connect: Server -> [IO] Server
+connect server = do
+  opened <- net/connect-timeout server.host server.port 5000
+  case opened of
+    Ok socket -> Server { ..server, line = Connection socket }
+    Err _ -> do
+      sleep 0.01
+      server
 
 -- | Wait until a server answers. It can get more than one of these questions at once.
 #[diverges]
-wait-for: F64 -> Server -> [IO] Unit
-wait-for latest server = do
+wait-for: F64 -> Server -> [IO] Server
+wait-for latest unconnected = do
+  server <- case unconnected.line of
+    Unconnected -> connect unconnected
+    _ -> unconnected
   tell server ["/status"]
   found <- next-within 0.01 server
   time <- now
@@ -239,7 +277,7 @@ wait-for latest server = do
   if maybe False (string-starts-with "/status.reply") found then do
       _ <- replies server
       _ <- printed server
-      ()
+      server
     else if flt-f64 time latest && not ended then wait-for latest server
     else do
       text <- printed server
@@ -254,20 +292,42 @@ has-ended server = do
   ended <- c-waitpid (word/to-i32 (wrapping-u64-to-i64 number)) 0 1
   i32-to-i64 ended /= 0
 
--- | Another client of the same server.
+-- | Another client of the same server, which uses the same protocol.
 another: Server -> [IO] Server
-another server = another-at own-host server
+another server = case server.line of
+  Packets _ -> another-at own-host server
+  _ -> another-over-tcp server
 
--- | The same with an address of its own. All that start with 127 are this computer's.
+-- | One that sends packets from an address of its own. All that start with 127 are this
+-- computer's.
 another-at: String -> Server -> [IO] Server
 another-at host server = do
-  socket <- client-socket host
+  line <- packets-from host
+  with-line server line
+
+another-over-tcp: Server -> [IO] Server
+another-over-tcp server = do
+  opened <- net/connect-timeout server.host server.port 5000
+  socket <- must-work "connect" opened
+  with-line server (Connection socket)
+
+with-line: Server -> Line -> [IO] Server
+with-line server line = do
   number <- unique
   let seen = string/concat server.seen (int number)
   write seen (string/to-bytes "0")
-  let other = Server { ..server, socket, seen }
+  let other = Server { ..server, line, seen }
   _ <- printed other
   other
+
+-- | End a client's connection.
+disconnect: Server -> [IO] Unit
+disconnect server = case server.line of
+  Connection socket -> do
+    outcome <- net/close socket
+    ignore outcome
+    ()
+  _ -> ()
 
 stop: Server -> [IO] Unit
 stop server = do
@@ -318,11 +378,11 @@ with-both: forall a. Setup -> (Pair -> [IO] a) -> [IO] a
 with-both how body = in-a-place (\place folder -> do
   (card, pair) <- alone (do
     card <- start-card folder place how
-    first <- start-server folder place card.name Theirs how
-    second <- start-server folder place card.name Ours how
+    theirs <- start-server folder place card.name Theirs how
+    ours <- start-server folder place card.name Ours how
     time <- now
-    wait-for (add-f64 time patience) first
-    wait-for (add-f64 time patience) second
+    first <- wait-for (add-f64 time patience) theirs
+    second <- wait-for (add-f64 time patience) ours
     (card, (first, second)))
   result <- body pair
   case pair of
@@ -341,9 +401,9 @@ with-one: forall a. Setup -> Program -> (Server -> [IO] a) -> [IO] a
 with-one how program body = in-a-place (\place folder -> do
   (card, server) <- alone (do
     card <- start-card folder place how
-    server <- start-server folder place card.name program how
+    started <- start-server folder place card.name program how
     time <- now
-    wait-for (add-f64 time patience) server
+    server <- wait-for (add-f64 time patience) started
     (card, server))
   result <- body server
   stop server
@@ -352,23 +412,50 @@ with-one how program body = in-a-place (\place folder -> do
 
 -- | sccinch on the sound card of tests/native/card.cpp, which plays so many frames in a
 -- second and has an exact clock.
-with-exact-card: forall a. Nat -> (Server -> [IO] a) -> [IO] a
-with-exact-card rate body = in-a-place (\place folder -> do
-  server <- start-server folder place "none" Ours
-    (setup 64 (fill "LD_LIBRARY_PATH=$root/.work/card CARD_RATE=%" [string/from-nat rate]) "")
+with-exact-card: forall a. Nat -> Protocol -> (Server -> [IO] a) -> [IO] a
+with-exact-card rate protocol body = in-a-place (\place folder -> on-exact-card folder place rate protocol body)
+
+on-exact-card: forall a. String -> Nat -> Nat -> Protocol -> (Server -> [IO] a) -> [IO] a
+on-exact-card folder place rate protocol body = do
+  let variables = fill "LD_LIBRARY_PATH=$root/.work/card CARD_RATE=%" [string/from-nat rate]
+  started <- start-server folder place "none" Ours (Setup { ..setup 64 variables "", protocol })
   time <- now
-  wait-for (add-f64 time patience) server
+  server <- wait-for (add-f64 time patience) started
   result <- body server
   stop server
-  result)
+  result
+
+-- | One server after another on the same TCP port.
+with-successors: forall a. List (Server -> [IO] a) -> [IO] List a
+with-successors bodies = in-a-place (\place folder -> each bodies (\body -> on-exact-card folder place 48000 Tcp body))
 
 -- Talking
 
 send: Server -> Bytes -> [IO] Unit
-send server packet = do
-  outcome <- net/udp-send-to server.socket server.host server.port packet
-  ignore outcome
-  ()
+send server packet = case server.line of
+  Packets socket -> do
+    outcome <- net/udp-send-to socket server.host server.port packet
+    ignore outcome
+    ()
+  _ -> send-bytes server (sized packet)
+
+-- | Send bytes over TCP as they are. A server that has closed the connection doesn't get
+-- them.
+#[diverges]
+send-bytes: Server -> Bytes -> [IO] Unit
+send-bytes server raw = case server.line of
+  Connection socket -> do
+    outcome <- net/write socket raw
+    case outcome of
+      Ok count -> do
+        let left = word/sub (bytes/len-i64 raw) (wrapping-u64-to-i64 count)
+        if left > 0 then send-bytes server (piece raw (wrapping-u64-to-i64 count) left) else ()
+      Err _ -> ()
+  _ -> ()
+
+-- | What goes over TCP, and into a bundle, for a packet: how long it is, and then the packet.
+sized: Bytes -> Bytes
+sized packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
 
 -- | Send messages one by one.
 tell: Server -> List String -> [IO] Unit
@@ -395,20 +482,66 @@ tell-at server seconds messages = do
 -- | A bundle for a time in OSC's units, in which 1 is straight away.
 bundle: U64 -> List Bytes -> Bytes
 bundle time packets =
-  let sized = \packet -> build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
-  in build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] (list/map sized packets))
+  build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] (list/map sized packets))
 
 -- | The next thing that a server says, if it does within some time.
 next-within: F64 -> Server -> [IO] Option String
 next-within seconds server = do
-  outcome <- net/udp-set-read-timeout server.socket (saturating-f64-to-u64 (add-f64 (mul-f64 seconds 1000.0) 1.0))
-  ignore outcome
-  found <- net/udp-recv-from-timeout server.socket 65536
+  found <- packet-within seconds server
   case found of
-    Err _ -> None
-    Ok (_, raw) -> case osc/packet raw of
+    Arrived raw -> case osc/packet raw of
       Ok p -> Some (join "; " (list/map shown (osc/messages p)))
       Err _ -> give-up (string/concat server.name " sent something that isn't a message")
+    _ -> None
+
+-- | What a client gets within some time.
+data Arrival
+  | Arrived Bytes
+  | Silence
+  -- | The server has closed the connection.
+  | Closed
+
+packet-within: F64 -> Server -> [IO] Arrival
+packet-within seconds server = do
+  let limit = saturating-f64-to-u64 (add-f64 (mul-f64 seconds 1000.0) 1.0)
+  case server.line of
+    Packets socket -> do
+      outcome <- net/udp-set-read-timeout socket limit
+      ignore outcome
+      found <- net/udp-recv-from-timeout socket 65536
+      case found of
+        Ok (_, raw) -> Arrived raw
+        Err _ -> Silence
+    Connection socket -> do
+      outcome <- net/set-read-timeout socket limit
+      ignore outcome
+      start <- net/read-timeout socket 1
+      case start of
+        Err TimedOut -> Silence
+        Err _ -> Closed
+        Ok first ->
+          if bytes/len-i64 first == 0 then Closed
+          else do
+            -- The rest of the packet is on its way.
+            next <- net/set-read-timeout socket 10000
+            ignore next
+            others <- read-all socket 3 []
+            let head = build/concat [first, others]
+            let size = foldl (\n i -> word/add (word/mul n 256) (word/of-u8 (byte-at head i))) 0 [0, 1, 2, 3]
+            raw <- read-all socket size []
+            Arrived raw
+    Unconnected -> Silence
+
+-- | So many bytes, or fewer if the connection ends.
+#[diverges]
+read-all: Socket -> I64 -> List Bytes -> [IO] Bytes
+read-all socket count pieces =
+  if count <= 0 then build/concat (reverse pieces)
+  else do
+    found <- net/read-timeout socket (wrapping-i64-to-u64 count)
+    case found of
+      Ok more | bytes/len-i64 more > 0 -> read-all socket (word/sub count (bytes/len-i64 more)) (more : pieces)
+      _ -> build/concat (reverse pieces)
 
 -- | What a server says within some time.
 heard-within: F64 -> Server -> [IO] List String
@@ -519,6 +652,24 @@ skip-printed server = do
   _ <- ask server ["/error 1", string/concat "/n_free " mark, fill "/b_allocRead 0 'mark %'" [mark]]
   time <- now
   until-marked server mark (add-f64 time patience) ""
+
+-- | Wait until a server prints something with some words in it.
+until-printed: Server -> String -> [IO] Unit
+until-printed server words = do
+  time <- now
+  until-there server words (add-f64 time patience) ""
+
+#[diverges]
+until-there: Server -> String -> F64 -> String -> [IO] Unit
+until-there server words latest before = do
+  more <- printed server
+  let text = string/concat before more
+  time <- now
+  if string-contains words text then ()
+    else if flt-f64 time latest then do
+      sleep 0.01
+      until-there server words latest text
+    else give-up (string/concat-all [server.name, " did not print \"", words, "\"\n", text])
 
 #[diverges]
 until-marked: Server -> String -> F64 -> String -> [IO] Unit

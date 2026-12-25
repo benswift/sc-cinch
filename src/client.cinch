@@ -4,7 +4,7 @@ import data/string as string
 import parsing as parsing
 import word as word
 
-export Client, Way (..), nobody, over-udp, way, is-deaf, describe
+export Client, Way (..), nobody, over-udp, over-tcp, way, is-deaf, longest-reply, describe
 export number, numbered, address-of
 
 #[repr(unboxed)]
@@ -20,6 +20,8 @@ data Way
   | Nowhere
   -- | The IPv4 address and the port that it sends packets from.
   | Port I64 I64
+  -- | The number of its TCP connection, from 1.
+  | Connected I64
 
 -- | There is nobody to tell, as in a score.
 nobody: Client
@@ -28,8 +30,14 @@ nobody = Client 0
 over-udp: I64 -> I64 -> Client
 over-udp address port = Client (word/or (word/shl address 16) port)
 
+over-tcp: I64 -> Client
+over-tcp n = Client (word/sub 0 n)
+
 way: Client -> Way
-way (Client n) = if n == 0 then Nowhere else Port (word/shr n 16) (word/and n 65535)
+way (Client n) =
+  if n == 0 then Nowhere
+  else if n < 0 then Connected (word/sub 0 n)
+  else Port (word/shr n 16) (word/and n 65535)
 
 -- | Whether replies would go nowhere.
 is-deaf: Client -> Bool
@@ -37,10 +45,18 @@ is-deaf client = case way client of
   Nowhere -> True
   _ -> False
 
+-- | How many bytes there can be in a reply. A packet over UDP has no room for more, and over
+-- TCP it's the limit that scsynth has.
+longest-reply: Client -> Nat
+longest-reply client = case way client of
+  Connected _ -> 65516
+  _ -> 65507
+
 describe: Client -> String
 describe client = case way client of
   Nowhere -> "nobody"
   Port address port -> string/concat-all [address-text address, ":", string/from-i64 port]
+  Connected n -> string/concat "TCP connection " (string/from-i64 n)
 
 number: Client -> I64
 number (Client n) = n

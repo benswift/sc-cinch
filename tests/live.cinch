@@ -451,14 +451,14 @@ errors-turned-off pair = do
 -- | The jobs that were sent before are done first.
 #[test]
 quitting: Unit -> [IO] Check
-quitting () = quits []
+quitting () = quits (setup 64 "" "") []
 
 #[test]
 quitting-with-jobs: Unit -> [IO] Check
-quitting-with-jobs () = quits ["/b_alloc 0 2000000 1", "/b_gen 0 sine1 7 1.0", "/sync 5", "/b_zero 0"]
+quitting-with-jobs () = quits (setup 64 "" "") ["/b_alloc 0 2000000 1", "/b_gen 0 sine1 7 1.0", "/sync 5", "/b_zero 0"]
 
-quits: List String -> [IO] Check
-quits before = with-pair "" (\pair -> do
+quits: Setup -> List String -> [IO] Check
+quits how before = with-both how (\pair -> do
   last <- each (pair-of pair) (\server -> do
     _ <- ask server ["/notify 1", definitions]
     _ <- ask server ["/g_new 100 0 0", "/s_new tone 1000 0 100", "/s_new bare 1001 1 0"]

@@ -1,0 +1,375 @@
+-- Clients that have a TCP connection.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/list as list
+import data/string as string
+import effect/test (Check, Pass, Fail, assert, assert-eq)
+import effect/test/property (gen-range)
+import stream (Stream, Whole, Part, Broken)
+import stream as stream
+import tests/harness/message (encoded, fill, int, real)
+import tests/harness/numbers (from-to, i64-to-nat, nat-to-i64, upto, whole)
+import tests/harness/pair (same)
+import tests/harness/property (for-any, for-any-of, both, lists)
+import tests/harness/random (trials)
+import tests/harness/servers (
+  Server, Setup, Pair, Protocol, Tcp, Both, Arrival, Arrived, Silence, Closed, setup, with-both, with-one, with-exact-card,
+  with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, sized, tell,
+  tell-together, ask, ask-once, replies, until-printed, quit, name-of, port-text)
+import tests/harness/program (Theirs, Ours)
+import tests/harness/system (all-of, each, now, piece, shell, sleep)
+import tests/live (described, pair-of, problem, quits, scripts)
+import text/binary (u32, BigEndian)
+import text/scan (join, string-words)
+import word as word
+
+over: Protocol -> String -> Setup
+over protocol options = Setup { ..setup 64 "" options, protocol }
+
+-- | A client of each server over TCP.
+connected: Pair -> [IO] Pair
+connected pair = case pair of
+  (theirs, ours) -> do
+    a <- another-over-tcp theirs
+    b <- another-over-tcp ours
+    (a, b)
+
+-- The stream of bytes
+
+-- | Packets of any length come out whole, however the stream is cut.
+#[test]
+any-pieces: Unit -> [IO] Check
+any-pieces () = for-any (both (lists 0 6 (gen-range 0 12)) (lists 0 20 (gen-range 1 9)))
+  (\(packets, cuts) -> fill "packets of % bytes, cut after %" [listed packets, listed cuts])
+  (\(packets, cuts) ->
+    let
+      sent = list/map (\size -> build/concat (list/replicate size (string/to-bytes (string/from-nat size)))) packets
+      pieces = cut (build/concat (list/map sized sent)) cuts
+      (found, rest) = foldl add-piece ([], stream/empty) pieces
+    in
+      if found == sent && not (stream/is-behind rest) then None
+      else Some (fill "% packets came out" [string/from-nat (length-nat found)]))
+
+listed: List Nat -> String
+listed sizes = join " " (list/map string/from-nat sizes)
+
+-- | Pieces of these sizes, and what's left.
+cut: Bytes -> List Nat -> List Bytes
+cut raw sizes = case sizes of
+  Nil -> [raw]
+  Cons size others ->
+    let
+      all = bytes/len-i64 raw
+      end = word/min (nat-to-i64 size) all
+    in piece raw 0 end : cut (piece raw end (word/sub all end)) others
+
+add-piece: (List Bytes, Stream) -> Bytes -> (List Bytes, Stream)
+add-piece (found, before) more-bytes =
+  let (more, rest) = whole-packets 10 (stream/add before more-bytes)
+  in (append found more, rest)
+
+#[decreases(most)]
+whole-packets: I64 -> Stream -> (List Bytes, Stream)
+whole-packets most s =
+  if word/gt most 0 then case stream/next s of
+    (Whole packet, rest) ->
+      let (more, last) = whole-packets (word/sub most 1) rest
+      in (packet : more, last)
+    (_, rest) -> ([], rest)
+  else ([], s)
+
+-- Both servers
+
+-- | The same commands as over UDP.
+#[test]
+random-commands: Unit -> [IO] Check
+random-commands () = with-both (over Tcp "") (\pair -> do
+  _ <- same pair [["/notify 1"]]
+  count <- trials
+  -- Every command has more of these over UDP.
+  for-any-of (word/shr count 2) scripts described (problem pair))
+
+-- | A length of nought or five is no reason to end the connection, and one below nought is.
+#[test]
+odd-lengths: Unit -> [IO] List Check
+odd-lengths () = with-both (over Tcp "") (\pair -> each (pair-of pair) (\server -> do
+  _ <- each [bytes/new 0, bytes/new 5, bytes/new 1] (\packet -> send server packet)
+  heard <- ask-once server ["/c_get 0"]
+  other <- another server
+  send-bytes other (build/concat [u32 BigEndian 4294967295, string/to-bytes "/quit\u{0}\u{0}\u{0},\u{0}\u{0}\u{0}"])
+  end <- packet-within 5.0 other
+  after <- ask-once server ["/c_get 0"]
+  assert-eq (name-of server) "/c_set 0 0.0; closed; /c_set 0 0.0" (join "; " (list/concat [heard, [arrival end], after]))))
+
+arrival: Arrival -> String
+arrival found = case found of
+  Arrived raw -> fill "% bytes" [int (bytes/len-i64 raw)]
+  Silence -> "silence"
+  Closed -> "closed"
+
+-- | Commands that are longer than a packet can be over UDP, and the longest reply.
+#[test]
+long-packets: Unit -> [IO] List Check
+long-packets () = with-both (over Tcp "") (\pair -> do
+  let samples = upto 100000
+  let long = build/concat (list/concat [
+        [string/to-bytes "/b_setn\u{0},iii", string/to-bytes (string/concat-all (list/map (\_ -> "f") samples)), bytes/new 4],
+        list/map (\n -> u32 BigEndian n) [0, 0, 100000],
+        list/map (\n -> u32 BigEndian (f32-bits (i64-to-f32 n))) samples])
+  _ <- same pair [["/b_alloc 0 100000 1"]]
+  _ <- each (pair-of pair) (\server -> send server long)
+  heard <- same pair [["/b_getn 0 99997 3"], ["/b_getn 0 0 13098"], ["/b_getn 0 0 13099"]]
+  [assert-eq "the last samples" "/b_setn 0 99997 3 99997.0 99998.0 99999.0" (join "; " (list/take 1 heard))])
+
+-- | Clients over UDP and TCP get IDs of their own, and hear about each other's nodes.
+#[test]
+both-protocols: Unit -> [IO] Check
+both-protocols () = with-both (over Both "") (\packets -> do
+  streams <- connected packets
+  _ <- same packets [["/notify 1"]]
+  _ <- same streams [["/notify 1"], ["/g_new 100 0 0"]]
+  _ <- same packets [["/g_new 101 0 0"], ["/notify 0"]]
+  _ <- same streams [["/n_free 100 101"], ["/notify 0"]]
+  Pass "both protocols")
+
+-- | What came before the end of a connection is still carried out.
+#[test]
+last-commands: Unit -> [IO] List Check
+last-commands () = with-both (over Both "") (\pair -> each (pair-of pair) (\server -> do
+  other <- another-over-tcp server
+  tell other (list/map (\n -> string/concat "/c_set 5 " (int n)) (upto 201))
+  disconnect other
+  last <- eventually server "/c_get 5" "/c_set 5 200.0"
+  assert-eq (name-of server) "/c_set 5 200.0" last))
+
+-- | Ask until the answer is the right one, for some seconds at most.
+eventually: Server -> String -> String -> [IO] String
+eventually server question answer = do
+  start <- now
+  ask-until (add-f64 start 10.0) server question answer
+
+#[diverges]
+ask-until: F64 -> Server -> String -> String -> [IO] String
+ask-until end server question answer = do
+  heard <- ask-once server [question]
+  time <- now
+  let text = join "; " heard
+  if text == answer || flt-f64 end time then text
+    else do
+      sleep 0.05
+      ask-until end server question answer
+
+#[test]
+quitting: Unit -> [IO] Check
+quitting () = quits (over Tcp "") ["/b_alloc 0 2000000 1", "/sync 5"]
+
+-- | There can be as many connections as IDs. The next client has to wait until one ends.
+#[test]
+most-connections: Unit -> [IO] List Check
+most-connections () = with-both (over Both "-l 2") (\pair -> each (pair-of pair) (\server -> do
+  first <- another-over-tcp server
+  second <- another-over-tcp server
+  served <- each [first, second] (\client -> ask-once client ["/c_get 0"])
+  third <- another-over-tcp server
+  tell third ["/c_get 1"]
+  early <- heard-within 0.3 third
+  disconnect first
+  late <- ask-once third []
+  assert-eq (name-of server) "/c_set 0 0.0; /c_set 0 0.0; ; /c_set 1 0.0"
+    (join "; " [join "; " (list/concat served), join "; " early, join "; " late])))
+
+-- | The password can have zeros after it, and the server asks for nothing over UDP.
+#[test]
+right-passwords: Unit -> [IO] List Check
+right-passwords () = with-both (over Both "-p secret") (\pair -> all-of (pair-of pair) (\server ->
+  each ["secret", "secret\u{0}", "secret\u{0}\u{0}", "secret\u{0}\u{0},\u{0}\u{0}\u{0}"] (\password -> do
+    client <- another-over-tcp server
+    send client (string/to-bytes password)
+    heard <- ask-once client ["/c_get 0"]
+    disconnect client
+    assert-eq (string/concat-all [name-of server, " ", password]) "/c_set 0 0.0" (join "; " heard))))
+
+-- Where sccinch differs from scsynth on purpose, as listed in the README.
+
+-- | A client with a wrong password gets nothing, and the others don't notice. Its connection
+-- ends a second later.
+#[test]
+wrong-passwords: Unit -> [IO] List Check
+wrong-passwords () = with-one (over Both "-p secret") Ours (\ours -> do
+  -- The server listens to the others while it waits for this one.
+  _ <- another-over-tcp ours
+  start <- now
+  wrong <- each ["sec", "secretly", "", "Secret", "/status"] (\password -> do
+    client <- another-over-tcp ours
+    send client (string/to-bytes password)
+    send client (string/to-bytes "secret")
+    tell client ["/g_new 100 0 0", "/sync 1"]
+    (password, client))
+  long <- another-over-tcp ours
+  send-bytes long (build/concat [u32 BigEndian 1000000000, bytes/new 200000])
+  heard <- ask ours ["/n_query 100"]
+  ends <- each wrong (\(password, client) -> do
+    end <- packet-within 5.0 client
+    assert-eq (string/concat "after " password) "closed" (arrival end))
+  end <- now
+  last <- packet-within 5.0 long
+  append ends [
+    assert-eq "a password that would never end" "closed" (arrival last),
+    assert-eq "none of their commands counts" "/fail /n_query 'Node 100 not found'" (join "; " heard),
+    assert "guessing takes time" (fge-f64 (sub-f64 end start) 1.0)])
+
+-- | Each connection is a client of its own, and its ID is free again when it ends.
+#[test]
+members: Unit -> [IO] List Check
+members () = with-one (over Both "-l 4") Ours (\ours -> do
+  a <- another-over-tcp ours
+  b <- another-over-tcp ours
+  joined <- each [a, b, ours] (\client -> ask client ["/notify 1"])
+  tell a ["/g_new 100 0 0"]
+  told <- each [a, b, ours] replies
+  disconnect a
+  -- This one and those after it leave before the server can answer.
+  _ <- each (upto 10) (\n -> do
+    client <- another-over-tcp ours
+    tell client ["/notify 1", fill "/c_set % 1" [int n]]
+    disconnect client)
+  _ <- eventually ours "/c_getn 0 10" "/c_setn 0 10 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0"
+  _ <- each [ours, b] (\client -> ask client ["/notify 0"])
+  c <- another-over-tcp ours
+  d <- another-over-tcp ours
+  again <- each [ours, b, c, d] (\client -> ask client ["/notify 1"])
+  [
+    assert-eq "each gets an ID" "0 1 2" (join " " (list/map its-id joined)),
+    assert-eq "each hears about nodes" "/n_go /n_go /n_go" (join " " (concat-map (\heard -> list/take 1 (string-words (join " " heard))) told)),
+    assert-eq "the IDs are free again" "0 1 2 3" (join " " (list/sort (list/map its-id again)))])
+
+-- | The ID in the reply to `/notify 1`.
+its-id: List String -> String
+its-id heard = join "" (list/take 1 (list/drop 2 (string-words (join " " heard))))
+
+-- | Clients that don't read what they get. Sending something to one that has left can end a
+-- program with a signal. JACK's library blocks that signal, so this doesn't use JACK.
+#[test]
+slow-readers: Unit -> [IO] List Check
+slow-readers () = with-exact-card 48000 Both (\ours -> do
+  _ <- ask ours ["/b_alloc 0 13000 1", "/b_gen 0 sine1 5 1", "/notify 1", "/g_new 100 0 0"]
+  (room, first) <- waiting ours
+  second <- leaving ours
+  third <- last-words ours room
+  list/concat [first, second, third])
+
+long-question: String
+long-question = "/b_getn 0 0 13000"
+
+-- | Commands with long replies. After each of them its number goes to bus 0.
+questions: I64 -> List String
+questions count = concat-map (\n -> [long-question, string/concat "/c_set 0 " (int n)]) (from-to 1 (word/add count 1))
+
+-- | The client's commands wait until it reads, and then it gets everything. The others don't
+-- have to wait. Returns how many replies the server made before it heard no more.
+waiting: Server -> [IO] (I64, List Check)
+waiting ours = do
+  slow <- another-over-tcp ours
+  tell slow (append (questions 400) ["/sync 7"])
+  steady <- until-steady ours ""
+  count <- long-ones slow
+  last <- eventually ours "/c_get 0" "/c_set 0 400.0"
+  let room = whole (join "" (list/drop 2 (string-words steady)))
+  (room, [
+    assert "its commands wait" (word/lt room 400),
+    assert-eq "everything for the slow one" "400" (int count),
+    assert-eq "its last command" "/c_set 0 400.0" last])
+
+-- | Ask for the number on bus 0 until it stays the same.
+#[diverges]
+until-steady: Server -> String -> [IO] String
+until-steady ours before = do
+  sleep 0.2
+  heard <- ask-once ours ["/c_get 0"]
+  let text = join "; " heard
+  if text == before then text else until-steady ours text
+
+-- | A client leaves straight away, or with a lot on its way in both directions. All of its
+-- commands count.
+leaving: Server -> [IO] List Check
+leaving ours = each [("straight away", False), ("later", True)] (\(name, waits) -> do
+  other <- another-over-tcp ours
+  first <- each (questions 100) encoded
+  short <- encoded "/c_get 0"
+  send-bytes other (build/concat (list/map sized (append first (list/replicate 10000 short))))
+  _ <- if waits then until-steady ours "" else ""
+  disconnect other
+  last <- eventually ours "/c_get 0" "/c_set 0 100.0"
+  assert-eq (string/concat "a client leaves " name) "/c_set 0 100.0" last)
+
+-- | Nothing gets lost when the server quits. It hears the last command here, but has not got
+-- rid of all replies yet.
+last-words: Server -> I64 -> [IO] List Check
+last-words ours room = do
+  slow <- another-over-tcp ours
+  let count = word/sub room 10
+  tell slow (append (list/replicate (i64-to-nat count) long-question) ["/quit"])
+  -- The end of the group's life means that the server is quitting.
+  _ <- packet-within 5.0 ours
+  got <- long-ones slow
+  end <- packet-within 5.0 slow
+  [
+    assert-eq "long replies before the server's last word" (int count) (int got),
+    assert-eq "after that" "closed" (arrival end)]
+
+-- | How many packets there are before one that differs from the first, or the end.
+long-ones: Server -> [IO] I64
+long-ones client = do
+  found <- packet-within 5.0 client
+  case found of
+    Arrived raw -> more-of raw client 1
+    _ -> 0
+
+#[diverges]
+more-of: Bytes -> Server -> I64 -> [IO] I64
+more-of wanted client count = do
+  found <- packet-within 5.0 client
+  case found of
+    Arrived raw | raw == wanted -> more-of wanted client (word/add count 1)
+    _ -> count
+
+-- | A client that never reads loses its connection when there is too much for it.
+#[test]
+no-reader: Unit -> [IO] List Check
+no-reader () = with-one (over Both "") Ours (\ours -> do
+  _ <- ask ours ["/b_alloc 0 13000 1"]
+  other <- another-over-tcp ours
+  tell-together other (list/replicate 400 "/b_getn 0 0 13000")
+  until-printed ours "TCP connection 1 doesn't read what it gets"
+  heard <- ask ours ["/c_get 0"]
+  count <- long-ones other
+  [assert-eq "the others" "/c_set 0 0.0" (join "; " heard), assert "it doesn't get everything" (word/lt count 400)])
+
+-- | Clients hold a small message back until they know that the one before has arrived.
+#[test]
+one-after-another: Unit -> [IO] Check
+one-after-another () = with-one (over Tcp "") Ours (\ours -> do
+  times <- each (upto 20) (\_ -> do
+    sleep 0.01
+    start <- now
+    _ <- ask-once ours ["/c_set 0 1"]
+    end <- now
+    sub-f64 end start)
+  let shortest = foldl (\a b -> if flt-f64 a b then a else b) 1.0 times
+  assert (fill "two messages take % s at best" [real shortest]) (flt-f64 shortest 0.03))
+
+-- | Linux remembers the connections of a server that has just ended.
+#[test]
+the-same-port-again: Unit -> [IO] List Check
+the-same-port-again () = with-successors (list/map (\name server -> do
+  _ <- another server
+  (status, _) <- quit server []
+  assert-eq name "0" (string/from-u64 status)) ["the first server", "the second server"])
+
+-- | Two servers can't have the same port.
+#[test]
+taken-ports: Unit -> [IO] List Check
+taken-ports () = with-one (over Both "") Ours (\ours -> each [("-u", "UDP"), ("-t", "TCP")] (\(flag, protocol) -> do
+  (_, said) <- shell (fill ".work/sccinch % % | tail -n 1" [flag, port-text ours])
+  assert-eq protocol (fill "sccinch: cannot listen on 127.0.0.1:% over %\n" [port-text ours, protocol]) said))

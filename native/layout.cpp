@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <fstream>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <string>
 #include <sys/socket.h>
@@ -265,7 +266,18 @@ int main(int count, char** arguments)
         .number("internet", "I32", AF_INET)
         .number("internet-family", "U16", AF_INET)
         .number("datagrams", "I32", SOCK_DGRAM | SOCK_CLOEXEC)
-        .number("no-waiting", "I32", MSG_DONTWAIT)
-        .number("can-read", "I16", POLLIN);
+        .number("connections", "I32", SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK)
+        .number("close-on-exec", "I32", SOCK_CLOEXEC)
+        .number("socket-level", "I32", SOL_SOCKET)
+        .number("reuse-address", "I32", SO_REUSEADDR)
+        .number("keep-alive", "I32", SO_KEEPALIVE)
+        .number("tcp-level", "I32", IPPROTO_TCP)
+        .number("no-delay", "I32", TCP_NODELAY)
+        .number("quick-reply", "I32", TCP_QUICKACK)
+        .number("longest-queue", "I32", SOMAXCONN)
+        // A client that has gone is an error, and no signal.
+        .number("no-waiting", "I32", MSG_DONTWAIT | MSG_NOSIGNAL)
+        .number("can-read", "I64", POLLIN)
+        .number("can-write", "I64", POLLOUT);
     return 0;
 }

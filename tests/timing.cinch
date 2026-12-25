@@ -9,7 +9,7 @@ import tests/harness/numbers (from-to, nat-to-i64, number, upto)
 import tests/harness/pair (reset)
 import tests/harness/sound (Sound, frames, sample, sound-file)
 import tests/harness/servers (
-  Server, Pair, with-exact-card, with-timed-pair, tell-at, ask, replies, hear-until, printed, folder-of, name-of)
+  Server, Pair, Udp, with-exact-card, with-timed-pair, tell-at, ask, replies, hear-until, printed, folder-of, name-of)
 import tests/harness/system (all-of, each, give-up, keeping-up, sleep, today)
 import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
@@ -98,7 +98,7 @@ bundles-follow-the-sound-card: Unit -> [IO] Check
 bundles-follow-the-sound-card () = clicks-on-card 44100
 
 clicks-on-card: Nat -> [IO] Check
-clicks-on-card rate = with-exact-card rate (\ours -> do
+clicks-on-card rate = with-exact-card rate Udp (\ours -> do
   _ <- ask ours ["/notify 1", received """
     def click
     OffsetOut.ar(8, Impulse.ar(0, 0))

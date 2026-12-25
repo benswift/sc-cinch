@@ -174,7 +174,7 @@ bad-options () = do
   raw <- encoded-score (song 0.01)
   each [
     "-z 0", "-z x", "-m", "-nope 1", "-a -5", "-w 99999999999999999999", "-P ''", "-B localhost", "-B 127.0.0.256",
-    "-B 127.0.1", "-B ::1", "-B ''"] (\options -> do
+    "-B 127.0.1", "-B ::1", "-B ''", "-t x", "-t 65536"] (\options -> do
     end <- attempt raw (with-options [options] (song 0.01))
     case end of
       Stopped why | string-contains "sccinch: " why -> Pass options

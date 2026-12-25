@@ -53,7 +53,7 @@ import state as state
 import word as word
 
 export Server, start, submit, load-folders, attend, has-work, work, take-chore, carry-on, shut-down
-export is-idle, world-of, dumping, is-finished, take-outbox, at-time
+export is-idle, world-of, dumping, is-finished, take-outbox, at-time, forget
 
 data Server (r: Region) = {
   world: Ptr World,
@@ -454,16 +454,12 @@ warn-each entries = case entries of
 
 -- Replies
 
--- | More than fits in a packet.
-largest-reply: Nat
-largest-reply = 65507
-
 answer: Server r -> Errand -> String -> List Argument -> [IO] Server r
 answer server errand address arguments =
   if client/is-deaf errand.client then server
   else do
     let raw = osc/encode address arguments
-    if bytes/len raw > largest-reply then complain server errand "buffer overflow" [] None
+    if bytes/len raw > client/longest-reply errand.client then complain server errand "buffer overflow" [] None
       else Server { ..server, outbox = (errand.client, raw) : server.outbox }
 
 explain: Server r -> Errand -> Outcome -> I64 -> [IO] Server r
@@ -815,13 +811,18 @@ choose-id wanted free = case free of
 leave: Server r -> Errand -> [IO] Server r
 leave server errand = case find-member errand.client server.members of
   None -> report server errand "not registered\n" [] (Some "not registered")
-  Some member -> do
-    let next = Server {
-          ..server,
-          members = filter (\m -> m.client /= errand.client) server.members,
-          free-ids = append server.free-ids [i32-to-i64 member.id]
-        }
-    answer next errand "/done" [Text errand.name]
+  Some member -> answer (without server member) errand "/done" [Text errand.name]
+
+-- | A client has gone away, so somebody else can have its ID.
+forget: Server r -> Client -> Server r
+forget server client = maybe server (without server) (find-member client server.members)
+
+without: Server r -> Member -> Server r
+without server member = Server {
+  ..server,
+  members = filter (\m -> m.client /= member.client) server.members,
+  free-ids = append server.free-ids [i32-to-i64 member.id]
+}
 
 find-member: Client -> List Member -> Option Member
 find-member client members = case filter (\m -> m.client == client) members of

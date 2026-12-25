@@ -1,0 +1,56 @@
+-- Packets in a stream of bytes, which is what a TCP connection carries. Each comes after its
+-- length, in four bytes.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import reader (Input)
+import reader as reader
+import text/binary (u32, BigEndian)
+
+export Stream, Next (..), empty, add, next, is-behind, size-of, framed
+
+-- | What has arrived, up to where it has been read.
+data Stream = {
+  input: Input,
+  -- | What came after that, newest first.
+  later: List Bytes,
+  -- | How many bytes there are to read.
+  size: Nat,
+  -- | With fewer bytes than this, there is no whole packet.
+  needed: Nat
+}
+
+data Next
+  | Whole Bytes
+  | Part
+  -- | The length makes no sense, so there is no telling where the next packet starts.
+  | Broken
+
+empty: Stream
+empty = Stream { input = reader/start (bytes/new 0), later = [], size = 0, needed = 4 }
+
+add: Stream -> Bytes -> Stream
+add s piece = Stream { ..s, later = piece : s.later, size = s.size + bytes/len piece }
+
+-- | Whether it's worth looking for another packet.
+is-behind: Stream -> Bool
+is-behind s = s.size >= s.needed
+
+size-of: Stream -> Nat
+size-of s = s.size
+
+-- | Take the next packet out.
+next: Stream -> (Next, Stream)
+next s =
+  if not (is-behind s) then (Part, s)
+  else
+    let input = if is-empty s.later then s.input else reader/start (build/concat (reader/rest s.input : reverse s.later))
+    in case reader/count32 input of
+      Err _ -> (Broken, empty)
+      Ok (size, start) -> case reader/take size start of
+        Ok (packet, end) -> (Whole packet, Stream { input = end, later = [], size = saturating-sub s.size (4 + size), needed = 4 })
+        Err _ -> (Part, Stream { input, later = [], size = s.size, needed = 4 + size })
+
+-- | A packet with its length.
+framed: Bytes -> Bytes
+framed packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]

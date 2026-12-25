@@ -15,7 +15,7 @@ the way the `scsynth` program behaves.
 ## Current status
 
 sccinch plays live through [JACK](https://jackaudio.org/) and takes commands over
-UDP. It also renders scores to WAV files, as `scsynth -N` does.
+UDP and TCP. It also renders scores to WAV files, as `scsynth -N` does.
 
 - Synths, groups, control and audio buses, buffers and buffer generators work,
   along with done actions, variants, bundles with times, completion messages and
@@ -28,7 +28,6 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
   thread and send messages between threads.
 - The scopes of a graphical client don't work yet. They read buses and buffers from
   shared memory.
-- It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
 
@@ -62,7 +61,7 @@ Clang, SuperCollider and JACK in `.work/`. The libraries that they use have to b
 the computer already: libdbus, libedit, libjack, libsndfile, libX11 and libxml2.
 
 The command line is the same as `scsynth`'s. This starts a server on UDP port 57110,
-which needs a JACK server to be running:
+which needs a JACK server to be running. For TCP use `-t`, with or without `-u`:
 
 ```sh
 .work/sccinch -u 57110 -o 2
@@ -128,6 +127,10 @@ shouldn't or loses track of something.
 | `/b_alloc` with a sample rate | ignored | used |
 | `Convolution` with a size that isn't a power of two | crashes | silent, and the plugin prints an error |
 | an FFT of 8 samples, or with a window of 8 | crashes | works |
+| `/notify` over TCP | all connections count as one client, which stays registered when they end | each connection is a client, and its ID is free again when it ends |
+| a TCP client that doesn't read its replies | nobody gets an answer | its commands wait, and it loses its connection if there is too much for it |
+| a TCP client that hasn't given the password yet (`-p`) | nobody else gets an answer | the others go on |
+| the end of a connection that gave no password or a wrong one | crashes | the others go on |
 | `-P sounds`, for files in `sounds-old` or a pattern that matches `..` | clients can use them | clients can't use them |
 | a path that is empty or ends in `..`, with `-P` | can end with part of an earlier path | ends there |
 | `-P` with an empty name | no limit | error |
