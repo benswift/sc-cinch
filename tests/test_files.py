@@ -6,10 +6,9 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from sc.live import Engine, all_replies
-from sc.osc import Message
+from sc.live import Engine
 from sc.osc import message as message_bytes
-from sc.pair import DEFINITIONS, FORGET, OTHER, Pair, quiet_definition, reset, same
+from sc.pair import DEFINITIONS, FORGET, OTHER, Pair, loaded, quiet_definition, reset, same
 from sc.synthdef import synthdef_file
 
 # The servers take a while to start, so one process runs all of these.
@@ -54,25 +53,7 @@ def folder(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
-def loaded(pair: Pair, command: Message) -> list[tuple[list[Message], list[str]]]:
-    """What each server says to a command, and which definitions it has afterwards."""
-    names = [*FILES, "text", "good", "bad", "fine"]
-
-    def ask(*messages: Message) -> list[list[Message]]:
-        for engine in pair:
-            engine.send(*messages)
-        return all_replies(*pair)
-
-    # scsynth reads the files of a folder in no particular order.
-    said = [sorted(replies, key=str) for replies in ask(command)]
-    made = ask(*(("/s_new", name, 1000 + i, 0, 0) for i, name in enumerate(names)))
-    started = [{reply[1] for reply in replies if reply[0] == "/n_go"} for replies in made]
-    found = [[name for i, name in enumerate(names) if 1000 + i in ids] for ids in started]
-    ask(("/g_freeAll", 0), ("/d_free", *names))
-    # They explain differently what is wrong with a file.
-    for engine in pair:
-        engine.printed()
-    return list(zip(said, found, strict=True))
+NAMES = [*FILES, "text", "good", "bad", "fine"]
 
 
 pieces = st.sampled_from(["a", "b", "*", "?", "[", "]", "!", "^", "-", "\\", "/", "in", ".", " "])
@@ -94,7 +75,7 @@ pieces = st.sampled_from(["a", "b", "*", "?", "[", "]", "!", "^", "-", "\\", "/"
 def test_patterns(pair: Pair, folder: Path, pattern: str) -> None:
     """A path can be a pattern for the names of files."""
     reset(pair)
-    theirs, ours = loaded(pair, ("/d_load", f"{folder}/{pattern}.scsyndef"))
+    theirs, ours = loaded(pair, ("/d_load", f"{folder}/{pattern}.scsyndef"), NAMES)
     assert ours == theirs
 
 
@@ -104,13 +85,13 @@ def test_patterns(pair: Pair, folder: Path, pattern: str) -> None:
 def test_folders(pair: Pair, folder: Path, path: str) -> None:
     """Definitions come from every folder inside the one that was named."""
     reset(pair)
-    theirs, ours = loaded(pair, ("/d_loadDir", f"{folder}{path}"))
+    theirs, ours = loaded(pair, ("/d_loadDir", f"{folder}{path}"), NAMES)
     assert ours == theirs
 
 
 def test_unusable_definition_among_others(pair: Pair, folder: Path) -> None:
     reset(pair)
-    theirs, ours = loaded(pair, ("/d_recv", (folder / "bad.scsyndef").read_bytes()))
+    theirs, ours = loaded(pair, ("/d_recv", (folder / "bad.scsyndef").read_bytes()), NAMES)
     assert ours == theirs
 
 

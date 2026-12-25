@@ -1,0 +1,76 @@
+-- The files that clients can use. With the option `-P`, they are all in one folder.
+--
+-- Only this module can make an `Allowed`, and the functions that open files for a client
+-- take one, so a command that goes round the option is a type error.
+
+import data/string as string
+import parsing as parsing
+
+export Reach, everywhere, only, Allowed, allow, path, leads-to
+
+-- | The names in a path, which have slashes between them.
+type Steps = List String
+
+-- | How far clients can reach.
+data Reach
+  | Everywhere
+  -- | A folder and what is in it, including what links there lead to.
+  | Only Steps
+
+-- | A path that a client can use.
+data Allowed = {
+  path: String,
+  reach: Reach
+}
+
+everywhere: Reach
+everywhere = Everywhere
+
+only: String -> Reach
+only folder =
+  let text = reverse (without-slashes (reverse (string/unpack folder))) in
+  Only (parsing/split '/' (string/pack text))
+
+without-slashes: List Char -> List Char
+without-slashes text = case text of
+  Nil -> []
+  Cons c others -> if c == '/' then without-slashes others else text
+
+-- | What a client means by a path. One that is outside the folder is taken to be inside.
+allow: Reach -> String -> Allowed
+allow reach wanted = case reach of
+  Everywhere -> Allowed { path = wanted, reach }
+  Only folder ->
+    let
+      steps = parsing/split '/' wanted
+      inside = maybe (without-root steps) (\rest -> rest) (after folder steps)
+    in Allowed { path = string/join (append folder (without-parents inside)) "/", reach }
+
+path: Allowed -> String
+path wanted = wanted.path
+
+-- | Whether a client can use a file that matches its pattern. A pattern can match `..`.
+leads-to: Allowed -> String -> Bool
+leads-to wanted name = case wanted.reach of
+  Everywhere -> True
+  Only folder -> maybe False (all (\step -> step /= "..")) (after folder (parsing/split '/' name))
+
+-- | The rest of a path, if it starts with these steps.
+after: Steps -> Steps -> Option Steps
+after start steps = case start of
+  Nil -> Some steps
+  Cons first others -> case steps of
+    Nil -> None
+    Cons step later -> if step == first then after others later else None
+
+without-root: Steps -> Steps
+without-root steps = case steps of
+  Cons "" others -> others
+  _ -> steps
+
+-- | A path without the steps that go up. If the last one does, the slash before it stays.
+without-parents: Steps -> Steps
+without-parents steps = case steps of
+  Nil -> []
+  Cons ".." others -> if is-empty others then [""] else without-parents others
+  Cons step others -> step : without-parents others

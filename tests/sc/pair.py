@@ -2,6 +2,7 @@
 
 import re
 import time
+from collections.abc import Sequence
 
 from sc.live import Engine, all_replies
 from sc.osc import Message
@@ -126,3 +127,26 @@ def together(pair: Pair, *messages: Message) -> list[Message]:
     for engine in pair:
         engine.send_bundle(None, *messages)
     return same(pair, [])
+
+
+def loaded(
+    engines: Sequence[Engine], command: Message, names: list[str]
+) -> list[tuple[list[Message], list[str]]]:
+    """What each server says to a command, and which of some definitions it has
+    afterwards."""
+
+    def ask(*messages: Message) -> list[list[Message]]:
+        for engine in engines:
+            engine.send(*messages)
+        return all_replies(*engines)
+
+    # scsynth reads the files of a folder in no particular order.
+    said = [sorted(replies, key=str) for replies in ask(command)]
+    made = ask(*(("/s_new", name, 1000 + i, 0, 0) for i, name in enumerate(names)))
+    started = [{reply[1] for reply in replies if reply[0] == "/n_go"} for replies in made]
+    found = [[name for i, name in enumerate(names) if 1000 + i in ids] for ids in started]
+    ask(("/g_freeAll", 0), ("/d_free", *names))
+    # They explain differently what is wrong with a file.
+    for engine in engines:
+        engine.printed()
+    return list(zip(said, found, strict=True))

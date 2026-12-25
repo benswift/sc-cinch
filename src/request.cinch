@@ -2,6 +2,7 @@
 
 import order (Order)
 import osc (Argument)
+import reach (Allowed)
 import sound (Clip, Saving)
 
 export Request (..), Next (..), Part (..), Job (..), Setting (..), Refusal (..)
@@ -48,8 +49,8 @@ data Part
 
 data Job
   | DefineSynths Bytes
-  | LoadSynths String
-  | LoadFolder String
+  | LoadSynths Allowed
+  | LoadFolder Allowed
   -- | A buffer, its frames and channels, and its sample rate, which is zero if it is
   -- the server's.
   | AllocateBuffer I64 I64 I64 F64

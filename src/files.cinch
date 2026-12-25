@@ -13,6 +13,8 @@ import memory (Ptr)
 import parsing as parsing
 import pattern as pattern
 import prim/sys as sys
+import reach (Allowed)
+import reach as reach
 import word as word
 
 export matching, below, is-folder, exists, read, write, with-c-string, text-at
@@ -29,13 +31,13 @@ suffix: String
 suffix = ".scsyndef"
 
 -- | The files that there are for a path or a pattern, in order.
-matching: String -> [IO] List String
+matching: Allowed -> [IO] List String
 matching wanted = do
-  let steps = parsing/split '/' wanted
+  let steps = parsing/split '/' (reach/path wanted)
   found <- case steps of
     Cons "" others -> follow ["/"] others
     _ -> follow [""] steps
-  only-existing (filter (string/has-suffix suffix) found)
+  only-existing (filter (\name -> string/has-suffix suffix name && reach/leads-to wanted name) found)
 
 only-existing: List String -> [IO] List String
 only-existing names = case names of

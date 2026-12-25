@@ -21,6 +21,8 @@ import data/string as string
 import files as files
 import memory
 import order (Order, order)
+import reach (Allowed)
+import reach as reach
 import record (SwapBuffer, SwapTemplates)
 import reply (Label)
 import request (
@@ -147,16 +149,17 @@ run library job = case job of
       ..nothing,
       notes = [string/concat "cannot read a synth definition: " (synthdef/problem-message problem)]
     }
-  LoadSynths name -> do
-    names <- files/matching name
+  LoadSynths wanted -> do
+    names <- files/matching wanted
+    let name = reach/path wanted
     load library name names (string/concat-all ["File '", name, "' could not be opened"])
-  LoadFolder name -> load-folder library name
+  LoadFolder folder -> load-folder library folder
   AllocateBuffer i frames channels rate -> on-buffer library i (allocate library i frames channels rate)
   FreeBuffer i -> on-buffer library i (clear-buffer library i)
   ZeroBuffer i -> on-buffer library i (zero-buffer library i)
   Generate i name arguments -> on-buffer library i (generate library i name arguments)
   LoadSound i clip -> on-buffer library i (load-sound library i clip)
-  ReadSound i clip place stays-open -> on-buffer library i (read-sound library i clip place stays-open)
+  ReadSound i clip frame stays-open -> on-buffer library i (read-sound library i clip frame stays-open)
   WriteSound i saving stays-open -> on-buffer library i (write-sound library i saving stays-open)
   CloseSound i -> on-buffer library i (close-sound library i)
   Discard samples -> do
@@ -169,8 +172,9 @@ run library job = case job of
 
 -- Definitions
 
-load-folder: Library -> String -> [IO, Slow, ..Engine] Product
-load-folder library name = do
+load-folder: Library -> Allowed -> [IO, Slow, ..Engine] Product
+load-folder library folder = do
+  let name = reach/path folder
   exists <- files/exists name
   is-folder <- files/is-folder name
   if not exists then failed-to-load name (string/concat-all ["Could not load synthdefs. Directory '", name, "' does not exist"])
@@ -467,9 +471,9 @@ load-sound library i clip = do
       no-sound i reason
 
 read-sound: Library -> I64 -> Clip -> I64 -> Bool -> [IO, Slow, ..Engine] Product
-read-sound library i clip place stays-open = do
+read-sound library i clip frame stays-open = do
   space <- space-of library i
-  outcome <- chore/read-sound clip space place stays-open
+  outcome <- chore/read-sound clip space frame stays-open
   case outcome of
     Ok (Some (file, rate)) -> do
       new <- copy-of library i

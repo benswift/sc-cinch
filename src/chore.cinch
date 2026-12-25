@@ -123,9 +123,9 @@ load-sound clip b = do
     Trouble reason -> Err reason
     _ -> Ok False
 
-read-sound: Clip -> Space -> (place: I64) -> (stays-open: Bool) -> [Slow] Result String (Option (I64, F64))
-read-sound clip space place stays-open = do
-  found <- slowly (ReadSound clip space place stays-open)
+read-sound: Clip -> Space -> (frame: I64) -> (stays-open: Bool) -> [Slow] Result String (Option (I64, F64))
+read-sound clip space frame stays-open = do
+  found <- slowly (ReadSound clip space frame stays-open)
   case found of
     HasRead outcome -> Ok outcome
     Trouble reason -> Err reason
@@ -183,8 +183,8 @@ perform chore = case chore of
     case loaded of
       Ok is-any -> Loaded is-any
       Err reason -> Trouble reason
-  ReadSound clip space place stays-open -> do
-    outcome <- sound/read clip space place stays-open
+  ReadSound clip space frame stays-open -> do
+    outcome <- sound/read clip space frame stays-open
     case outcome of
       Ok found -> HasRead found
       Err reason -> Trouble reason

@@ -10,6 +10,8 @@ import data/nat as nat
 import data/string as string
 import files as files
 import formats as formats
+import reach (Allowed)
+import reach as reach
 import text/binary (u32, LittleEndian)
 import word as word
 
@@ -17,7 +19,7 @@ export Clip (..), Saving (..), Space (..), load, read, write, close-file-of
 
 -- | Part of a file to read.
 data Clip = {
-  path: String,
+  file: Allowed,
   start: I64,
   -- | How many frames, if not all of them.
   count: Option I64,
@@ -27,7 +29,7 @@ data Clip = {
 
 -- | A file to write, and which frames of a buffer go in it.
 data Saving = {
-  path: String,
+  file: Allowed,
   -- | libsndfile's number for this kind of file.
   kind: I64,
   start: I64,
@@ -71,7 +73,7 @@ foreign import ccall "buffer_take_file" buffer-take-file: I64 -> [IO] I64
 -- record. Returns whether there was anything to read.
 load: Clip -> (record: I64) -> [IO] Result String Bool
 load clip record = do
-  opened <- open clip.path
+  opened <- open clip.file
   case opened of
     Err problem -> Err problem
     Ok (sound, form) -> do
@@ -97,12 +99,12 @@ load-from sound form clip record =
 out-of-range: String
 out-of-range = "Channel index out of range."
 
--- | Read a file into a buffer, from the buffer's frame `place` on. Returns the sample
+-- | Read a file into a buffer, from one of the buffer's frames on. Returns the sample
 -- rate of the file, and its address if it stays open. There is nothing to return if the
 -- buffer has no such frame.
-read: Clip -> Space -> (place: I64) -> (stays-open: Bool) -> [IO] Result String (Option (I64, F64))
-read clip space place stays-open = do
-  opened <- open clip.path
+read: Clip -> Space -> (frame: I64) -> (stays-open: Bool) -> [IO] Result String (Option (I64, F64))
+read clip space frame stays-open = do
+  opened <- open clip.file
   case opened of
     Err problem -> Err problem
     Ok (sound, form) ->
@@ -112,13 +114,13 @@ read clip space place stays-open = do
       else if width form clip /= space.channels then do
         close sound
         Err (mismatch form clip space.channels)
-      else if place < 0 || place >= space.frames then do
+      else if frame < 0 || frame >= space.frames then do
         close sound
         Ok None
       else do
         let (start, count) = within clip.start clip.count form.frames
-        let room = word/min count (word/sub space.frames place)
-        read-frames (borrow sound) form start room (frame-at space place) clip.channels
+        let room = word/min count (word/sub space.frames frame)
+        read-frames (borrow sound) form start room (frame-at space frame) clip.channels
         file <- finish sound stays-open
         Ok (Some (file, form.rate))
 
@@ -127,7 +129,7 @@ mismatch form clip channels =
   let
     chosen = if is-empty clip.channels then "" else string/concat-all [" (", string/from-i64 (size-of clip.channels), " chosen)"]
   in string/concat-all [
-    "Channel mismatch. File '", clip.path, "' has ", string/from-i64 form.channels, " channels", chosen, ". Buffer has ",
+    "Channel mismatch. File '", reach/path clip.file, "' has ", string/from-i64 form.channels, " channels", chosen, ". Buffer has ",
     string/from-i64 channels, " channels."]
 
 -- | Write some of a buffer to a new file. Returns the address of the file, or zero if it
@@ -144,7 +146,7 @@ write saving space rate stays-open record = do
       case problem of
         Some reason -> do
           close sound
-          Err (string/concat-all ["File '", saving.path, "' could not be written: ", reason])
+          Err (string/concat-all ["File '", reach/path saving.file, "' could not be written: ", reason])
         None -> do
           close-file-of record
           file <- finish sound stays-open
@@ -183,10 +185,10 @@ to-write = 32
 set-clipping: I32
 set-clipping = 4288
 
-open: String -> [IO] Result String (Sound, Form)
-open path = do
+open: Allowed -> [IO] Result String (Sound, Form)
+open file = do
   let info = info-for 0.0 0 0
-  opened <- open-with path to-read info
+  opened <- open-with file to-read info
   case opened of
     Err problem -> Err problem
     Ok sound -> Ok (sound, form-of info)
@@ -198,9 +200,9 @@ create saving channels rate = do
   let info = info-for rate channels saving.kind
   is-possible <- sf-format-check (bytes/bytes-data info)
   console/keep info
-  if is-possible == 0 then Err (unopened saving.path "Format not recognised.")
+  if is-possible == 0 then Err (unopened saving.file "Format not recognised.")
     else do
-      opened <- open-with saving.path to-write info
+      opened <- open-with saving.file to-write info
       case opened of
         Err problem -> Err problem
         Ok (Sound file) -> do
@@ -225,17 +227,17 @@ form-of info =
   }
   else Form { frames = 0, channels = 0, rate = 0.0 }
 
-open-with: String -> I32 -> Bytes -> [IO] Result String Sound
-open-with path mode info = do
-  file <- files/with-c-string path (\p -> sf-open p mode (bytes/bytes-data info))
+open-with: Allowed -> I32 -> Bytes -> [IO] Result String Sound
+open-with wanted mode info = do
+  file <- files/with-c-string (reach/path wanted) (\p -> sf-open p mode (bytes/bytes-data info))
   console/keep info
   if file == 0 then do
       reason <- trouble-with 0
-      Err (unopened path reason)
+      Err (unopened wanted reason)
     else Ok (Sound file)
 
-unopened: String -> String -> String
-unopened path reason = string/concat-all ["File '", path, "' could not be opened: ", reason]
+unopened: Allowed -> String -> String
+unopened wanted reason = string/concat-all ["File '", reach/path wanted, "' could not be opened: ", reason]
 
 -- | What went wrong with an open file, or with the last one that didn't open if this is
 -- zero.

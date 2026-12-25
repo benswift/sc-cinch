@@ -23,6 +23,8 @@ import request (
   ReadSound, WriteSound, CloseSound, Sync, Notify, Errors, Dumping, Quit, Refusal, NoSuchCommand,
   WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
 import parsing as parsing
+import reach (Reach, Allowed)
+import reach as reach
 import sound (Clip, Saving)
 import word as word
 
@@ -53,10 +55,10 @@ verb-name n = do
   i <-? map u32-to-nat (checked-i64-to-u32 n)
   nth i verbs
 
-read: Message -> Command
-read m = case identify m.address of
+read: Reach -> Message -> Command
+read reach m = case identify m.address of
   Err unknown -> Command { name = unknown, requests = [refused (NoSuchCommand unknown)] }
-  Ok (name, verb) -> case requests-of verb m.arguments of
+  Ok (name, verb) -> case requests-of reach verb m.arguments of
     Err refusal -> Command { name, requests = [refused refusal] }
     Ok requests -> Command { name, requests }
 
@@ -74,13 +76,13 @@ identify address = case address of
     let full = if string/has-prefix "/" name then name else string/concat "/" name in
     if any (\verb -> verb == full) verbs then Ok (name, full) else Err name
 
-requests-of: String -> List Argument -> Result Refusal (List Request)
-requests-of name arguments = case name of
+requests-of: Reach -> String -> List Argument -> Result Refusal (List Request)
+requests-of reach name arguments = case name of
   "/d_recv" -> case arguments of
     Cons (Blob file) others -> begin (DefineSynths file) others
     _ -> Err WrongArguments
-  "/d_load" -> with-path LoadSynths arguments
-  "/d_loadDir" -> with-path LoadFolder arguments
+  "/d_load" -> with-path reach LoadSynths arguments
+  "/d_loadDir" -> with-path reach LoadFolder arguments
   "/d_free" -> map forget-synths (all text arguments)
   "/d_freeAll" -> Ok [Request { orders = [order ForgetTemplates 0], next = ClearAllSynths }]
   "/s_new" -> new-synth arguments
@@ -123,11 +125,11 @@ requests-of name arguments = case name of
   "/b_getn" -> ask-one ReadSamples "/b_setn" (ranges 1 numbered-place) arguments
   "/b_query" -> map describe-buffers (all whole arguments)
   "/b_gen" -> generate arguments
-  "/b_allocRead" -> load-sound (\others -> Ok ([], others)) arguments
-  "/b_allocReadChannel" -> load-sound leading-numbers arguments
-  "/b_read" -> read-sound (\others -> Ok ([], others)) arguments
-  "/b_readChannel" -> read-sound leading-numbers arguments
-  "/b_write" -> write-sound arguments
+  "/b_allocRead" -> load-sound reach every-channel arguments
+  "/b_allocReadChannel" -> load-sound reach leading-numbers arguments
+  "/b_read" -> read-sound reach every-channel arguments
+  "/b_readChannel" -> read-sound reach leading-numbers arguments
+  "/b_write" -> write-sound reach arguments
   "/b_close" -> on-buffer CloseSound arguments
   "/clearSched" -> Ok [Request { orders = [order ClearSchedule 0], next = Nothing }]
   "/sync" -> map (\(n, _) -> [later (Sync n)]) (next-whole arguments)
@@ -271,9 +273,9 @@ in-pairs make ns = case ns of
   Cons a (Cons b others) -> make a b : in-pairs make others
   _ -> []
 
-with-path: (String -> Job) -> List Argument -> Result Refusal (List Request)
-with-path make arguments = case arguments of
-  Cons (Text path) others -> begin (make path) others
+with-path: Reach -> (Allowed -> Job) -> List Argument -> Result Refusal (List Request)
+with-path reach make arguments = case arguments of
+  Cons (Text path) others -> begin (make (reach/allow reach path)) others
   _ -> Err WrongArguments
 
 forget-synths: List String -> List Request
@@ -654,27 +656,30 @@ leading-numbers arguments = case arguments of
 -- | How to read which channels a client wants.
 type Choice = List Argument -> Result Refusal (List I64, List Argument)
 
-load-sound: Choice -> List Argument -> Result Refusal (List Request)
-load-sound choice arguments = do
-  (buffer, path, a) <-? buffer-and-path arguments
+every-channel: Choice
+every-channel arguments = Ok ([], arguments)
+
+load-sound: Reach -> Choice -> List Argument -> Result Refusal (List Request)
+load-sound reach choice arguments = do
+  (buffer, file, a) <-? buffer-and-file reach arguments
   (start, b) <-? next-or 0 a
   (count, c) <-? next-or 0 b
   (channels, d) <-? choice c
-  begin (LoadSound buffer (Clip { path, start, count = if count > 0 then Some count else None, channels })) d
+  begin (LoadSound buffer (Clip { file, start, count = if count > 0 then Some count else None, channels })) d
 
-read-sound: Choice -> List Argument -> Result Refusal (List Request)
-read-sound choice arguments = do
-  (buffer, path, a) <-? buffer-and-path arguments
+read-sound: Reach -> Choice -> List Argument -> Result Refusal (List Request)
+read-sound reach choice arguments = do
+  (buffer, file, a) <-? buffer-and-file reach arguments
   (start, b) <-? next-or 0 a
   (count, c) <-? next-or (-1) b
-  (place, d) <-? next-or 0 c
+  (frame, d) <-? next-or 0 c
   (stays-open, e) <-? next-or 0 d
   (channels, f) <-? choice e
-  begin (ReadSound buffer (Clip { path, start, count = up-to count, channels }) place (stays-open /= 0)) f
+  begin (ReadSound buffer (Clip { file, start, count = up-to count, channels }) frame (stays-open /= 0)) f
 
-write-sound: List Argument -> Result Refusal (List Request)
-write-sound arguments = do
-  (buffer, path, a) <-? buffer-and-path arguments
+write-sound: Reach -> List Argument -> Result Refusal (List Request)
+write-sound reach arguments = do
+  (buffer, file, a) <-? buffer-and-file reach arguments
   (header, b) <-? next-text-or "aiff" a
   (samples, c) <-? next-text-or "int16" b
   kind <-? case formats/number header samples of
@@ -683,15 +688,15 @@ write-sound arguments = do
   (count, d) <-? next-or (-1) c
   (start, e) <-? next-or 0 d
   (stays-open, f) <-? next-or 0 e
-  begin (WriteSound buffer (Saving { path, kind, start, count = up-to count }) (stays-open /= 0)) f
+  begin (WriteSound buffer (Saving { file, kind, start, count = up-to count }) (stays-open /= 0)) f
 
 -- | A negative number of frames means all of them.
 up-to: I64 -> Option I64
 up-to count = if count < 0 then None else Some count
 
-buffer-and-path: List Argument -> Result Refusal (I64, String, List Argument)
-buffer-and-path arguments = case arguments of
+buffer-and-file: Reach -> List Argument -> Result Refusal (I64, Allowed, List Argument)
+buffer-and-file reach arguments = case arguments of
   Cons buffer (Cons (Text path) others) -> do
     i <-? need (whole buffer)
-    Ok (i, path, others)
+    Ok (i, reach/allow reach path, others)
   _ -> Err WrongArguments

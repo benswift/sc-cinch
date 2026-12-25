@@ -23,7 +23,7 @@ UDP. It also renders scores to WAV files, as `scsynth -N` does.
 - Buffers can read and write sound files, and synths can stream them from and to the
   disk.
 - Commands that go to a plugin (`/u_cmd`, `/cmd`) don't work yet. Neither do
-  `/n_trace`, the FFT units or the option `-P`.
+  `/n_trace` or the FFT units.
 - It only listens on UDP, not TCP.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
   live server has only played to JACK's dummy driver, which has no sound card.
@@ -104,6 +104,9 @@ shouldn't or loses track of something.
 | `/b_write` with a format that can't be written | a file with the same name is emptied | the file stays |
 | `/b_write` when the disk fills up | `/done` | `/fail` |
 | `/b_alloc` with a sample rate | ignored | used |
+| `-P sounds`, for files in `sounds-old` or a pattern that matches `..` | clients can use them | clients can't use them |
+| a path that is empty or ends in `..`, with `-P` | can end with part of an earlier path | ends there |
+| `-P` with an empty name | no limit | error |
 
 sccinch also uses its own name in `/version.reply` and in JACK. It prints why it can't
 read a definition, and `/fail` says what is wrong with an unknown add action or sound file

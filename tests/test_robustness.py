@@ -109,6 +109,7 @@ def test_missing_controls(tmp_path: Path) -> None:
         ["-nope", "1"],
         ["-a", "-5"],
         ["-w", "99999999999999999999"],
+        ["-P", ""],
     ],
 )
 def test_bad_options(tmp_path: Path, options: list[str]) -> None:

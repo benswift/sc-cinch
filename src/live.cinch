@@ -19,7 +19,6 @@ import effect/env as env
 import effect/net as net
 import memory
 import options (Options)
-import osc (Named, Text)
 import osc as osc
 import parsing as parsing
 import reader as reader
@@ -87,7 +86,7 @@ load-definitions engine = do
   let folders = case given of
         Ok (Some paths) -> parsing/split ':' paths
         _ -> [string/concat (maybe-text home) "/.local/share/SuperCollider/synthdefs"]
-  server/submit engine "" 0 (map (\folder -> osc/Message { address = Named "/d_loadDir", arguments = [Text folder] }) folders)
+  server/load-folders engine folders
 
 maybe-text: forall e. Result e String -> String
 maybe-text found = case found of

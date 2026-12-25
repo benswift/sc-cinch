@@ -28,11 +28,13 @@ import memory
 import nodes as nodes
 import options (Options)
 import order (Order)
-import osc (Argument, Integer, Text, Message)
+import osc (Argument, Integer, Text, Named, Message)
 import osc as osc
 import parcel (Parcel)
 import parcel as parcel
 import reader as reader
+import reach (Reach)
+import reach as reach
 import record (Batch, Fine, Cancelled, NoSuchTemplate, Outcome)
 import record as record
 import reply (Label)
@@ -47,7 +49,7 @@ import ring as ring
 import state as state
 import word as word
 
-export Server, start, submit, attend, has-work, work, take-chore, carry-on, shut-down
+export Server, start, submit, load-folders, attend, has-work, work, take-chore, carry-on, shut-down
 export is-idle, world-of, dumping, is-finished, take-outbox, at-time
 
 data Server (r: Region) = {
@@ -73,6 +75,8 @@ data Server (r: Region) = {
   free-ids: List I64,
   most-members: I64,
   verbosity: I64,
+  -- | Which files clients can use.
+  reach: Reach,
   -- | Whether to report the failures that clients can turn off.
   loud: Bool,
   -- | How to print the messages that arrive, if at all.
@@ -159,6 +163,7 @@ start w o = do
     free-ids = below o.logins,
     most-members = o.logins,
     verbosity = o.verbosity,
+    reach = maybe reach/everywhere reach/only o.folder,
     loud = True,
     dumping = 0,
     now = 0,
@@ -195,17 +200,24 @@ take-outbox server = (reverse server.outbox, Server { ..server, outbox = [] })
 -- | Send a client's messages to the audio thread, to be carried out together at one
 -- time.
 submit: Server r -> String -> I64 -> List Message -> [IO, Foreign r] Server r
-submit server client time messages = send server time (plan client False messages)
+submit server client time messages = send server time (plan server.reach client False messages)
+
+-- | Load the definitions in some folders. Clients don't have to be able to reach those.
+load-folders: Server r -> List String -> [IO, Foreign r] Server r
+load-folders server folders = do
+  let load = \folder -> Message { address = Named "/d_loadDir", arguments = [Text folder] }
+  next <- submit (Server { ..server, reach = reach/everywhere }) "" 0 (map load folders)
+  Server { ..next, reach = server.reach }
 
 -- | The batches for some messages, and what each is for.
-plan: String -> Bool -> List Message -> List (Errand, Draft)
-plan client quiet messages = case messages of
+plan: Reach -> String -> Bool -> List Message -> List (Errand, Draft)
+plan reach client quiet messages = case messages of
   Nil -> []
   Cons m others ->
     let
-      asked = command/read m
+      asked = command/read reach m
       drafts = map (\r -> (errand-for client asked.name quiet r, draft r.orders)) asked.requests
-    in append drafts (plan client (foldl quieter quiet asked.requests) others)
+    in append drafts (plan reach client (foldl quieter quiet asked.requests) others)
 
 errand-for: String -> String -> Bool -> Request -> Errand
 errand-for client name quiet r = Errand {
@@ -545,7 +557,7 @@ finish-job server hand product = do
     None -> do
       (next, change) <- take-in server product.made
       let give = \swap -> hand-over hand.errand swap (Retire change.retired)
-      after <- completing hand.errand hand.completion
+      after <- completing server.reach hand.errand hand.completion
       conclude next hand.errand (append (map give (options [product.swap, change.swap])) after) (done hand.errand hand.job)
 
 -- | Add the definitions that a job made.
@@ -565,11 +577,11 @@ hand-over: Errand -> (Order, Ptr Anything) -> Duty -> (Errand, Draft)
 hand-over errand (what, memory) duty = (Errand { ..errand, duty }, Draft { orders = [what], brings = Some memory })
 
 -- | The batches for a completion message.
-completing: Errand -> Option Bytes -> [IO] List (Errand, Draft)
-completing errand completion = case completion of
+completing: Reach -> Errand -> Option Bytes -> [IO] List (Errand, Draft)
+completing reach errand completion = case completion of
   None -> []
   Some raw -> case osc/packet raw of
-    Ok packet -> plan errand.client errand.quiet (osc/messages packet)
+    Ok packet -> plan reach errand.client errand.quiet (osc/messages packet)
     Err cause -> do
       console/print-line (string/concat "a completion message is damaged: " (reader/describe cause))
       []
