@@ -15,7 +15,6 @@ import chore as chore
 import compile as compile
 import data/list (concat)
 import data/map as table
-import data/nat as nat
 import data/string as string
 import files as files
 import lookup as lookup
@@ -28,6 +27,7 @@ import reach (Allowed)
 import reach as reach
 import record (SwapBuffer, SwapTemplates)
 import reply (Label)
+import reply as reply
 import request (
   Job, DefineSynths, LoadSynths, LoadFolder, AllocateBuffer, FreeBuffer, ZeroBuffer, Generate, LoadSound, ReadSound,
   WriteSound, CloseSound, RunLegs, Leg, Second, Fourth, Discard)
@@ -250,16 +250,11 @@ compile-versions library def wanted made = case wanted of
         free made
         Err problem
       Ok template -> compile-versions library def others (Version {
-        label = label-for def name,
+        label = reply/label-for name (synthdef/def-names def),
         number = names/number name,
         template,
         is-announced = name == synthdef/def-name def
       } : made)
-
-label-for: SynthDef -> String -> Label
-label-for def name =
-  let places = filter-map (\(control, i) -> map (\n -> (n, control)) (nat/checked-to-i64 i)) (synthdef/def-names def)
-  in Label { name, controls = table/from-pairs places }
 
 -- | Add what a job has made. It can replace definitions that are here, and one new
 -- definition can replace another.

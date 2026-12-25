@@ -17,12 +17,14 @@ import client as client
 import command as command
 import console as console
 import data/bytes as bytes
-import data/map as table
+import data/hash-map (HashMap)
+import data/hash-map as table
 import data/option as option
 import data/string as string
 import decimal as decimal
 import event (Event, Printed, Asked, Traced, Relay)
 import event as event
+import keys
 import library (Library, Version, Change, Product, Progress, Finished, Paused, Waiting)
 import library as library
 import loop as loop
@@ -61,7 +63,7 @@ data Server (r: Region) = {
   state: Ptr State,
   library: Library,
   -- | What each batch that has not come back is for, by its number.
-  errands: Map I64 Errand,
+  errands: HashMap I64 Errand,
   next-ticket: I64,
   -- | How many of those are parts of jobs. A reply that says that everything so far is
   -- done has to wait for them.
@@ -75,7 +77,7 @@ data Server (r: Region) = {
   relays-started: I64,
   hand: Option (Hand r),
   -- | What to call the synths of each template, by its address.
-  labels: Map I64 Label,
+  labels: HashMap I64 Label,
   -- | Templates that have been replaced or freed, and may still have synths.
   retired: List Version,
   members: Members,
@@ -426,7 +428,7 @@ follow server errand next b = case next of
 
 label-of: Server r -> I64 -> Label
 label-of server address =
-  option/from (Label { name = "?", controls = table/empty }) (table/lookup address server.labels)
+  option/from (reply/label-for "?" []) (table/lookup address server.labels)
 
 -- | A list of nodes can have some that do not exist.
 warn-missing: Errand -> Next -> Ptr Batch -> [IO, ..Engine] Unit

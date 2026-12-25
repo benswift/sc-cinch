@@ -1,0 +1,13 @@
+-- Whole numbers as keys of the library's hash map, which has no instance for them.
+--
+-- Tickets and the addresses of templates mostly go up. In `data/map`, which isn't balanced,
+-- keys in order make a list, and each message in flight would cost a step for all of the
+-- others. The hash map is a balanced tree.
+
+import data/hash (Hash, hash)
+import data/nat as nat
+import data/option as option
+
+-- | Negative numbers all share one place, which would be slow with many of them.
+instance Hash_I64: Hash I64
+  hash n = option/from 0 (nat/checked-from-i64 n)

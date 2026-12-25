@@ -1,13 +1,15 @@
 -- What the engine tells its clients, and what it prints.
 
 import data/list (concat)
-import data/map as table
+import data/hash-map (HashMap)
+import data/hash-map as table
 import data/string as string
 import decimal as decimal
 import event (
   Event, NodeChanged, Triggered, Replied, Printed, Asked, Traced, Trace, GroupTraced, NodeListed, SynthTraced, InputsTraced,
   OutputsTraced, Change, Started, Ended, Paused, Woken, Moved, Described)
 import formats as formats
+import keys
 import osc (Argument, Integer, Number, Precise, Text)
 import osc as osc
 import record (
@@ -20,7 +22,7 @@ import request (
   WrongArguments, WrongPlace, WrongCount, TooManyNumbers, UnknownFormat)
 import word as word
 
-export Answer (..), Label (..), fill, tree, tree-text, event-message, trace-text, outcome-text, refusal-text
+export Answer (..), Label (..), label-for, fill, tree, tree-text, event-message, trace-text, outcome-text, refusal-text
 
 -- | An entry in a batch that the audio thread has answered. What each field means
 -- depends on the question.
@@ -55,8 +57,12 @@ next-found shown parts found id definitions = case found of
 -- | What to call a synth and its controls.
 data Label = {
   name: String,
-  controls: Map I64 String
+  controls: HashMap I64 String
 }
+
+-- | The label for the synths of a definition, from the names of its controls and their places.
+label-for: String -> List (String, Nat) -> Label
+label-for name controls = Label { name, controls = table/from-pairs (map (\(control, i) -> (word/of-nat i, control)) controls) }
 
 -- | A node and its controls, from the answer to a question about a tree.
 data Listed = {
