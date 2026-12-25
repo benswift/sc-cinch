@@ -135,17 +135,31 @@ places = do
 start-card: String -> Nat -> I64 -> [IO] Card
 start-card folder place period = do
   start <- places
-  bound <- until-the-end "TERM"
+  bound <- until-the-end "KILL"
   let name = string/concat "sccinch-" (string/from-nat place)
   let line = string/concat start (fill
         "% exec % $jack/bin/jackd -n % -r -t 5000 -d dummy -r 48000 -p % >card.log 2>&1"
         [environment name, bound, name, int period])
   child <- run-in folder line
-  let ready = string/concat start (fill
-        "cd %; for i in $(seq 3000); do if [ \"$(% $jack/bin/jack_wait -s % -c 2>/dev/null)\" = running ]; then exit 0; fi; sleep 0.01; done; cat card.log; exit 1"
-        [quoted folder, environment name, name])
-  (status, output) <- shell ready
-  if status == 0 then Card { child, name } else give-up (string/concat "JACK did not start\n" output)
+  time <- now
+  let ask-jack = string/concat start (fill "{ % $jack/bin/jack_wait -s % -c 2>/dev/null; }" [environment name, name])
+  wait-for-jack (add-f64 time 30.0) ask-jack (string/concat-all [folder, "/", "card.log"])
+  Card { child, name }
+
+-- | This loop is in the test, so that it ends with it. A shell would go on, and keep the
+-- test's place.
+#[diverges]
+wait-for-jack: F64 -> String -> String -> [IO] Unit
+wait-for-jack latest question log = do
+  (_, state) <- shell question
+  time <- now
+  if state == "running\n" then ()
+    else if flt-f64 time latest then do
+      sleep 0.01
+      wait-for-jack latest question log
+    else do
+      text <- read-text log
+      give-up (string/concat "JACK did not start\n" text)
 
 free-port: [IO] U64
 free-port = do
@@ -216,10 +230,14 @@ stop server = do
   ignore outcome
   ()
 
+-- | JACK sometimes never ends when it's told to, so it only gets a second for that.
 stop-card: Card -> [IO] Unit
 stop-card card = do
-  outcome <- process/child-kill card.child 15
-  ignore outcome
+  found <- process/child-pid card.child
+  number <- must-work "find JACK's process" found
+  _ <- shell (fill
+    "kill %; for i in $(seq 100); do { read -r _ _ state _ </proc/%/stat; } 2>/dev/null && [ \"$state\" != Z ] || exit 0; sleep 0.01; done; kill -9 %"
+    (list/replicate 3 (string/from-u64 number)))
   outcome <- process/child-wait card.child
   ignore outcome
   ()
