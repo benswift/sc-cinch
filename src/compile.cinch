@@ -16,6 +16,7 @@ import abi/wire as wire
 import abi/world as world
 import allocation as allocation
 import category/traversable (traverse)
+import data/hash-map as hash-map
 import data/map as table
 import data/option as option
 import data/string as string
@@ -187,7 +188,7 @@ compile w s def controls = do
 build: Ptr World -> Ptr State -> SynthDef -> List F32 -> List Part -> Wiring -> [IO, ..Engine] Result Problem (Ptr Template)
 build w s def controls parts wiring = do
   let control-count = length-nat controls
-  let names = number-names control-count (synthdef/def-names def)
+  let names = number-names controls (synthdef/def-names def)
   let layout = plan control-count (wiring/wires-needed wiring) parts
   let names-start = word/add template/size 32
   let list-start = word/add names-start (word/mul (word/length-of names) 16)
@@ -219,12 +220,15 @@ build w s def controls parts wiring = do
 
 -- | The control names as numbers, each with its index and how many controls it stands
 -- for. A name stands for all of the controls up to the next one that has a name.
-number-names: Nat -> List (String, Nat) -> List (I64, I64)
+number-names: List F32 -> List (String, Nat) -> List (I64, I64)
 number-names controls names =
   let
-    starts = table/keys (table/from-pairs (map (\(_, i) -> (i, ())) names))
-    end-of i = option/from controls (find (\start -> start > i) starts)
-    place i = word/or (word/shl (word/of-nat (saturating-sub (end-of i) i)) 32) (word/of-nat i)
+    count = length-nat controls
+    named = hash-map/from-pairs (map (\(_, i) -> (i, i)) names)
+    starts = filter-map (\(i, _) -> hash-map/lookup i named) (indexed controls)
+    ends = hash-map/from-pairs (zip starts (append (drop 1 starts) [count]))
+    size i = maybe 0 (\end -> saturating-sub end i) (hash-map/lookup i ends)
+    place i = word/or (word/shl (word/of-nat (size i)) 32) (word/of-nat i)
     -- This keeps the first of two controls with the same name, as scsynth does.
   in table/to-list (table/from-pairs (map (\(name, i) -> (names/number name, place i)) names))
 
