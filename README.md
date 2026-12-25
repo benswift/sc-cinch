@@ -28,7 +28,7 @@ UDP and TCP. It also renders scores to sound files, as `scsynth -N` does.
   thread and send messages between threads.
 - The scopes of `sclang` don't work yet. They read buses and buffers from shared memory.
 - It has only run on x86-64 Linux, with the plugins from SuperCollider 3.13.0. The
-  live server has only played to JACK's dummy driver, which has no sound card.
+  live server works with JACK and with PipeWire, but hasn't played to a real sound card.
 
 The tests render the same scores with both engines and require every sample and
 every error message to match. They also run both as live servers, send them the same

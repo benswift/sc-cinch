@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <sys/eventfd.h>
+#include <unistd.h>
 #include <vector>
 
 // Exported by src/audio.cinch. The first returns whether there is news for the control side.
@@ -73,7 +74,8 @@ Client* client = nullptr;
 World* world = nullptr;
 std::vector<Port*> input_ports, output_ports;
 std::vector<float*> inputs, outputs;
-std::atomic<bool> running { false };
+// Whether there is a server, and whether the audio thread is computing a period for it.
+std::atomic<bool> running { false }, computing { false };
 // How many frames are heard between the start of a period and its first frame.
 std::atomic<Frames> output_latency { 0 };
 // What wakes the control side (see src/bell.cinch).
@@ -163,6 +165,11 @@ void latency_changed(Way way, void*)
 // JACK calls this on its audio thread, once for each period.
 int process(Frames frames, void*)
 {
+    computing = true;
+    if (!running) {
+        computing = false;
+        return 0;
+    }
     const double began = steady_seconds();
     const Period period = this_period(frames);
     // The time of a bundle is when its sound should be heard.
@@ -180,6 +187,7 @@ int process(Frames frames, void*)
         // This never waits.
         eventfd_write(bell, 1);
     }
+    computing = false;
     return 0;
 }
 
@@ -298,15 +306,17 @@ int64_t driver_start(World* engine, int32_t its_bell)
 
 int64_t driver_running() { return running ? 1 : 0; }
 
-// Stop calling the engine. After this the audio thread has gone.
+// Stop calling the engine. After this the audio thread doesn't use it any more.
 void driver_stop()
 {
-    if (client) {
-        if (running) {
-            jack.deactivate(client);
-        }
+    if (running) {
+        jack.deactivate(client);
         jack.client_close(client);
-        client = nullptr;
+        return;
+    }
+    // The server has gone. PipeWire 1.6.2 frees something twice if a client closes after that.
+    while (computing) {
+        usleep(1000);
     }
 }
 

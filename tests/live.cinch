@@ -16,7 +16,7 @@ import tests/harness/program (Ours, command)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
   Server, Setup, Pair, setup, on-jack, with-pair, with-both, with-one, with-ours, another, another-at, bundle, send,
-  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, line-with, connections, quit,
+  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, line-with, connections, quit, unplug, until-ended,
   process-of, name-of)
 import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
@@ -518,6 +518,16 @@ quits how before = with-both how (\pair -> do
   case last of
     [theirs, ours] -> if string-starts-with "0; " theirs then assert-eq "last words" theirs ours else Fail "scsynth" theirs
     _ -> give-up "there have to be two servers")
+
+-- | The server ends when it can't play any more, and says why.
+#[test]
+without-a-sound-card: Unit -> [IO] List Check
+without-a-sound-card () =
+  each [("JACK ends", on-jack (setup 64 "" "")), ("the card is unplugged", setup 64 "" "")] (\(name, how) -> with-one how Ours (\ours -> do
+    unplug ours
+    status <- until-ended ours
+    line <- line-with ours "gone away"
+    assert-eq name "1: sccinch: the sound server has gone away" (string/concat-all [string/from-u64 status, ": ", line])))
 
 -- | A unit asks for these on the audio thread, which has no time to plan them.
 #[test]
