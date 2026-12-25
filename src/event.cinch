@@ -7,6 +7,8 @@
 
 import abi/kind as kind-of
 import abi/types
+import client (Client)
+import client as client
 import data/machine
 import memory
 import outside as outside
@@ -53,7 +55,7 @@ data Relay = {
   clean-up: I64,
   subject: I64,
   -- | Who to tell when it's done, and what to call it.
-  client: String,
+  client: Client,
   name: Option String,
   -- | OSC data with commands to carry out after the third stage.
   completion: Option Bytes
@@ -202,25 +204,21 @@ printed q text size = do
     copy (cast (field e 1)) text size)
   ()
 
--- | A relay: five words, and where the client, the name and the completion message are and
--- how long each is. The length is negative for one that isn't there. Returns whether there
--- was room.
-asked: Ptr Events -> Ptr I64 -> Ptr U8 -> I64 -> Ptr U8 -> I64 -> Ptr U8 -> I64 -> Engine Bool
-asked q words client client-size name name-size completion completion-size = do
-  let named = word/max client-size 0
-  let completes = word/add named (word/max name-size 0)
-  let size = word/add completes (word/max completion-size 0)
-  add q 10 (word/add 52 size) (\e -> do
-    copy (cast (field e 0)) words 40
-    poke (field e 10) (word/to-i32 client-size)
-    poke (field e 11) (word/to-i32 name-size)
-    poke (field e 12) (word/to-i32 completion-size)
-    copy (text-of e 0) client named
-    copy (text-of e named) name (word/sub completes named)
-    copy (text-of e completes) completion (word/sub size completes))
+-- | A relay: six words, and where the name and the completion message are and how long each
+-- is. The length is negative for one that isn't there. Returns whether there was room.
+asked: Ptr Events -> Ptr I64 -> Ptr U8 -> I64 -> Ptr U8 -> I64 -> Engine Bool
+asked q words name name-size completion completion-size = do
+  let named = word/max name-size 0
+  let size = word/add named (word/max completion-size 0)
+  add q 10 (word/add 56 size) (\e -> do
+    copy (cast (field e 0)) words 48
+    poke (field e 12) (word/to-i32 name-size)
+    poke (field e 13) (word/to-i32 completion-size)
+    copy (text-of e 0) name named
+    copy (text-of e named) completion (word/sub size named))
 
 text-of: Ptr Entry -> I64 -> Ptr U8
-text-of e i = at (cast (field e 13)) i
+text-of e i = at (cast (field e 14)) i
 
 group-traced: Ptr Events -> I32 -> Engine Unit
 group-traced q id = do
@@ -348,21 +346,18 @@ read-entry e what = case what of
     fourth <- load words 2
     clean-up <- load words 3
     subject <- load words 4
-    client-size <- peek (field e 10)
-    name-size <- peek (field e 11)
-    completion-size <- peek (field e 12)
-    let named = word/max (word/of-i32 client-size) 0
-    let completes = word/add named (word/max (word/of-i32 name-size) 0)
-    client <- text-at (text-of e 0) named
-    name <- text-at (text-of e named) (word/of-i32 name-size)
-    completion <- outside/bytes-at (text-of e completes) (word/of-i32 completion-size)
+    asker <- load words 5
+    name-size <- peek (field e 12)
+    completion-size <- peek (field e 13)
+    name <- text-at (text-of e 0) (word/of-i32 name-size)
+    completion <- outside/bytes-at (text-of e (word/max (word/of-i32 name-size) 0)) (word/of-i32 completion-size)
     Asked (Relay {
       second,
       third,
       fourth,
       clean-up,
       subject,
-      client,
+      client = client/numbered asker,
       name = if name-size < 0 then None else Some name,
       completion = if completion-size > 0 then Some completion else None
     })

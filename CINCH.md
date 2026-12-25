@@ -65,8 +65,8 @@ takes until the client hears that it has. These are the median and the longest o
 The synth starts on time in both engines. scsynth doesn't tell the client until the job
 is done. sccinch tells it during the job, but takes about 1 ms longer than scsynth when
 there is no job, because its control thread looks for news from the audio thread once
-a millisecond. That is the shortest wait for a packet that `effect/net` allows. The
-same thread reads definitions, for a millisecond at a time, and that adds 2 ms.
+a millisecond. The same thread reads definitions, for a millisecond at a time, and that
+adds 2 ms.
 
 `cinch build` doesn't optimise by default. Without `--opt-level 3`, the 1,000 synths of 4
 units take 1.6 times as long, and those with blocks of one sample take 4 times as long.
@@ -358,6 +358,10 @@ functions that can reach one with the mark.
 - `cos-f64` rounds some results differently from `cos` in the C library: 2 of 131,072
   while making a window for a transform. sccinch calls the C function there, because
   scsynth's windows match that one.
+- `clock/monotonic-ns` counts from the start of the program, so its times can't be
+  compared with those of C's `CLOCK_MONOTONIC`. `clock/wall-ns` gives the time of day.
+- The functions of `effect/net` wait for one socket at a time, and for a millisecond at
+  least. `src/sockets.cinch` calls the C library's `poll` instead.
 - `cinch check` finds type errors. Errors in inline LLVM only show up in
   `cinch build`.
 

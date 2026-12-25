@@ -8,6 +8,7 @@ import abi/world as world
 import audio as audio
 import block as block
 import chore as chore
+import client (nobody)
 import data/bytes as bytes
 import event as event
 import memory
@@ -141,7 +142,7 @@ perform-each: Server r -> Clock -> I64 -> I64 -> List Message -> [IO, Foreign r]
 perform-each engine clock start time messages = case messages of
   Nil -> engine
   Cons m others -> do
-    sent <- server/submit engine "" time [m]
+    sent <- server/submit engine nobody time [m]
     next <- settle sent clock start most-turns
     perform-each next clock start time others
 

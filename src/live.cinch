@@ -1,4 +1,4 @@
--- The live server: it plays through the sound card, and listens to clients over UDP.
+-- The live server: it plays through the sound card, and listens to clients.
 --
 -- One loop does nearly all of the work on the control side. It hears a packet or waits
 -- a millisecond for one, deals with what the audio thread has sent back, does some of
@@ -9,14 +9,16 @@ import abi/types
 import build as build
 import chore (Chore, Finding)
 import chore as chore
+import client (Client)
+import client as client
 import console as console
 import data/bytes as bytes
+import data/option (is-none)
 import data/string as string
 import dump as dump
 import effect/channel (Channel)
 import effect/channel as channel
 import effect/env as env
-import effect/net as net
 import memory
 import options (Options)
 import osc as osc
@@ -26,6 +28,8 @@ import score (Event)
 import score as score
 import server (Server)
 import server as server
+import sockets (Sockets)
+import sockets as sockets
 import word as word
 
 export serve
@@ -44,37 +48,30 @@ foreign import ccall "console_by_line" console-by-line: [IO] Unit
 serve: Options -> I64 -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
 serve chosen port = do
   console-by-line
-  opened <- open-socket chosen.address port
+  opened <- sockets/open chosen.address port
   case opened of
-    Err _ -> Some (string/concat-all ["cannot listen on ", chosen.address, ":", string/from-i64 port])
-    Ok socket -> do
+    None -> Some (string/concat "cannot listen on " (client/describe (client/over-udp chosen.address port)))
+    Some listening -> do
       let device = string/to-bytes chosen.device
       rate <- driver-open (bytes/bytes-data device) (bytes/len-i64 device) chosen.inputs chosen.outputs
       console/keep device
       w <- if word/eq rate 0 then null () else build/build chosen True (i64-to-f64 rate)
       if is-null w then Some "there is no sound"
-        else play chosen socket w
+        else play chosen listening w
 
--- | A socket that waits a millisecond at most for a packet.
-open-socket: String -> I64 -> [IO] Result net/Error net/UdpSocket
-open-socket address port = do
-  socket <-? net/udp-bind address (wrapping-i64-to-u64 port)
-  _ <-? net/udp-set-read-timeout socket 1
-  Ok socket
-
-play: Options -> net/UdpSocket -> Ptr World -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
-play chosen socket w = do
+play: Options -> Sockets -> Ptr World -> [Async r, IO, Cancel r, Channel, Foreign r] Option String
+play chosen listening w = do
   first <- server/start w chosen
   loaded <- if chosen.load-definitions then load-definitions first else first
   started <- driver-start (address w)
   if word/eq started 0 then Some "JACK would not start"
     else do
       console/print-line "sccinch is ready"
-      last <- with-helper socket loaded
+      last <- with-helper listening loaded
       driver-stop
       -- Nothing else uses the world now.
       after <- server/shut-down last
-      send-all socket after
+      send-all listening after
       if server/is-finished last then None else Some "the sound server has gone away"
 
 -- | Load the definitions in the usual folders.
@@ -95,7 +92,7 @@ maybe-text found = case found of
 -- | What the loop works with. Chores go to the helper through one channel, and what
 -- came of them returns through the other. There is only ever one at a time.
 data Desk = {
-  socket: net/UdpSocket,
+  listening: Sockets,
   chores: Channel Chore,
   findings: Channel Finding
 }
@@ -179,10 +176,6 @@ moment = 0.0001
 patience: F64
 patience = 0.005
 
--- | A packet that takes less time than this was there already, and there may be more.
-no-time: F64
-no-time = 0.00005
-
 -- | `since` is when the jobs last had a turn. Nothing cancels this loop, but the compiler
 -- accepts a loop without an end beside a task only if it could be cancelled.
 #[diverges]
@@ -197,33 +190,33 @@ listen desk engine since = case pollCancel () of
 -- | Hear a packet if there is one, and catch up with everything else.
 listen-once: Desk -> Server r -> F64 -> [IO, Channel, Foreign r] (Server r, F64)
 listen-once desk engine since = do
-  before <- steady-seconds
-  got <- net/udp-recv-from-timeout desk.socket 65536
+  first <- sockets/hear desk.listening 0
+  got <- if is-none first then sockets/hear desk.listening 1 else first
   now <- steady-seconds
-  (heard, is-behind) <- case got of
-    Ok (client, packet) -> do
-      next <- hear engine client packet
-      (next, flt-f64 (sub-f64 now before) no-time)
-    Err _ -> (engine, False)
+  heard <- case got of
+    None -> engine
+    Some (client, packet) -> hear engine client packet
+  -- If this one was there already, there may be more.
+  let is-behind = not (is-none first)
   attended <- server/attend heard
   helped <- take-finding desk attended
   let wait = is-behind && flt-f64 (sub-f64 now since) patience
   worked <- if wait then helped else work-until desk (add-f64 now turn) helped most-jobs
   given <- give-out desk worked
-  sent <- send-all desk.socket given
+  sent <- send-all desk.listening given
   (sent, if wait then since else now)
 
 -- | Run the loop with a helper beside it. The compiler can only tell that both of them
 -- could be cancelled if they come before this in the file.
-with-helper: net/UdpSocket -> Server r -> [Async r, IO, Cancel r, Channel, Foreign r] Server r
-with-helper socket engine = do
+with-helper: Sockets -> Server r -> [Async r, IO, Cancel r, Channel, Foreign r] Server r
+with-helper listening engine = do
   chores <- channel/new 1
   findings <- channel/new 1
   now <- steady-seconds
   loop-thread <- this-thread
   withScope (\s -> do
     helper <- spawn s (help loop-thread chores findings)
-    last <- listen (Desk { socket, chores, findings }) engine now
+    last <- listen (Desk { listening, chores, findings }) engine now
     channel/close chores
     ended <- joinAllOrCancel s helper
     ignore ended
@@ -258,33 +251,17 @@ work-until desk end engine count = do
           else waiting
 
 -- | Send what the server has for its clients.
-send-all: net/UdpSocket -> Server r -> [IO] Server r
-send-all socket engine = do
+send-all: Sockets -> Server r -> [IO, Foreign r] Server r
+send-all listening engine = do
   let (messages, rest) = server/take-outbox engine
-  send-each socket messages
+  sockets/send-each listening messages
   rest
 
-send-each: net/UdpSocket -> List (String, Bytes) -> [IO] Unit
-send-each socket messages = case messages of
-  Nil -> ()
-  Cons (client, raw) others -> do
-    let (host, port) = split-client client
-    -- A client that has gone away is no trouble to the others.
-    sent <- net/udp-send-to socket host port raw
-    ignore sent
-    send-each socket others
-
--- | A client is an address, a colon and a port.
-split-client: String -> (String, U64)
-split-client client = case parsing/split ':' client of
-  Cons host (Cons port _) -> (host, maybe 0 wrapping-i64-to-u64 (parsing/whole-number port))
-  _ -> (client, 0)
-
 -- | Pass on a packet from a client.
-hear: Server r -> String -> Bytes -> [IO, Foreign r] Server r
+hear: Server r -> Client -> Bytes -> [IO, Foreign r] Server r
 hear engine client raw = case osc/packet raw of
   Err cause -> do
-    console/print-line (string/concat-all ["a packet from ", client, " is damaged: ", reader/describe cause])
+    console/print-line (string/concat-all ["a packet from ", client/describe client, " is damaged: ", reader/describe cause])
     engine
   Ok packet -> do
     let mode = server/dumping engine
@@ -292,7 +269,7 @@ hear engine client raw = case osc/packet raw of
     if mode == 2 || mode == 3 then console/print (dump/hex-text raw) else ()
     submit-each engine client (score/events-of 0 packet)
 
-submit-each: Server r -> String -> List Event -> [IO, Foreign r] Server r
+submit-each: Server r -> Client -> List Event -> [IO, Foreign r] Server r
 submit-each engine client events = case events of
   Nil -> engine
   Cons event others -> do

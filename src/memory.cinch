@@ -113,6 +113,20 @@ prim store-i16: I64 -> I16 -> Engine Unit
     ret void
   }
 
+prim load-u16: I64 -> Engine U16
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i16, ptr %p, align 2
+    ret i16 %v
+  }
+
+prim store-u16: I64 -> U16 -> Engine Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i16 %1, ptr %p, align 2
+    ret void
+  }
+
 prim load-u8: I64 -> Engine U8
   unsafe llvm {
     %p = inttoptr i64 %0 to ptr
@@ -219,6 +233,11 @@ instance Stored U32
 instance Stored I16
   peek (Ptr p) = load-i16 p
   poke (Ptr p) x = store-i16 p x
+  stride _ = 2
+
+instance Stored U16
+  peek (Ptr p) = load-u16 p
+  poke (Ptr p) x = store-u16 p x
   stride _ = 2
 
 instance Stored U8

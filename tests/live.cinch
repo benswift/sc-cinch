@@ -13,8 +13,8 @@ import tests/harness/numbers (upto)
 import tests/harness/pair (definitions, other-definition, reset, compared, same, same-until, together, sort-out)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
-  Server, Pair, with-pair, with-ours, another, bundle, send, tell, tell-at, tell-together, ask,
-  ask-once, replies, hear-until, quit, process-of, name-of)
+  Server, Setup, Pair, setup, with-pair, with-both, with-ours, another, another-at, bundle, send, tell, tell-at,
+  tell-together, ask, ask-once, replies, hear-until, quit, process-of, name-of)
 import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
 import word as word
@@ -418,6 +418,22 @@ others pair = case pair of
     a <- another theirs
     b <- another ours
     (a, b)
+
+-- | A server with an address of its own answers each client at the client's.
+#[test]
+addresses: Unit -> [IO] List Check
+addresses () = with-both (Setup { ..setup 64 "" "", host = "127.45.67.89" }) (\pair -> do
+  _ <- same pair [[definitions, "/notify 1"]]
+  other <- case pair of
+    (theirs, ours) -> do
+      a <- another-at "127.255.1.2" theirs
+      b <- another-at "127.255.1.2" ours
+      (a, b)
+  _ <- same other [["/notify 1"], ["/s_new tone 1000 0 0", "/n_free 1000"]]
+  each (pair-of pair) (\server -> do
+    heard <- replies server
+    let addresses = concat-map (\line -> list/take 1 (string-words line)) heard
+    assert-eq (string/concat (name-of server) " tells the first client too") "/n_go /n_end" (join " " addresses)))
 
 errors-turned-off: Pair -> [IO] List Check
 errors-turned-off pair = do

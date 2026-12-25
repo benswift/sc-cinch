@@ -32,7 +32,6 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -52,8 +51,8 @@ void engine_reply(
     Node* node, int64_t id, const char* address, int64_t length, const float* values, int64_t count);
 void engine_print(World* world, const char* text, int64_t length);
 int64_t engine_holds_text(World* world);
-int64_t engine_ask(World* world, int64_t runs_world, const void* relay, const char* client,
-    int64_t client_length, const char* name, int64_t name_length, const void* message, int64_t size);
+int64_t engine_ask(World* world, int64_t runs_world, const void* relay, const char* name, int64_t name_length,
+    const void* message, int64_t size);
 int64_t engine_transform_size(
     const void* plans, int64_t length, int64_t window, int64_t shape, const float* output);
 void engine_start_transform(scfft* transform, const void* plans, int64_t length, int64_t window,
@@ -264,6 +263,8 @@ struct Relay {
     AsyncStageFn fourth;
     AsyncFreeFn clean_up;
     void* data;
+    // The number that src/client.cinch has for the client, or zero.
+    int64_t client;
 };
 
 // Only one of the threads that don't run the world can ask for something at a time.
@@ -277,7 +278,7 @@ int64_t length_of(const char* text) { return text ? static_cast<int64_t>(std::st
 // Ask src/server.cinch to see to a relay, and to carry out a message after the third stage.
 // Returns whether there was room for it. A score doesn't go on until the relay is done, so
 // that happens here.
-bool ask(World* world, Relay relay, const char* client, const char* name, const void* message, int64_t size)
+bool ask(World* world, Relay relay, const char* name, const void* message, int64_t size)
 {
     if (!world->mRealTime) {
         const bool goes_on = (!relay.second || relay.second(world, relay.data))
@@ -299,15 +300,15 @@ bool ask(World* world, Relay relay, const char* client, const char* name, const 
     if (!runs(world)) {
         guard.lock();
     }
-    return engine_ask(
-        world, runs(world), &relay, client, length_of(client), name, length_of(name), message, size);
+    return engine_ask(world, runs(world), &relay, name, length_of(name), message, size);
 }
 
 int do_asynchronous_command(World* world, void* client, const char* name, void* data, AsyncStageFn second,
     AsyncStageFn third, AsyncStageFn fourth, AsyncFreeFn clean_up, int size, void* message)
 {
-    const Relay relay { second, third, fourth, clean_up, data };
-    if (ask(world, relay, static_cast<const char*>(client), name, message, size)) {
+    const Relay relay { second, third, fourth, clean_up, data,
+        client ? *static_cast<const int64_t*>(client) : 0 };
+    if (ask(world, relay, name, message, size)) {
         return 0;
     }
     if (runs(world) && clean_up) {
@@ -335,8 +336,8 @@ bool send_from_audio_thread(World* world, FifoMsg& message)
         static_cast<FifoMsg*>(copy)->Free();
         table.fRTFree(owner, copy);
     };
-    const Relay relay { perform_message, nullptr, nullptr, clean_up, new (room) FifoMsg(message) };
-    if (ask(world, relay, nullptr, nullptr, nullptr, 0)) {
+    const Relay relay { perform_message, nullptr, nullptr, clean_up, new (room) FifoMsg(message), 0 };
+    if (ask(world, relay, nullptr, nullptr, 0)) {
         return true;
     }
     table.fRTFree(world, room);
@@ -355,7 +356,7 @@ bool send_to_audio_thread(World* world, FifoMsg& message)
         return true;
     };
     auto* const copy = new FifoMsg(message);
-    if (ask(world, { nullptr, perform_message, finish, nullptr, copy }, nullptr, nullptr, nullptr, 0)) {
+    if (ask(world, { nullptr, perform_message, finish, nullptr, copy, 0 }, nullptr, nullptr, 0)) {
         return true;
     }
     delete copy;
@@ -536,11 +537,14 @@ const int64_t* plugins_commands() { return command_lookup.start(); }
 
 int64_t plugins_command_count() { return command_lookup.count(); }
 
-// The name of a client, at an address that plugins can hold on to and give back.
-const char* client_address(const char* name, int64_t length)
+// What plugins know a client by: where its number is. They can hold on to the address. It has
+// some room after it, for plugins that make a copy of what is there and give that back.
+const void* client_address(int64_t number)
 {
-    static std::unordered_set<std::string> clients;
-    return clients.emplace(name, static_cast<size_t>(length)).first->c_str();
+    static std::unordered_map<int64_t, std::array<int64_t, 16>> clients;
+    std::array<int64_t, 16>& place = clients[number];
+    place[0] = number;
+    return place.data();
 }
 
 // Calls through the pointers that plugins supply
@@ -559,12 +563,11 @@ void unit_destroy(Unit* unit)
 // Commands get all of the arguments of the message, as OSC data with its type tags, and read
 // on from after their own name.
 
-void plugin_command(
-    const Command* command, World* world, const char* arguments, int64_t size, const char* client)
+void plugin_command(const Command* command, World* world, const char* arguments, int64_t size, void* client)
 {
     sc_msg_iter reader(static_cast<int>(size), arguments);
     reader.gets();
-    command->function(world, command->data, &reader, const_cast<char*>(client));
+    command->function(world, command->data, &reader, client);
 }
 
 void unit_command(Unit* unit, UnitCmdFunc function, const char* arguments, int64_t size)

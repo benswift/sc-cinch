@@ -22,6 +22,7 @@
 #include "SC_PlugIn.h"
 #include "SC_sndfile_stub.h"
 
+#include <array>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -135,7 +136,8 @@ static void start(World* world, Plan* plan, int omitted, int size, char* message
 // The arguments are a name, which stages say to go on (1 for the second, 2 for the third, 4
 // for the fourth), which functions to leave out (the same, and 8 for cleaning up), which
 // stage starts another command, and a completion message. The host doesn't get to see any
-// name but "a" and "b". There is no client if the second number has 8 in it.
+// name but "a" and "b". If the first number has 8 in it there is no client, and if it has 16
+// in it the host gets a copy of what is at the client's address.
 static void relay(World* world, void*, sc_msg_iter* arguments, void* client)
 {
     audio_thread = std::this_thread::get_id();
@@ -146,6 +148,11 @@ static void relay(World* world, void*, sc_msg_iter* arguments, void* client)
     std::vector<char> message(arguments->remain() > 0 ? arguments->getbsize() : 0);
     if (!message.empty()) {
         arguments->getb(message.data(), message.size());
+    }
+    static std::array<char, 64> copy;
+    if (answers & 16) {
+        std::memcpy(copy.data(), client, copy.size());
+        client = copy.data();
     }
     start(world, new Plan { name, answers, again, answers & 8 ? nullptr : client }, omitted,
         static_cast<int>(message.size()), message.data());

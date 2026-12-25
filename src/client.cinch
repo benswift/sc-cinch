@@ -1,0 +1,67 @@
+-- Who a command is from, and where the replies go.
+
+import data/string as string
+import parsing as parsing
+import word as word
+
+export Client, Way (..), nobody, over-udp, way, is-deaf, describe
+export number, numbered, address-of
+
+#[repr(unboxed)]
+data Client
+  | Client I64
+
+instance Eq Client
+  (==) (Client a) (Client b) = a == b
+  (/=) (Client a) (Client b) = a /= b
+
+-- | How to reach a client.
+data Way
+  | Nowhere
+  -- | The IPv4 address and the port that it sends packets from.
+  | Port I64 I64
+
+-- | There is nobody to tell, as in a score.
+nobody: Client
+nobody = Client 0
+
+over-udp: I64 -> I64 -> Client
+over-udp address port = Client (word/or (word/shl address 16) port)
+
+way: Client -> Way
+way (Client n) = if n == 0 then Nowhere else Port (word/shr n 16) (word/and n 65535)
+
+-- | Whether replies would go nowhere.
+is-deaf: Client -> Bool
+is-deaf client = case way client of
+  Nowhere -> True
+  _ -> False
+
+describe: Client -> String
+describe client = case way client of
+  Nowhere -> "nobody"
+  Port address port -> string/concat-all [address-text address, ":", string/from-i64 port]
+
+number: Client -> I64
+number (Client n) = n
+
+-- | The client that has a number.
+numbered: I64 -> Client
+numbered n = Client n
+
+-- | An IPv4 address such as 127.0.0.1, as one number.
+address-of: String -> Option I64
+address-of text = case parsing/split '.' text of
+  [a, b, c, d] -> foldl add-part (Some 0) [a, b, c, d]
+  _ -> None
+
+add-part: Option I64 -> String -> Option I64
+add-part before text = do
+  high <-? before
+  n <-? parsing/whole-number text
+  if n < 0 || n > 255 then None else Some (word/or (word/shl high 8) n)
+
+address-text: I64 -> String
+address-text address =
+  let part = \shift -> string/from-i64 (word/and (word/shr address shift) 255)
+  in string/concat-all [part 24, ".", part 16, ".", part 8, ".", part 0]

@@ -237,7 +237,7 @@ last-two xs = list/drop (saturating-sub (length-nat xs) 2) xs
 
 #[test]
 live-stages: Unit -> [IO] List Check
-live-stages () = on-servers [live-answers, live-omissions, live-stages-that-start-another, jobs-inside]
+live-stages () = on-servers [live-answers, live-omissions, live-stages-that-start-another, jobs-inside, copied-client]
 
 -- | The host gets no client if there's an 8 in the number, and no name if it's empty.
 live-answers: Pair -> [IO] List Check
@@ -248,6 +248,12 @@ live-answers pair = do
     assert command (elem "/done a" heard == word/eq answers 7)))
   nameless <- notes Together pair [["/cmd relay ''"]]
   assert-eq "without a name" "" (join "; " (is-done nameless)) : checks
+
+-- | A plugin that needs the client later can copy what is at its address.
+copied-client: Pair -> [IO] List Check
+copied-client (_, ours) = do
+  heard <- ask ours ["/cmd relay a 23"]
+  [assert "a copy of the client" (elem "/done a" heard)]
 
 live-omissions: Pair -> [IO] List Check
 live-omissions pair = each (upto 8) (\omitted -> do

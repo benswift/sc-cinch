@@ -1,0 +1,94 @@
+-- The live server's socket, where clients send packets over UDP.
+--
+-- The library's functions wait for one socket at a time, and at least a millisecond. These
+-- are the C library's.
+
+import abi/endpoint as endpoint
+import abi/slot as slot
+import abi/sockets as c
+import abi/types
+import allocation as allocation
+import client (Client, Port)
+import client as client
+import console as console
+import data/bytes as bytes
+import data/machine (u16-to-be, u16-from-be, u32-to-be, u32-from-be)
+import memory
+import outside as outside
+import word as word
+
+export Sockets, open, hear, send-each
+
+foreign import ccall "socket" c-socket: I32 -> I32 -> I32 -> [IO] I32
+foreign import ccall "bind" c-bind: I32 -> I64 -> I32 -> [IO] I32
+foreign import ccall "poll" c-poll: I64 -> I64 -> I32 -> [IO] I32
+foreign import ccall "recvfrom" c-recvfrom: I32 -> I64 -> I64 -> I32 -> I64 -> I64 -> [IO] I64
+foreign import ccall "sendto" c-sendto: I32 -> I64 -> I64 -> I32 -> I64 -> I32 -> [IO] I64
+
+data Sockets = {
+  datagrams: I32,
+  -- | Memory for what to ask `poll`.
+  slots: Ptr Slot,
+  -- | Memory for an address, for its size and for what arrives.
+  place: Ptr Endpoint,
+  place-size: Ptr I32,
+  room: Ptr U8
+}
+
+-- | More than fits in a packet.
+room-size: I64
+room-size = 65536
+
+-- | Listen on a port of an IPv4 address. There is nothing if that isn't possible.
+open: I64 -> I64 -> [IO, ..Engine] Option Sockets
+open host port = do
+  file <- c-socket c/internet c/datagrams 0
+  place <- allocation/allocate endpoint/size
+  write-place place host port
+  bound <- c-bind file (address place) (word/to-i32 endpoint/size)
+  if bound < 0 then None
+    else do
+      slots <- allocation/allocate slot/size
+      place-size <- allocation/allocate 4
+      room <- allocation/allocate room-size
+      Some (Sockets { datagrams = file, slots, place, place-size, room })
+
+write-place: Ptr Endpoint -> I64 -> I64 -> Engine Unit
+write-place place host port = do
+  poke (endpoint/family place) c/internet-family
+  poke (endpoint/port place) (u16-to-be (wrapping-i64-to-u16 port))
+  poke (endpoint/host place) (u32-to-be (word/to-u32 host))
+
+-- | The next packet, if one comes within some milliseconds.
+hear: Sockets -> I32 -> [IO, ..Engine] Option (Client, Bytes)
+hear sockets patience = do
+  poke (slot/file sockets.slots) sockets.datagrams
+  poke (slot/wanted sockets.slots) c/can-read
+  poke (slot/found sockets.slots) 0
+  _ <- c-poll (address sockets.slots) 1 patience
+  found <- peek (slot/found sockets.slots)
+  if found == 0 then None else receive sockets
+
+receive: Sockets -> [IO, ..Engine] Option (Client, Bytes)
+receive sockets = do
+  poke sockets.place-size (word/to-i32 endpoint/size)
+  size <- c-recvfrom sockets.datagrams (address sockets.room) room-size c/no-waiting (address sockets.place) (address sockets.place-size)
+  if size < 0 then None
+    else do
+      host <- peek (endpoint/host sockets.place)
+      port <- peek (endpoint/port sockets.place)
+      packet <- outside/bytes-at sockets.room size
+      Some (client/over-udp (word/of-u32 (u32-from-be host)) (wrapping-u16-to-i64 (u16-from-be port)), packet)
+
+-- | Send packets to clients. One that has gone away is no trouble to the others.
+send-each: Sockets -> List (Client, Bytes) -> [IO, ..Engine] Unit
+send-each sockets packets = case packets of
+  Nil -> ()
+  Cons (to, packet) others -> do
+    case client/way to of
+      Port host port -> do
+        write-place sockets.place host port
+        _ <- c-sendto sockets.datagrams (bytes/bytes-data packet) (bytes/len-i64 packet) 0 (address sockets.place) (word/to-i32 endpoint/size)
+        console/keep packet
+      _ -> ()
+    send-each sockets others

@@ -6,6 +6,7 @@
 -- that it is safe to share. The writers run on a thread from C, as the engine does.
 
 import allocation as allocation
+import client as client
 import data/bytes as bytes
 import data/string as string
 import event (Events, Event, Triggered, Replied, Asked)
@@ -87,7 +88,8 @@ write-all q values left =
         store words 0 n
         store words 1 size
         store words 4 (word/sub 0 n)
-        _ <- event/asked q words letters size letters (if word/gt size 8 then -1 else size) letters (word/shr size 1)
+        store words 5 (word/mul n 3)
+        _ <- event/asked q words letters (if word/gt size 8 then -1 else size) letters (word/shr size 1)
         ()
       else event/replied q id id (cast values) 0 values size
     write-all q values (word/sub left 1)
@@ -127,8 +129,9 @@ in-turn before arrived =
         size = word/and relay.second 15
         is-named = maybe (word/gt size 8) (\name -> not (word/gt size 8) && letters-in name == size) relay.name
         has-words = word/eq relay.third size && word/eq relay.subject (word/sub 0 relay.second)
+          && word/eq (client/number relay.client) (word/mul relay.second 3)
         completes = word/eq (maybe 0 bytes/len-i64 relay.completion) (word/shr size 1)
-      in accept (word/to-i32 relay.second) (has-words && is-named && completes && letters-in relay.client == size)
+      in accept (word/to-i32 relay.second) (has-words && is-named && completes)
     _ -> -1
 
 -- | How many bytes there are in some text, if they are all the same letter, or -1.
@@ -151,7 +154,7 @@ main = do
   ring/start r 64
   q <- allocation/allocate (event/size-for 65536)
   event/start q 65536
-  values <- allocation/allocate 120
+  values <- allocation/allocate 128
   count-up values (offset values 64) 16
   stop <- allocation/allocate 8
   start-sending (address r) (address stop)

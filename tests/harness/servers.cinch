@@ -26,7 +26,7 @@ import text/binary (u32, u64, BigEndian)
 import text/scan (join, string-split-on, string-starts-with)
 import word as word
 
-export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, another
+export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, with-both, another, another-at
 export Setup (..), setup, with-one, with-exact-card, until-the-end
 export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
 export printed, skip-printed, quit, is-running, process-of, folder-of, name-of
@@ -43,6 +43,7 @@ data Server = {
   folder: String,
   child: Child,
   socket: UdpSocket,
+  host: String,
   port: U64,
   -- | A file that says how much of what it printed has been read.
   seen: String
@@ -146,11 +147,17 @@ data Setup = {
   before-jack: String,
   -- | What goes before a server's command. This can start with variables, such as `NAME=value`.
   before-server: String,
-  options: String
+  options: String,
+  -- | The address that a server listens on.
+  host: String
 }
 
+-- | Where servers listen, and clients have their sockets, if nothing else is asked for.
+own-host: String
+own-host = "127.0.0.1"
+
 setup: I64 -> String -> String -> Setup
-setup period before-server options = Setup { period, priority = "-r", before-jack = "", before-server, options }
+setup period before-server options = Setup { period, priority = "-r", before-jack = "", before-server, options, host = own-host }
 
 -- | The start of every command: where the project and JACK are.
 places: [IO] String
@@ -203,21 +210,22 @@ start-server folder place card program how = do
   start <- places
   let port = port-of place program
   bound <- until-the-end "KILL"
+  let listening = if how.host == own-host then "" else string/concat "-B " how.host
   let line = string/concat start (fill
-        "rm -rf % && mkdir % && cd % && exec env % % % stdbuf -oL % -u % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
-        [name, name, name, environment card, how.before-server, bound, command program, string/from-u64 port, plugins, how.options, name])
+        "rm -rf % && mkdir % && cd % && exec env % % % stdbuf -oL % -u % % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
+        [name, name, name, environment card, how.before-server, bound, command program, string/from-u64 port, listening, plugins, how.options, name])
   -- For tools/test.sh, which tidies up after a server that was killed.
   write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
   child <- run-in folder line
-  socket <- client-socket
+  socket <- client-socket own-host
   let inside = string/concat-all [folder, "/", name]
   let seen = string/concat inside ".seen"
   write seen (string/to-bytes "0")
-  Server { name, folder = inside, child, socket, port, seen }
+  Server { name, folder = inside, child, socket, host = how.host, port, seen }
 
-client-socket: [IO] UdpSocket
-client-socket = do
-  opened <- net/udp-bind "127.0.0.1" 0
+client-socket: String -> [IO] UdpSocket
+client-socket host = do
+  opened <- net/udp-bind host 0
   must-work "open a socket" opened
 
 -- | Wait until a server answers. It can get more than one of these questions at once.
@@ -248,12 +256,16 @@ has-ended server = do
 
 -- | Another client of the same server.
 another: Server -> [IO] Server
-another server = do
-  socket <- client-socket
+another server = another-at own-host server
+
+-- | The same with an address of its own. All that start with 127 are this computer's.
+another-at: String -> Server -> [IO] Server
+another-at host server = do
+  socket <- client-socket host
   number <- unique
   let seen = string/concat server.seen (int number)
   write seen (string/to-bytes "0")
-  let other = Server { name = server.name, folder = server.folder, child = server.child, socket, port = server.port, seen }
+  let other = Server { ..server, socket, seen }
   _ <- printed other
   other
 
@@ -354,7 +366,7 @@ with-exact-card rate body = in-a-place (\place folder -> do
 
 send: Server -> Bytes -> [IO] Unit
 send server packet = do
-  outcome <- net/udp-send-to server.socket "127.0.0.1" server.port packet
+  outcome <- net/udp-send-to server.socket server.host server.port packet
   ignore outcome
   ()
 

@@ -247,11 +247,9 @@ move-audio-thread server core = do
 
 -- | JACK stays on one core, and the engine's audio thread will move to another.
 timed: String -> String -> Setup
-timed jack-core others = Setup {
-  period = 64, priority = "-R -P 70", before-jack = string/concat "taskset -c " jack-core,
-  before-server = fill "LD_LIBRARY_PATH=$root/.work/stopwatch:$jack/lib/x86_64-linux-gnu:% STOPWATCH_NOTES=notes taskset -c %" [libraries, others],
-  options = "-n 8192 -m 262144"
-}
+timed jack-core others =
+  let before = fill "LD_LIBRARY_PATH=$root/.work/stopwatch:$jack/lib/x86_64-linux-gnu:% STOPWATCH_NOTES=notes taskset -c %" [libraries, others]
+  in Setup { ..setup 64 before "-n 8192 -m 262144", priority = "-R -P 70", before-jack = string/concat "taskset -c " jack-core }
 
 -- | The calls of both engines' callbacks while something is going on.
 watch: (I64, Work) -> List String -> String -> [IO] (Calls, Calls)

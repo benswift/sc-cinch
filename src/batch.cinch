@@ -3,11 +3,12 @@
 import abi/buffer as buffer
 import abi/types
 import allocation as allocation
+import client (Client, nobody)
+import client as client
 import compile (name-number)
 import console as console
 import data/bytes as bytes
 import data/nat as nat
-import data/string as string
 import memory
 import order (Order, Item, At, Called)
 import parcel (Parcel)
@@ -22,16 +23,17 @@ export Draft (..), draft, pack, answers, first-id, ids, dispose, abandon
 -- | A batch before it is written down.
 data Draft = {
   -- | Who it is from.
-  client: String,
+  client: Client,
   orders: List Order,
   -- | Memory that goes to the audio thread with the orders that need it.
   brings: Option (Ptr Anything)
 }
 
 draft: List Order -> Draft
-draft orders = Draft { client = "", orders, brings = None }
+draft orders = Draft { client = nobody, orders, brings = None }
 
-foreign import ccall "client_address" client-address: I64 -> I64 -> [IO] I64
+-- | What plugins know a client by.
+foreign import ccall "client_address" client-address: I64 -> [IO] I64
 
 size-of: forall a. List a -> I64
 size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
@@ -89,8 +91,8 @@ write-records r orders one = case orders of
       Some p -> poke (record/pointer r) p
     case o.operation of
       RunCommand -> do
-        client <- address-for one.client
-        poke (record/pointer r) client
+        client <- client-address (client/number one.client)
+        poke (record/pointer r) (Ptr client)
       _ -> ()
     write-items (record/assigns r) o.items
     case o.arguments of
@@ -98,14 +100,6 @@ write-records r orders one = case orders of
       Some raw -> write-arguments r raw
     next <- record/following r
     write-records next others one
-
--- | What plugins know a client by. They can keep it, so it has to stay valid.
-address-for: String -> [IO, ..Engine] Ptr Anything
-address-for client = do
-  let raw = string/to-bytes client
-  address <- client-address (bytes/bytes-data raw) (bytes/len-i64 raw)
-  console/keep raw
-  Ptr address
 
 write-arguments: Ptr Record -> Bytes -> [IO, ..Engine] Unit
 write-arguments r raw = do

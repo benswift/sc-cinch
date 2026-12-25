@@ -187,13 +187,13 @@ print w text size = do
   queue <- peek (state/events s)
   event/printed queue (Ptr text) size
 
--- | Pass on a relay: five words at an address, and then the client, the name and the
--- completion message. Only the thread that runs the world can write to its queue.
-ask: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
-ask w runs-world words client client-size name name-size completion completion-size = do
+-- | Pass on a relay: six words at an address, and then the name and the completion message.
+-- Only the thread that runs the world can write to its queue.
+ask: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
+ask w runs-world words name name-size completion completion-size = do
   s <- state/of-world (Ptr w)
   queue <- if word/ne runs-world 0 then peek (state/events s) else peek (state/requests s)
-  has-room <- event/asked queue (Ptr words) (Ptr client) client-size (Ptr name) name-size (Ptr completion) completion-size
+  has-room <- event/asked queue (Ptr words) (Ptr name) name-size (Ptr completion) completion-size
   if has-room && word/ne runs-world 0 then do
       count <- peek (state/asked s)
       poke (state/asked s) (word/add count 1)
@@ -204,7 +204,7 @@ foreign export ccall "engine_trigger" trigger: I64 -> I64 -> F32 -> Engine Unit
 foreign export ccall "engine_reply" send-reply: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
 foreign export ccall "engine_holds_text" holds-text: I64 -> Engine I64
 foreign export ccall "engine_print" print: I64 -> I64 -> I64 -> Engine Unit
-foreign export ccall "engine_ask" ask: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
+foreign export ccall "engine_ask" ask: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine I64
 
 -- Fourier transforms. Buffer generators can ask for these on the control side too.
 
