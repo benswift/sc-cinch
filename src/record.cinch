@@ -15,13 +15,13 @@ export time, length, next, remaining, ticket, outcome, culprit, lateness, asked,
 export operation, used, id, place, other, pointer, count, label, assigns, arguments, assigns-for
 export source, extra, name, precise, index, number, bus, missing
 
-opaque type Batch: Type
+data Batch
 
-opaque type Record: Type
+data Record
 
 -- | One control, bus, sample or node that a command is about, or one part of the
 -- answer to a question.
-opaque type Assign: Type
+data Assign
 
 data Operation
   | MakeSynth

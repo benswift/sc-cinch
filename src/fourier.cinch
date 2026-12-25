@@ -12,13 +12,13 @@ import word as word
 export Plans, Transform
 export prepare, plan, plan-all, size-for, start, forward, inverse
 
-opaque type Plans: Type
+data Plans
 
 -- | One of FFTW's plans.
-opaque type Plan: Type
+data Plan
 
 -- | What a plugin holds for a transform that it does again and again.
-opaque type Transform: Type
+data Transform
 
 -- Plans
 

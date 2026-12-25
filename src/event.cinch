@@ -14,9 +14,9 @@ export size-for, start, has-entries
 export node-changed, triggered, replied, printed, asked
 export take-all, take-lost
 
-opaque type Events: Type
+data Events
 
-opaque type Entry: Type
+data Entry
 
 -- | What happened to a node.
 data Change

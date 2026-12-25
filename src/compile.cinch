@@ -167,7 +167,7 @@ pointer-limit controls wires parts =
 -- Building the image
 
 -- | An image being built, and its list of pointers so far.
-opaque type Builder: Type
+data Builder
 
 image-of: Ptr Builder -> Ptr (Ptr Anything)
 image-of b = offset b 0

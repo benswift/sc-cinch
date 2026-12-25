@@ -9,7 +9,7 @@ import word as word
 
 export Ring, size-for, start, limit, send, receive
 
-opaque type Ring: Type
+data Ring
 
 -- | How many parcels have gone in.
 sent: Ptr Ring -> Ptr I64

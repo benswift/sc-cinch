@@ -115,7 +115,7 @@ int main(int count, char** arguments)
         types << "export " << name << "\n";
     }
     for (const char* name : names) {
-        types << "\nopaque type " << name << ": Type\n";
+        types << "\ndata " << name << "\n";
     }
 
     Module(folder, "world", "World", sizeof(World))

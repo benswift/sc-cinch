@@ -24,9 +24,9 @@ export Pool, Block, block-size-for
 export start, take, give, adopt, reclaim
 export capacity, free-bytes, largest-block
 
-opaque type Pool: Type
+data Pool
 
-opaque type Chunk: Type
+data Chunk
 
 -- | Memory from the pool that nothing points to yet. It is linear, so code that
 -- takes a block must give it back or adopt it on every path.

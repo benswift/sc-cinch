@@ -10,9 +10,9 @@ import word as word
 
 export Schedule, size-for, start, length, add, take-due, take-any
 
-opaque type Schedule: Type
+data Schedule
 
-opaque type Entry: Type
+data Entry
 
 length: Ptr Schedule -> Ptr I64
 length q = offset q 0

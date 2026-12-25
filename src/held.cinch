@@ -14,7 +14,7 @@ import word as word
 
 export hold, carry-out, drop
 
-opaque type Held: Type
+data Held
 
 -- | The command before this one.
 next: Ptr Held -> Ptr (Ptr Held)
