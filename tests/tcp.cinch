@@ -14,7 +14,7 @@ import tests/harness/pair (same)
 import tests/harness/property (for-any, for-any-of, both, lists)
 import tests/harness/random (trials)
 import tests/harness/servers (
-  Server, Setup, Pair, Protocol, Tcp, Both, Arrival, Arrived, Silence, Closed, setup, with-both, with-one, with-exact-card,
+  Server, Setup, Pair, Protocol, Tcp, Both, Arrival, Arrived, Silence, Closed, setup, with-both, with-one,
   with-successors, another, another-over-tcp, disconnect, packet-within, heard-within, send, send-bytes, sized, tell,
   tell-together, ask, ask-once, replies, until-printed, quit, name-of, port-text)
 import tests/harness/program (Theirs, Ours)
@@ -249,10 +249,10 @@ its-id: List String -> String
 its-id heard = join "" (list/take 1 (list/drop 2 (string-words (join " " heard))))
 
 -- | Clients that don't read what they get. Sending something to one that has left can end a
--- program with a signal. JACK's library blocks that signal, so this doesn't use JACK.
+-- program with a signal. JACK's library blocks that signal, but the card's doesn't.
 #[test]
 slow-readers: Unit -> [IO] List Check
-slow-readers () = with-exact-card Ours "" Both (\ours -> do
+slow-readers () = with-one (over Both "") Ours (\ours -> do
   _ <- ask ours ["/b_alloc 0 13000 1", "/b_gen 0 sine1 5 1", "/notify 1", "/g_new 100 0 0"]
   (room, first) <- waiting ours
   second <- leaving ours
@@ -361,7 +361,7 @@ one-after-another () = with-one (over Tcp "") Ours (\ours -> do
 -- | Linux remembers the connections of a server that has just ended.
 #[test]
 the-same-port-again: Unit -> [IO] List Check
-the-same-port-again () = with-successors (list/map (\name server -> do
+the-same-port-again () = with-successors (over Tcp "") Ours (list/map (\name server -> do
   _ <- another server
   (status, _) <- quit server []
   assert-eq name "0" (string/from-u64 status)) ["the first server", "the second server"])

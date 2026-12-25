@@ -34,7 +34,9 @@ The tests render the same scores with both engines and require every sample and
 every error message to match. They also run both as live servers, send them the same
 commands and require the same replies. Some of the scores and commands are random,
 and `mise run search` tries thousands of new ones. `mise run pauses` slows one server at a
-time, to find tests that depend on timing. `mise run bench` compares the speed of the two.
+time, to find tests that depend on timing. Most of the live servers have a stand-in for a
+sound card, and `mise run jack` gives them JACK instead. `mise run bench` compares the
+speed of the two engines.
 
 ## Build and run
 

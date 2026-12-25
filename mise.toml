@@ -37,6 +37,11 @@ run = [
   "SCCINCH_PAUSE=sccinch sh tools/test.sh --timeout 600000",
 ]
 
+[tasks.jack]
+description = "Run the tests with JACK in place of the stand-in for a sound card"
+depends = ["build"]
+run = "SCCINCH_JACK=1 sh tools/test.sh --timeout 600000"
+
 [tasks.bench]
 description = "Time the engine and scsynth side by side"
 depends = ["build"]

@@ -9,7 +9,7 @@ import tests/harness/message (fill)
 import tests/harness/numbers (from-to, number)
 import tests/harness/pair (forget, reset, compared, same, contrast, quiet-definition, loaded)
 import tests/harness/property (for-any, lists)
-import tests/harness/servers (Server, Pair, with-pair, with-pair-in, with-ours, ask)
+import tests/harness/servers (Server, Pair, setup, with-pair, with-both, with-ours, ask)
 import tests/harness/sound (write-sound)
 import tests/harness/system (all-of, each, own-folder, quoted, succeed, write)
 import text/scan (join, string-split-on)
@@ -179,7 +179,7 @@ reads-the-same pair path = do
 definitions-at-the-start: Unit -> [IO] Check
 definitions-at-the-start () = do
   top <- make-places
-  with-pair-in (fill "SC_SYNTHDEF_PATH='%/other'" [top]) (fill "-P '%/in' -D 1" [top]) (\pair -> do
+  with-both (setup 64 (fill "SC_SYNTHDEF_PATH='%/other'" [top]) (fill "-P '%/in' -D 1" [top])) (\pair -> do
     _ <- same pair [["/notify 1"]]
     results <- loaded (pair-of pair) "/status" places
     assert-eq "what they have" "other; other" (join "; " (list/map (\(_, found) -> join " " found) results)))

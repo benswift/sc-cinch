@@ -9,8 +9,8 @@ import tests/harness/numbers (from-to, number, upto)
 import tests/harness/pair (reset)
 import tests/harness/program (Program, Theirs, Ours)
 import tests/harness/servers (
-  Server, Pair, Udp, with-exact-card, with-pair-in, with-timed-pair, tell, tell-at, ask, replies, hear-until, printed,
-  line-with, folder-of, name-of)
+  Server, Setup, Cards, Pair, setup, on-jack, with-ours, with-both, with-one, tell, tell-at, ask, replies, hear-until,
+  printed, line-with, folder-of, name-of)
 import tests/harness/system (all-of, each, give-up, keeping-up, read-text, shortest-of, sleep, today)
 import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
@@ -19,9 +19,10 @@ pair-of: Pair -> List Server
 pair-of pair = case pair of
   (theirs, ours) -> [theirs, ours]
 
+-- | With long periods, JACK doesn't have to skip any when the computer is busy.
 #[test]
 bundles: Unit -> [IO] List Check
-bundles () = with-timed-pair (\pair -> all-of [waiting, clearing, late] (\test -> do
+bundles () = with-both (setup 512 "" "") (\pair -> all-of [waiting, clearing, late] (\test -> do
   reset (pair-of pair)
   test pair))
 
@@ -91,7 +92,7 @@ is-late most words = case words of
 -- question, a synth that ends by itself after 50 ms, and the end of a job for its helper.
 #[test]
 news-comes-at-once: Unit -> [IO] List Check
-news-comes-at-once () = with-exact-card Ours "" Udp (\ours -> do
+news-comes-at-once () = with-ours "" (\ours -> do
   _ <- ask ours ["/notify 1", "/b_alloc 0 200000 1", received "def short\nLine.kr(0, 0, 0.05, 2)\n"]
   each [
     ("/c_get 0", "/c_set 0 ", 0.0),
@@ -106,7 +107,7 @@ news-comes-at-once () = with-exact-card Ours "" Udp (\ours -> do
     assert (fill "% is % s late at best" [news, real time]) (flt-f64 time 0.04)))
 
 -- | Each click is heard at its time to the nearest sample, however long the sound card takes
--- to play it, and however late the engine is told to compute it. In the last half sample of a
+-- to play it, and however late it tells the engine to compute it. In the last half sample of a
 -- block it's up to a sample early, as in scsynth.
 #[test]
 clicks-are-heard-on-time: Unit -> [IO] Check
@@ -126,7 +127,7 @@ clicks-from-scsynth () = clicks-on-card Theirs "CARD_LATENCY=4800" 48000.0 (-600
 -- | JACK tells both how long it takes until a period is heard.
 #[test]
 latency-from-jack: Unit -> [IO] Check
-latency-from-jack () = with-pair-in "SC_JACK_DEFAULT_OUTPUTS=system" "" (\(theirs, ours) -> do
+latency-from-jack () = with-both (on-jack (setup 64 "SC_JACK_DEFAULT_OUTPUTS=system" "")) (\(theirs, ours) -> do
   a <- line-with theirs "max output latency"
   b <- line-with ours "a period is heard"
   assert-eq "milliseconds" (milliseconds a) (milliseconds b))
@@ -138,7 +139,7 @@ milliseconds line = case list/break (\word -> word == "ms") (string-words line) 
 
 -- | Check how many samples late each of 60 clicks is heard.
 clicks-on-card: Program -> String -> F64 -> F64 -> F64 -> [IO] Check
-clicks-on-card program variables rate least most = with-exact-card program variables Udp (\server -> do
+clicks-on-card program variables rate least most = with-one (on-late-card variables) program (\server -> do
   _ <- ask server ["/notify 1", received """
     def click
     OffsetOut.ar(0, Impulse.ar(0, 0))
@@ -149,6 +150,12 @@ clicks-on-card program variables rate least most = with-exact-card program varia
   let shown = join " " (list/map real samples)
   if length-nat late == 60 && all (\n -> fgt-f64 n least && flt-f64 n most) samples then Pass "every click is in its place"
     else Fail "how many samples late each of 60 clicks is" shown)
+
+-- | A sound card that is up to 3 ms late.
+on-late-card: String -> Setup
+on-late-card variables =
+  let how = setup 512 (string/concat "SC_JACK_DEFAULT_OUTPUTS=card CARD_JITTER=3000 CARD_CLICKS=clicks " variables) ""
+  in Setup { ..how, sound = Cards }
 
 -- | When the clicks come: 5 to 20 ms apart, and never the same twice.
 after: I64 -> F64

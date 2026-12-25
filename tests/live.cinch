@@ -15,8 +15,9 @@ import tests/harness/pair (
 import tests/harness/program (Ours, command)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
-  Server, Setup, Pair, setup, with-pair, with-pair-in, with-both, with-one, with-ours, another, another-at, bundle, send,
-  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, line-with, connections, quit, process-of, name-of)
+  Server, Setup, Pair, setup, on-jack, with-pair, with-both, with-one, with-ours, another, another-at, bundle, send,
+  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, line-with, connections, quit,
+  process-of, name-of)
 import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
 import word as word
@@ -444,7 +445,7 @@ connected-on-request () = all-of [
   ("SC_JACK_DEFAULT_OUTPUTS=system SC_JACK_DEFAULT_INPUTS=system", to-the-card),
   ("SC_JACK_DEFAULT_OUTPUTS=system:playback_2,system:playback_1", "out_1 system:playback_2, out_2 system:playback_1"),
   ("SC_JACK_DEFAULT_OUTPUTS=nobody SC_JACK_DEFAULT_INPUTS=nobody:out", "")
-  ] (\(variables, expected) -> with-pair-in variables "" (\pair -> each (pair-of pair) (\server -> do
+  ] (\(variables, expected) -> with-both (on-jack (setup 64 variables "")) (\pair -> each (pair-of pair) (\server -> do
     found <- connections server
     assert-eq (fill "% with %" [name-of server, variables]) expected (join ", " found))))
 
@@ -453,7 +454,7 @@ to-the-card = "in_1 system:capture_1, in_2 system:capture_2, out_1 system:playba
 
 #[test]
 connected-by-itself: Unit -> [IO] Check
-connected-by-itself () = with-one (setup 64 "env -u SC_JACK_DEFAULT_OUTPUTS -u SC_JACK_DEFAULT_INPUTS" "") Ours (\ours -> do
+connected-by-itself () = with-one (on-jack (setup 64 "env -u SC_JACK_DEFAULT_OUTPUTS -u SC_JACK_DEFAULT_INPUTS" "")) Ours (\ours -> do
   found <- connections ours
   assert-eq "without those variables" to-the-card (join ", " found))
 

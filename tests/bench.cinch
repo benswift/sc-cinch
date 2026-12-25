@@ -12,8 +12,8 @@ import tests/harness/program (Program, Theirs, Ours, libraries, title)
 import tests/harness/random (advance)
 import tests/harness/score (Score, encoded-score, processor-time, score, with-options)
 import tests/harness/servers (
-  Server, Setup, ask, folder-of, heard-within, process-of, quit, replies, replies-from-all, run-in, send, setup, tell, tell-at,
-  until-the-end, hear-until, with-one)
+  Server, Setup, Jack, ask, folder-of, heard-within, on-jack, process-of, quit, replies, replies-from-all, run-in, send, setup,
+  tell, tell-at, until-the-end, hear-until, with-one)
 import tests/harness/sound (float-at)
 import tests/harness/system (all-of, each, give-up, now, piece, read, say, shell, sleep, succeed, today, u32-at)
 import text/scan (join, string-split-on, string-strip, string-words)
@@ -249,7 +249,7 @@ move-audio-thread server core = do
 timed: String -> String -> Setup
 timed jack-core others =
   let before = fill "LD_LIBRARY_PATH=$root/.work/stopwatch:$jack/lib/x86_64-linux-gnu:% STOPWATCH_NOTES=notes taskset -c %" [libraries, others]
-  in Setup { ..setup 64 before "-n 8192 -m 262144", priority = "-R -P 70", before-jack = string/concat "taskset -c " jack-core }
+  in Setup { ..setup 64 before "-n 8192 -m 262144", sound = Jack "-R -P 70" (string/concat "taskset -c " jack-core) }
 
 -- | The calls of both engines' callbacks while something is going on.
 watch: (I64, Work) -> List String -> String -> [IO] (Calls, Calls)
@@ -363,7 +363,7 @@ start-after jobs gap server = do
 #[test(serial, timeout = 600000)]
 delays: Unit -> [IO] Unit
 delays () = do
-  columns <- each [Theirs, Ours] (\program -> with-one (setup 64 "" "") program (\server -> do
+  columns <- each [Theirs, Ours] (\program -> with-one (on-jack (setup 64 "" "")) program (\server -> do
     _ <- ask server ["/notify 1", clocks]
     _ <- ask server ["/s_new clock 999 0 0", "/b_alloc 5 20000000 1"]
     each slow-jobs (\(_, messages) -> do

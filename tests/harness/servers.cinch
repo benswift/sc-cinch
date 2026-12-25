@@ -1,8 +1,12 @@
 -- scsynth and sccinch as servers, with a sound card that doesn't exist.
 --
--- A test has a sound card and servers of its own. JACK has places for eight servers on a
--- computer, so only a few tests can have one at the same time, and the others wait. That goes
--- for everything that a user runs, such as the tests of two copies of the project.
+-- Only a few tests can have servers at the same time, and the others wait, because JACK has
+-- room for eight on a computer. That goes for everything that a user runs, such as the tests
+-- of two copies of the project.
+--
+-- Each server has the sound card of tests/native/card.cpp for itself, and shares nothing with
+-- the computer's other programs. JACK is for the tests that need it. `mise run jack` uses it
+-- for all the others too.
 --
 -- A test can be killed at any time, and then all of its servers have to go too.
 
@@ -26,11 +30,11 @@ import text/binary (u32, u64, BigEndian)
 import text/scan (join, string-contains, string-split-on, string-starts-with, string-words)
 import word as word
 
-export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, with-both
+export Server, Pair, run-in, with-pair, with-ours, with-both, with-one, with-successors
 export another, another-at, another-over-tcp, disconnect, Protocol (..), Arrival (..), packet-within, send-bytes, sized
-export Setup (..), setup, with-one, with-exact-card, with-successors, until-the-end
+export Setup (..), Sound (..), setup, on-jack, until-the-end
 export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
-export printed, skip-printed, until-printed, line-with, quit, is-running, process-of, connections, folder-of, name-of, port-text
+export printed, skip-printed, until-printed, line-with, quit, unplug, until-ended, is-running, process-of, connections, folder-of, name-of, port-text
 
 foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
 foreign import ccall "close" c-close: I32 -> [IO] I32
@@ -42,8 +46,8 @@ data Server = {
   name: String,
   -- | Where it writes a file that has no folder in its name.
   folder: String,
-  -- | The sound card's name in JACK.
-  card: String,
+  -- | The JACK that plays its sound, if it hasn't got a card for itself.
+  card: Option Card,
   child: Child,
   line: Line,
   host: String,
@@ -96,8 +100,10 @@ must-work what result = case result of
 
 -- Starting and stopping
 
--- | A server that starts disturbs others that are starting too, and their clients, so only
--- one test at a time does this.
+-- | A JACK that starts disturbs others that are starting too, and their clients. One that ends
+-- deletes a database that all of a user's JACKs share, and another that is just starting can
+-- leave it damaged. Then the user can't start JACK any more. So only one test at a time does
+-- either of these.
 alone: forall a. [IO] a -> [IO] a
 alone action = do
   file <- lock-file "start" (wrapping-add-i32 open-flags close-on-exec)
@@ -134,6 +140,7 @@ take-place number = do
     sleep 0.005
     take-place (if number == 5 then 1 else number + 1)
 
+-- | A running JACK.
 data Card = {
   child: Child,
   name: String
@@ -151,20 +158,22 @@ until-the-end signal = do
   number <- own-number
   fill "setpriv --pdeathsig % sh -c '[ \"$PPID\" = \"$0\" ] && exec \"$@\"' %" [signal, int number]
 
--- | Nothing is connected to a server, unless a test asks for it.
-environment: String -> String
-environment name = fill
-  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 SC_JACK_DEFAULT_OUTPUTS= SC_JACK_DEFAULT_INPUTS= JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:%"
+-- | The variables for a server. Nothing is connected to it, unless a test asks for it.
+environment: Option Card -> Setup -> String
+environment card how = string/concat "SC_JACK_DEFAULT_OUTPUTS= SC_JACK_DEFAULT_INPUTS= " (case card of
+  Some jack -> with-jack-called jack.name
+  None -> fill "CARD_PERIOD=% LD_LIBRARY_PATH=$root/.work/card:%" [int how.period, libraries])
+
+with-jack-called: String -> String
+with-jack-called name = fill
+  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:%"
   [name, libraries]
 
--- | How to start a sound card and its servers.
+-- | How to start servers.
 data Setup = {
   -- | Frames in each period.
   period: I64,
-  -- | JACK's options for the priority of its threads and of its clients' audio threads.
-  priority: String,
-  -- | What goes before the command that starts JACK, such as `taskset -c 3`.
-  before-jack: String,
+  sound: Sound,
   -- | What goes before a server's command. This can start with variables, such as `NAME=value`.
   before-server: String,
   options: String,
@@ -173,12 +182,25 @@ data Setup = {
   protocol: Protocol
 }
 
+-- | What plays the sound of servers.
+data Sound
+  -- | The card of tests/native/card.cpp, which each has for itself.
+  | Cards
+  -- | The same, or JACK if `SCCINCH_JACK` is set.
+  | Whatever
+  -- | JACK, for all of them. This has its options for the priority of its threads and of its
+  -- clients' audio threads, and what goes before its command, such as `taskset -c 3`.
+  | Jack String String
+
 -- | Where servers listen, and clients have their sockets, if nothing else is asked for.
 own-host: String
 own-host = "127.0.0.1"
 
 setup: I64 -> String -> String -> Setup
-setup period before-server options = Setup { period, priority = "-r", before-jack = "", before-server, options, host = own-host, protocol = Udp }
+setup period before-server options = Setup { period, sound = Whatever, before-server, options, host = own-host, protocol = Udp }
+
+on-jack: Setup -> Setup
+on-jack how = Setup { ..how, sound = Jack "-r" "" }
 
 -- | The start of every command: where the project and JACK are.
 places: [IO] String
@@ -189,31 +211,32 @@ places = do
 -- | JACK without any hardware. A client gets five seconds to answer, in case the machine is
 -- busy. JACK has a list of servers, and one that is killed stays there until another has its
 -- name, so the name comes from the test's place.
-start-card: String -> Nat -> Setup -> [IO] Card
-start-card folder place how = do
+start-card: String -> Nat -> I64 -> String -> String -> [IO] Card
+start-card folder place period priority before = do
   start <- places
   bound <- until-the-end "KILL"
   let name = string/concat "sccinch-" (string/from-nat place)
   let line = string/concat start (fill
         "% exec % % $jack/bin/jackd -n % % -t 5000 -d dummy -r 48000 -p % >%.log 2>&1"
-        [environment name, how.before-jack, bound, name, how.priority, int how.period, name])
+        [with-jack-called name, before, bound, name, priority, int period, name])
   child <- run-in folder line
   time <- now
-  let ask-jack = string/concat start (fill "{ % $jack/bin/jack_wait -s % -c 2>/dev/null; }" [environment name, name])
-  wait-for-jack (add-f64 time 30.0) ask-jack (string/concat-all [folder, "/", name, ".log"])
+  let ask-jack = string/concat start (fill "{ % $jack/bin/jack_wait -s % -c 2>/dev/null; }" [with-jack-called name, name])
+  wait-for-jack (add-f64 time 30.0) child ask-jack (string/concat-all [folder, "/", name, ".log"])
   Card { child, name }
 
 -- | This loop is in the test, so that it ends with it. A shell would go on, and keep the
 -- test's place.
 #[diverges]
-wait-for-jack: F64 -> String -> String -> [IO] Unit
-wait-for-jack latest question log = do
+wait-for-jack: F64 -> Child -> String -> String -> [IO] Unit
+wait-for-jack latest jack question log = do
   (_, state) <- shell question
   time <- now
+  ended <- has-ended jack
   if state == "running\n" then ()
-    else if flt-f64 time latest then do
+    else if flt-f64 time latest && not ended then do
       sleep 0.01
-      wait-for-jack latest question log
+      wait-for-jack latest jack question log
     else do
       text <- read-text log
       give-up (string/concat "JACK did not start\n" text)
@@ -225,7 +248,7 @@ port-of place program = case program of
   Theirs -> u32-to-u64 (nat-to-u32 (31100 + 2 * place))
   Ours -> u32-to-u64 (nat-to-u32 (31101 + 2 * place))
 
-start-server: String -> Nat -> String -> Program -> Setup -> [IO] Server
+start-server: String -> Nat -> Option Card -> Program -> Setup -> [IO] Server
 start-server folder place card program how = do
   let name = title program
   start <- places
@@ -238,7 +261,7 @@ start-server folder place card program how = do
   let listening = if how.host == own-host then ports else fill "% -B %" [ports, how.host]
   let shell-line = string/concat start (fill
         "rm -rf % && mkdir % && cd % && exec env % % % stdbuf -oL % % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
-        [name, name, name, environment card, how.before-server, bound, command program, listening, plugins, how.options, name])
+        [name, name, name, environment card how, how.before-server, bound, command program, listening, plugins, how.options, name])
   -- For tools/test.sh, which tidies up after a server that was killed.
   write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
   child <- run-in folder shell-line
@@ -276,7 +299,7 @@ wait-for latest unconnected = do
   tell server ["/status"]
   found <- next-within 0.01 server
   time <- now
-  ended <- has-ended server
+  ended <- has-ended server.child
   if maybe False (string-starts-with "/status.reply") found then do
       _ <- replies server
       _ <- printed server
@@ -286,11 +309,11 @@ wait-for latest unconnected = do
       text <- printed server
       give-up (string/concat-all [server.name, if ended then " ended\n" else " did not answer\n", text])
 
--- | Whether a server ended by itself. Nothing can wait for its process after that.
-has-ended: Server -> [IO] Bool
-has-ended server = do
-  found <- process/child-pid server.child
-  number <- must-work "find a server's process" found
+-- | Whether a program ended by itself. Nothing can wait for its process after that.
+has-ended: Child -> [IO] Bool
+has-ended child = do
+  found <- process/child-pid child
+  number <- must-work "find a process" found
   -- 1 is for an answer straight away.
   ended <- c-waitpid (word/to-i32 (wrapping-u64-to-i64 number)) 0 1
   i32-to-i64 ended /= 0
@@ -336,21 +359,54 @@ stop: Server -> [IO] Unit
 stop server = do
   still <- is-running server
   if still then tell server ["/quit"] else ()
+  _ <- until-ended server
+  ()
+
+-- | Wait until a server ends, and return its exit status. Once in some thousand times, one of
+-- scsynth's threads misses that it should end, and scsynth waits for it forever. There is
+-- nothing left to learn from it then, so that counts as a normal end.
+until-ended: Server -> [IO] U64
+until-ended server = do
+  let forgiven = server.name == title Theirs
+  ended <- ends-within (if forgiven then 10 else 20) server.child
+  if ended || forgiven then () else do
+    text <- printed server
+    give-up (string/concat-all [server.name, " did not end\n", text])
+  if ended then () else signal 9 server.child
   outcome <- process/child-wait server.child
+  status <- must-work "wait for a server" outcome
+  if ended then status else 0
+
+-- | Whether a program ends within some seconds. Something still has to wait for it after that.
+ends-within: Nat -> Child -> [IO] Bool
+ends-within seconds child = do
+  number <- number-of child
+  (status, _) <- shell (fill
+    "for i in $(seq %00); do { read -r _ _ state _ </proc/%/stat; } 2>/dev/null && [ \"$state\" != Z ] || exit 0; sleep 0.01; done; exit 1"
+    [string/from-nat seconds, number])
+  status == 0
+
+-- | 15 asks a program to end, and 9 kills it.
+signal: U64 -> Child -> [IO] Unit
+signal number child = do
+  outcome <- process/child-kill child number
   ignore outcome
   ()
 
 -- | JACK sometimes never ends when it's told to, so it only gets a second for that.
+end-card: Card -> [IO] Unit
+end-card card = do
+  signal 15 card.child
+  ended <- ends-within 1 card.child
+  if ended then () else signal 9 card.child
+
+-- | The next JACK can't have the same name until something has waited for this one.
 stop-card: Card -> [IO] Unit
-stop-card card = do
-  found <- process/child-pid card.child
-  number <- must-work "find JACK's process" found
-  _ <- shell (fill
-    "kill %; for i in $(seq 100); do { read -r _ _ state _ </proc/%/stat; } 2>/dev/null && [ \"$state\" != Z ] || exit 0; sleep 0.01; done; kill -9 %"
-    (list/replicate 3 (string/from-u64 number)))
+stop-card card = alone (do
+  end-card card
   outcome <- process/child-wait card.child
   ignore outcome
-  ()
+  ())
 
 is-running: Server -> [IO] Bool
 is-running server = do
@@ -360,18 +416,23 @@ is-running server = do
 
 -- | The number of a server's process.
 process-of: Server -> [IO] String
-process-of server = do
-  found <- process/child-pid server.child
-  number <- must-work "find a server's process" found
+process-of server = number-of server.child
+
+number-of: Child -> [IO] String
+number-of child = do
+  found <- process/child-pid child
+  number <- must-work "find a process" found
   string/from-u64 number
 
 -- | What each of a server's ports is connected to, such as "in_1 system:capture_1".
 connections: Server -> [IO] List String
-connections server = do
-  start <- places
-  let own-name = if server.name == title Theirs then "SuperCollider" else server.name
-  (_, text) <- shell (string/concat start (fill "% $jack/bin/jack_lsp -c %: 2>/dev/null" [environment server.card, own-name]))
-  wires "" (string-split-on "\n" text)
+connections server = case server.card of
+  None -> []
+  Some card -> do
+    start <- places
+    let own-name = if server.name == title Theirs then "SuperCollider" else server.name
+    (_, text) <- shell (string/concat start (fill "% $jack/bin/jack_lsp -c %: 2>/dev/null" [with-jack-called card.name, own-name]))
+    wires "" (string-split-on "\n" text)
 
 -- | A line for each port, and indented ones for what it's connected to.
 wires: String -> List String -> List String
@@ -381,73 +442,58 @@ wires port lines = case lines of
     if string-starts-with " " line then join " " (port : string-words line) : wires port others
     else wires (join ":" (list/drop 1 (string-split-on ":" line))) others
 
--- | Both servers with some options, on one sound card.
-with-pair: forall a. String -> (Pair -> [IO] a) -> [IO] a
+-- | Both servers with some options.
+with-pair: forall a. Nonempty a => String -> (Pair -> [IO] a) -> [IO] a
 with-pair options body = with-both (setup 64 "" options) body
 
--- | The same with some variables, such as `NAME=value`.
-with-pair-in: forall a. String -> String -> (Pair -> [IO] a) -> [IO] a
-with-pair-in variables options body = with-both (setup 64 variables options) body
-
--- | With a longer period, JACK doesn't have to skip any when the computer is busy.
-with-timed-pair: forall a. (Pair -> [IO] a) -> [IO] a
-with-timed-pair body = with-both (setup 512 "" "") body
-
-with-both: forall a. Setup -> (Pair -> [IO] a) -> [IO] a
-with-both how body = in-a-place (\place folder -> do
-  (card, pair) <- alone (do
-    card <- start-card folder place how
-    theirs <- start-server folder place card.name Theirs how
-    ours <- start-server folder place card.name Ours how
-    time <- now
-    first <- wait-for (add-f64 time patience) theirs
-    second <- wait-for (add-f64 time patience) ours
-    (card, (first, second)))
-  result <- body pair
-  case pair of
-    (first, second) -> do
-      stop first
-      stop second
-  alone (stop-card card)
-  result)
-
 -- | Only sccinch.
-with-ours: forall a. String -> (Server -> [IO] a) -> [IO] a
+with-ours: forall a. Nonempty a => String -> (Server -> [IO] a) -> [IO] a
 with-ours options body = with-one (setup 64 "" options) Ours body
 
--- | One server that has a sound card for itself.
-with-one: forall a. Setup -> Program -> (Server -> [IO] a) -> [IO] a
-with-one how program body = in-a-place (\place folder -> do
-  (card, server) <- alone (do
-    card <- start-card folder place how
-    started <- start-server folder place card.name program how
-    time <- now
-    server <- wait-for (add-f64 time patience) started
-    (card, server))
-  result <- body server
-  stop server
-  alone (stop-card card)
-  result)
+with-both: forall a. Nonempty a => Setup -> (Pair -> [IO] a) -> [IO] a
+with-both how body = in-a-place (\place folder -> with-servers folder place [Theirs, Ours] how (\servers -> case servers of
+  [theirs, ours] -> body (theirs, ours)
+  _ -> give-up "there have to be two servers"))
 
--- | A server on the sound card of tests/native/card.cpp, which has an exact clock. The
--- variables are for the card.
-with-exact-card: forall a. Program -> String -> Protocol -> (Server -> [IO] a) -> [IO] a
-with-exact-card program variables protocol body =
-  in-a-place (\place folder -> on-exact-card folder place program variables protocol body)
+with-one: forall a. Nonempty a => Setup -> Program -> (Server -> [IO] a) -> [IO] a
+with-one how program body = in-a-place (\place folder -> with-server folder place program how body)
 
-on-exact-card: forall a. String -> Nat -> Program -> String -> Protocol -> (Server -> [IO] a) -> [IO] a
-on-exact-card folder place program variables protocol body = do
-  let before-server = fill "LD_LIBRARY_PATH=$root/.work/card:% SC_JACK_DEFAULT_OUTPUTS=card %" [libraries, variables]
-  started <- start-server folder place "none" program (Setup { ..setup 64 before-server "", protocol })
+-- | One server after another in the same place, and so on the same port.
+with-successors: forall a. Nonempty a => Setup -> Program -> List (Server -> [IO] a) -> [IO] List a
+with-successors how program bodies = in-a-place (\place folder -> each bodies (with-server folder place program how))
+
+with-server: forall a. Nonempty a => String -> Nat -> Program -> Setup -> (Server -> [IO] a) -> [IO] a
+with-server folder place program how body = with-servers folder place [program] how (\servers -> case servers of
+  [server] -> body server
+  _ -> give-up "there has to be one server")
+
+with-servers: forall a. String -> Nat -> List Program -> Setup -> (List Server -> [IO] a) -> [IO] a
+with-servers folder place programs asked body = do
+  everywhere <- setting "SCCINCH_JACK" ""
+  let how = case asked.sound of
+        Whatever | everywhere /= "" -> on-jack asked
+        _ -> asked
+  case how.sound of
+    Jack priority before -> do
+      (card, servers) <- alone (do
+        card <- start-card folder place how.period priority before
+        servers <- start-servers folder place (Some card) programs how
+        (card, servers))
+      result <- body servers
+      _ <- each servers stop
+      stop-card card
+      result
+    _ -> do
+      servers <- start-servers folder place None programs how
+      result <- body servers
+      _ <- each servers stop
+      result
+
+start-servers: String -> Nat -> Option Card -> List Program -> Setup -> [IO] List Server
+start-servers folder place card programs how = do
+  started <- each programs (\program -> start-server folder place card program how)
   time <- now
-  server <- wait-for (add-f64 time patience) started
-  result <- body server
-  stop server
-  result
-
--- | One server after another on the same TCP port.
-with-successors: forall a. List (Server -> [IO] a) -> [IO] List a
-with-successors bodies = in-a-place (\place folder -> each bodies (\body -> on-exact-card folder place Ours "" Tcp body))
+  each started (wait-for (add-f64 time patience))
 
 -- Talking
 
@@ -730,12 +776,17 @@ until-marked server mark latest before = do
       until-marked server mark latest text
     else give-up (string/concat-all [server.name, " did not print its marks\n", text])
 
+-- | Take a server's sound card away.
+unplug: Server -> [IO] Unit
+unplug server = case server.card of
+  Some card -> alone (end-card card)
+  None -> write (string/concat server.folder "/unplugged") (string/to-bytes "")
+
 -- | Tell a server to stop, straight after some other messages, and return its exit status and
 -- its last words.
 quit: Server -> List String -> [IO] (U64, List String)
 quit server before = do
   tell server (append before ["/quit"])
-  ended <- process/child-wait server.child
-  status <- must-work "wait for a server" ended
+  status <- until-ended server
   words <- heard-within 0.05 server
   (status, words)

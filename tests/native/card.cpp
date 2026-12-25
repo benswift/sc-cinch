@@ -1,50 +1,66 @@
-// A stand-in for libjack.so.0: a sound card that doesn't exist, and that says exactly when
-// each of its periods started. The computer can be too busy for that with JACK. The card's
-// thread wakes up to 3 ms late on purpose.
+// A stand-in for libjack.so.0: a sound card that doesn't exist. All programs that use JACK on
+// a computer share a few files, so one of them can disturb the others. This has nothing to
+// share. It never skips a period, and says exactly when each of them started.
 //
-// It claims to play 48000 frames in a second. $CARD_RATE is how many it really plays. Once
-// something is connected to it, a period is heard $CARD_LATENCY frames after its start.
+// $CARD_PERIOD is the number of frames in a period.
 //
-// The first output can have clicks, which are single samples that aren't 0. The file "clicks"
-// gets the time when each was heard, in seconds since 1970.
+// $CARD_RATE is how many frames it plays in a second. It always claims that this is 48000.
+//
+// $CARD_LATENCY is how many frames after its start a period is heard, once something is
+// connected to the card.
+//
+// $CARD_JITTER is how late its thread can wake up, in microseconds.
+//
+// $CARD_CLICKS is a file for the times when clicks are heard, in seconds since 1970. A click
+// is a sample of the first output that isn't 0.
+//
+// The card goes away when there is a file called "unplugged". After that, a program that
+// closes its client crashes, as with the library of PipeWire 1.6.2.
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <thread>
+#include <unistd.h>
 #include <utility>
+#include <vector>
 
 using Process = int (*)(uint32_t frames, void* data);
 using LatencyChanged = void (*)(int way, void* data);
 using GraphChanged = int (*)(void* data);
+using Gone = void (*)(void* data);
 
 struct Latency {
     uint32_t least, most;
 };
-
-static constexpr uint32_t frames_in_period = 512;
-static constexpr unsigned long is_input = 1;
-
-static Process process;
-static void* process_data;
-static LatencyChanged latency_changed;
-static GraphChanged graph_changed;
-static void *latency_data, *graph_data;
-static std::atomic<bool> playing;
-static std::atomic<uint32_t> latency { 0 };
-static std::thread player;
-// In microseconds.
-static double period_start, period_length;
-// A port is the address of its samples.
-static float silence[frames_in_period], first_output[frames_in_period], other_outputs[frames_in_period];
 
 static double setting(const char* name, double otherwise)
 {
     const char* text = std::getenv(name);
     return text ? std::atof(text) : otherwise;
 }
+
+static constexpr unsigned long is_input = 1;
+static const auto frames_in_period = static_cast<uint32_t>(setting("CARD_PERIOD", 64));
+
+static Process process;
+static void* process_data;
+static LatencyChanged latency_changed;
+static GraphChanged graph_changed;
+static Gone gone;
+static void *latency_data, *graph_data, *gone_data;
+static std::atomic<bool> unplugged;
+static std::atomic<uint32_t> latency { 0 };
+static std::string client_name;
+static std::jthread player;
+// In microseconds.
+static double period_start, period_length;
+// A port is the address of its samples.
+static std::vector<float> silence(frames_in_period), first_output(frames_in_period),
+    other_outputs(frames_in_period);
 
 template <class Clock> static double microseconds()
 {
@@ -83,29 +99,50 @@ static void note_clicks(std::FILE* clicks)
     }
 }
 
-static void play()
+static void play(std::stop_token stopped)
 {
-    std::FILE* clicks = std::fopen("clicks", "w");
-    for (uint32_t i = 0; playing; ++i) {
-        const double wake = period_start + i * 7 % 31 * 100;
+    const char* noted = std::getenv("CARD_CLICKS");
+    std::FILE* clicks = noted ? std::fopen(noted, "w") : nullptr;
+    const double jitter = setting("CARD_JITTER", 0);
+    for (uint32_t i = 0; !stopped.stop_requested(); ++i) {
+        if (access("unplugged", F_OK) == 0) {
+            unplugged = true;
+            gone(gone_data);
+            break;
+        }
+        const double wake = period_start + i * 7 % 31 / 30.0 * jitter;
         const auto now = static_cast<double>(jack_get_time());
         if (now < wake) {
             std::this_thread::sleep_for(std::chrono::duration<double, std::micro>(wake - now));
         }
         process(frames_in_period, process_data);
-        note_clicks(clicks);
+        if (clicks) {
+            note_clicks(clicks);
+        }
         period_start += period_length;
     }
-    std::fclose(clicks);
+    if (clicks) {
+        std::fclose(clicks);
+    }
 }
 
 extern "C" {
 
-void* jack_client_open(const char*, int, int*, ...) { return silence; }
+void* jack_client_open(const char* name, int, int*, ...)
+{
+    client_name = name;
+    return &client_name;
+}
 
-int jack_client_close(void*) { return 0; }
+int jack_client_close(void*)
+{
+    if (unplugged) {
+        std::abort();
+    }
+    return 0;
+}
 
-const char* jack_get_client_name(void*) { return "card"; }
+const char* jack_get_client_name(void*) { return client_name.c_str(); }
 
 uint32_t jack_get_sample_rate(void*) { return 48000; }
 
@@ -126,9 +163,9 @@ void* jack_port_register(void*, const char*, const char*, unsigned long flags, u
 {
     static bool has_output = false;
     if (flags & is_input) {
-        return silence;
+        return silence.data();
     }
-    return std::exchange(has_output, true) ? other_outputs : first_output;
+    return std::exchange(has_output, true) ? other_outputs.data() : first_output.data();
 }
 
 void* jack_port_get_buffer(void* port, uint32_t) { return port; }
@@ -162,20 +199,23 @@ int jack_set_sample_rate_callback(void*, int (*)(uint32_t, void*), void*) { retu
 
 int jack_set_xrun_callback(void*, int (*)(void*), void*) { return 0; }
 
-void jack_on_shutdown(void*, void (*)(void*), void*) { }
+void jack_on_shutdown(void*, Gone callback, void* data)
+{
+    gone = callback;
+    gone_data = data;
+}
 
 int jack_activate(void*)
 {
     period_length = frames_in_period * 1e6 / setting("CARD_RATE", 48000);
     period_start = static_cast<double>(jack_get_time());
-    playing = true;
-    player = std::thread(play);
+    player = std::jthread(play);
     return 0;
 }
 
 int jack_deactivate(void*)
 {
-    playing = false;
+    player.request_stop();
     if (player.joinable()) {
         player.join();
     }
@@ -208,7 +248,7 @@ int jack_connect(void*, const char*, const char*)
 
 void jack_port_get_latency_range(void* port, int way, Latency* range)
 {
-    const uint32_t frames = way == 1 && port != silence ? latency.load() : 0;
+    const uint32_t frames = way == 1 && port != silence.data() ? latency.load() : 0;
     *range = { frames, frames };
 }
 
