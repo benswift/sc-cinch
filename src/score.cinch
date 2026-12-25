@@ -1,11 +1,9 @@
 -- Score files: OSC bundles in order of time, each after its size.
 
-import data/bytes as bytes
 import data/list (concat)
 import osc (Message, Packet, Single, Bundle)
 import osc as osc
-import reader (Input, Malformed)
-import reader as reader
+import reader (Malformed)
 
 export Event (..), decode, events-of
 
@@ -16,20 +14,7 @@ data Event = {
 }
 
 decode: Bytes -> Result Malformed (List Event)
-decode file = do
-  packets <-? packets-from (bytes/len file) (reader/start file)
-  Ok (concat-map (events-of 0) packets)
-
-#[decreases(limit)]
-packets-from: Nat -> Input -> Result Malformed (List Packet)
-packets-from limit input =
-  if limit == 0 || reader/finished input then Ok []
-  else do
-    (size, start) <-? reader/count32 input
-    (raw, end) <-? reader/take size start
-    first <-? osc/packet raw
-    others <-? packets-from (limit - 1) end
-    Ok (first : others)
+decode file = map (concat-map (events-of 0)) (osc/packets file)
 
 -- | The events of a packet. A bundle inside another has a time of its own, and a
 -- message outside any bundle belongs to the time given.

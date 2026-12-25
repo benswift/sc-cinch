@@ -7,6 +7,7 @@
 -- checking, so they depend on this. A plugin that is given fewer inputs than it
 -- expects still reads past the end, since plugins do not say how many they expect.
 
+import category/traversable (traverse)
 import data/array as array
 import data/string as string
 import reader (Input, Malformed, describe)
@@ -15,7 +16,7 @@ import reader as reader
 export SynthDef, UnitSpec, Rate (..), Source (..), Problem (..), problem-message
 export decode
 export def-name, def-constants, def-controls, def-names, def-units, def-variants
-export unit-name, unit-rate, unit-special, unit-inputs, unit-outputs
+export unit-name, unit-rate, unit-special, unit-inputs, unit-outputs, is-audio
 
 data Rate
   | Scalar
@@ -198,16 +199,9 @@ checked-units: String -> Nat -> Nat -> List RawUnit -> Result Problem (List Unit
 checked-units def constant-count control-count raw = do
   let counts = array/from-list (map (\u -> length-nat u.raw-outputs) raw)
   units <-? resolve-from def constant-count counts 0 raw
-  case find (\(_, u) -> not (controls-exist control-count u)) (with-positions 0 units) of
-    Some (position, _) -> Err (BadControls def position)
-    None -> case find (\(_, u) -> not (outputs-fit u)) (with-positions 0 units) of
-      Some (position, _) -> Err (BadOutput def position)
-      None -> Ok units
-
-with-positions: Nat -> List UnitSpec -> List (Nat, UnitSpec)
-with-positions n units = case units of
-  Nil -> []
-  Cons u others -> (n, u) : with-positions (n + 1) others
+  case find-index (\u -> not (controls-exist control-count u)) units of
+    Some position -> Err (BadControls def position)
+    None -> maybe (Ok units) (\position -> Err (BadOutput def position)) (find-index (\u -> not (outputs-fit u)) units)
 
 -- | Units of these classes copy controls to their outputs, starting with the one at
 -- their special index.
@@ -239,10 +233,8 @@ resolve-from def constant-count counts position raw = case raw of
   Nil -> Ok []
   Cons u others -> do
     rate <-? rate-of def u.raw-rate
-    outputs <-? traverse-result (rate-of def) u.raw-outputs
-    inputs <-? case traverse-option (source constant-count counts position) u.raw-inputs of
-      Some found -> Ok found
-      None -> Err (BadInput def position)
+    outputs <-? traverse (rate-of def) u.raw-outputs
+    inputs <-? from-option (BadInput def position) (traverse (source constant-count counts position) u.raw-inputs)
     let checked = UnitSpec { class = u.raw-class, rate, special = u.raw-special, inputs, outputs }
     later <-? resolve-from def constant-count counts (position + 1) others
     Ok (checked : later)
@@ -265,19 +257,3 @@ rate-of def n =
   else if n == 2 then Ok Audio
   else if n == 3 then Ok Demand
   else Err (UnknownRate def n)
-
-traverse-result: forall e a b. (a -> Result e b) -> List a -> Result e (List b)
-traverse-result f xs = case xs of
-  Nil -> Ok []
-  Cons x others -> do
-    y <-? f x
-    ys <-? traverse-result f others
-    Ok (y : ys)
-
-traverse-option: forall a b. (a -> Option b) -> List a -> Option (List b)
-traverse-option f xs = case xs of
-  Nil -> Some []
-  Cons x others -> do
-    y <-? f x
-    ys <-? traverse-option f others
-    Some (y : ys)

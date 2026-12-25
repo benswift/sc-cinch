@@ -9,7 +9,7 @@ import reader as reader
 import word as word
 
 export Address (..), Argument (..), Message (..), Packet (..)
-export packet, messages, own-message, address-text, argument-data, truth, encode, encode-arguments
+export packet, packets, messages, own-message, address-text, argument-data, truth, encode, encode-arguments
 
 -- | A command can be given by name or by number.
 data Address
@@ -45,6 +45,10 @@ deepest = 16
 packet: Bytes -> Result Malformed Packet
 packet b = packet-at deepest b
 
+-- | Packets one after another, each after its size, as in a score file.
+packets: Bytes -> Result Malformed (List Packet)
+packets b = elements deepest (bytes/len b) (reader/start b)
+
 #[decreases(depth, 0)]
 packet-at: Nat -> Bytes -> Result Malformed Packet
 packet-at depth b =
@@ -55,8 +59,8 @@ packet-at depth b =
     if first == 35 then do
         (_, start) <-? reader/padded-string input
         (time, body) <-? reader/u64 start
-        packets <-? elements (depth - 1) (bytes/len b) body
-        Ok (Bundle time packets)
+        inside <-? elements (depth - 1) (bytes/len b) body
+        Ok (Bundle time inside)
       else do
         m <-? message input
         Ok (Single m)

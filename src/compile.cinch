@@ -325,13 +325,6 @@ rate-number rate = case rate of
   Audio -> 2
   Demand -> 3
 
-is-audio: synthdef/Rate -> Bool
-is-audio rate = case rate of
-  Audio -> True
-  Scalar -> False
-  Control -> False
-  Demand -> False
-
 write-unit: Site -> Part -> Nat -> Ptr Ugen -> Engine Unit
 write-unit site part position u = do
   let w = site.world
@@ -357,8 +350,8 @@ write-unit site part position u = do
   refer b (ugen/outputs u) output-wires
   refer b (ugen/input-samples u) input-samples
   refer b (ugen/output-samples u) output-samples
-  poke (ugen/rate u) (if is-audio rate then world/audio-rate w else world/control-rate w)
-  poke (ugen/block-size u) (if is-audio rate then block else 1)
+  poke (ugen/rate u) (if synthdef/is-audio rate then world/audio-rate w else world/control-rate w)
+  poke (ugen/block-size u) (if synthdef/is-audio rate then block else 1)
   write-inputs site input-wires input-samples inputs
   write-outputs site u output-wires output-samples (wiring/wire-number site.wiring (synthdef/Output position 0)) outputs
 
