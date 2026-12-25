@@ -1,6 +1,7 @@
 -- Programs, files and time. If something here can't work, the test ends.
 
 import data/bytes as bytes
+import data/bytes/build as build
 import data/char as char
 import data/list as list
 import data/machine
@@ -18,7 +19,7 @@ import word as word
 export say, give-up, each, all-of
 export quoted, shell, succeed
 export read, read-text, lenient, write, setting, own-folder, own-number
-export byte-at, u16-at, u32-at, piece
+export byte-at, u16-at, u32-at, piece, doubled
 export now, today, sleep, keeping-up, shortest-of
 
 foreign import ccall "exit" c-exit: I32 -> [IO] Unit
@@ -129,6 +130,10 @@ piece raw start size =
     from = i64-to-nat start
     count = i64-to-nat size
   in if from + count <= bytes/len raw then copied raw from count else bytes/new 0
+
+-- | The same bytes over and over: twice as many each time.
+doubled: Nat -> Bytes -> Bytes
+doubled times raw = if times == 0 then raw else doubled (times - 1) (build/concat [raw, raw])
 
 copied: (from + size <= bytes/len raw) => (raw: Bytes) -> (from: Nat) -> (size: Nat) -> Bytes
 copied raw from size =

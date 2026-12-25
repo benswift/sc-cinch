@@ -7,7 +7,6 @@
 -- checking, so they depend on this. A plugin that is given fewer inputs than it
 -- expects still reads past the end, since plugins do not say how many they expect.
 
-import category/traversable (traverse)
 import data/array as array
 import data/string as string
 import reader (Input, Malformed, describe)
@@ -187,10 +186,20 @@ index version input = case version of
     (n, end) <-? reader/i16 input
     Ok (i16-to-i32 n, end)
 
+-- | What a check makes of each item, or the first problem. The library's `traverse` takes
+-- some stack for each item, and the thread that reads files has too little for a definition
+-- with some 100,000 units.
+each-checked: forall a b. (a -> Result Problem b) -> List a -> Result Problem (List b)
+each-checked check items =
+  let add = \result item -> case result of
+        Err problem -> Err problem
+        Ok found -> map (\one -> one : found) (check item)
+  in map reverse (foldl add (Ok []) items)
+
 checked-units: String -> Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
 checked-units def constant-count control-count raw = do
   let counts = array/from-list (map (\u -> length-nat u.raw-outputs) raw)
-  units <-? traverse (checked-unit def constant-count counts) (indexed raw)
+  units <-? each-checked (checked-unit def constant-count counts) (indexed raw)
   case find-index (\u -> not (controls-exist control-count u)) units of
     Some position -> Err (BadControls def position)
     None -> maybe (Ok units) (\position -> Err (BadOutput def position)) (find-index (\u -> not (outputs-fit u)) units)
@@ -223,8 +232,8 @@ is-audio rate = case rate of
 checked-unit: String -> Nat -> Array Nat -> (Nat, RawUnit) -> Result Problem UnitSpec
 checked-unit def constant-count counts (position, u) = do
   rate <-? rate-of def u.raw-rate
-  outputs <-? traverse (rate-of def) u.raw-outputs
-  inputs <-? from-option (BadInput def position) (traverse (source constant-count counts position) u.raw-inputs)
+  outputs <-? each-checked (rate-of def) u.raw-outputs
+  inputs <-? each-checked (\input -> from-option (BadInput def position) (source constant-count counts position input)) u.raw-inputs
   Ok (UnitSpec { class = u.raw-class, rate, special = u.raw-special, inputs, outputs })
 
 -- | A unit can only read the outputs of those before it.

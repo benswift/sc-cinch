@@ -1,5 +1,7 @@
 -- Definitions from files, and the option -P, which keeps clients to the files in one folder.
 
+import data/bytes as bytes
+import data/bytes/build as build
 import data/list as list
 import data/string as string
 import effect/test (Check, Pass, Fail, assert-eq)
@@ -9,9 +11,10 @@ import tests/harness/message (fill)
 import tests/harness/numbers (from-to, number)
 import tests/harness/pair (forget, reset, compared, same, contrast, quiet-definition, loaded)
 import tests/harness/property (for-any, lists)
-import tests/harness/servers (Server, Pair, pair-of, setup, with-pair, with-both, with-ours, ask)
+import tests/harness/servers (Server, Pair, pair-of, setup, with-pair, with-both, with-ours, ask, name-of)
 import tests/harness/sound (write-sound)
-import tests/harness/system (all-of, each, own-folder, quoted, succeed, write)
+import tests/harness/system (all-of, doubled, each, own-folder, quoted, succeed, write)
+import text/binary (u32, BigEndian)
 import text/scan (join, string-split-on)
 
 -- | Write a file of definitions, and make the folder that it's in.
@@ -63,6 +66,22 @@ make-files name = do
 -- | One that names a unit that nobody has, between two others.
 unusable: String
 unusable = string/concat-all [quiet-definition "good", "def bad\nOut.ar(0, Unknown.ar(0))\n", quiet-definition "fine"]
+
+-- | A definition with this many units is a long list for the task that reads it, which has
+-- only 8 MB of stack.
+#[test]
+most-units: Unit -> [IO] List Check
+most-units () = with-pair "" (\pair -> do
+  mine <- own-folder
+  let
+    file = string/concat mine "/most.scsyndef"
+    int32 = u32 BigEndian
+    unit = build/concat [string/to-bytes "\u{2}DC\u{0}", int32 1, int32 1, bytes/new 2, int32 4294967295, int32 0, bytes/new 1]
+    start = [string/to-bytes "SCgf", int32 2, bytes/from-u8s [0, 1], string/to-bytes "\u{4}most", int32 1, bytes/new 12]
+  write file (build/concat (append start [int32 262144, doubled 18 unit, bytes/new 2]))
+  each (pair-of pair) (\server -> do
+    heard <- ask server [fill "/d_load '%'" [file]]
+    assert-eq (name-of server) "/done /d_load" (join "; " heard)))
 
 -- | A path can be a pattern for the names of files.
 patterns: Gen String

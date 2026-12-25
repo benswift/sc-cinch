@@ -12,7 +12,7 @@ import tests/harness/property (for-any, both, one-of, integer, filled)
 import tests/harness/score (
   Score, score, with-options, playing, written-as, difference, ours, attempt, Played, Stopped, Died, encoded-score)
 import tests/harness/sound (write-samples)
-import tests/harness/system (each, own-folder, piece, succeed)
+import tests/harness/system (doubled, each, own-folder, piece, succeed)
 import text/binary (u32, LittleEndian)
 import text/scan (string-contains, string-starts-with)
 import word as word
@@ -49,9 +49,6 @@ copies options = with-options options (score 5 0.25 [
 -- | Samples that repeat, but not after a power of two.
 wave: I64 -> Bytes
 wave count = piece (doubled 7 (build/concat (list/map (\i -> u32 LittleEndian (f32-bits (f64-to-f32 (div-f64 (number i) 1001.0)))) (upto 1001)))) 0 (word/mul 4 count)
-
-doubled: Nat -> Bytes -> Bytes
-doubled times raw = if times == 0 then raw else doubled (times - 1) (build/concat [raw, raw])
 
 -- | The channels, frames and rate of a sound file, and options.
 takes: Gen ((I64, I64), (I64, String))
