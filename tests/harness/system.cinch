@@ -11,21 +11,28 @@ import effect/clock as clock
 import effect/env as env
 import effect/fs as fs
 import effect/process as process
+import tests/harness/numbers (i64-to-nat)
 import text/scan (join, string-split-on)
 import word as word
 
-export give-up, must, each, all-of
+export say, give-up, must, each, all-of
 export quoted, words, shell, succeed
-export read, read-text, write, setting, with-folder, byte-at
+export read, read-text, lenient, write, setting, own-folder, own-number
+export byte-at, u16-at, u32-at, piece
 export now, today, sleep
 
 foreign import ccall "exit" c-exit: I32 -> [IO] Unit
+foreign import ccall "getpid" c-getpid: [IO] I32
 foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+
+-- | Print a line, which is part of the report about a test that fails.
+say: String -> [IO] Unit
+say line = ioWrite (string/to-bytes (string/concat line "\n"))
 
 -- | End the test, and say why.
 give-up: forall a. Nonempty a => String -> [IO] a
 give-up why = do
-  ioWrite (string/to-bytes (string/concat why "\n"))
+  say why
   c-exit 1
   never ()
 
@@ -94,6 +101,14 @@ character byte = if byte < 128 then option/from '?' (char/from-code (u8-to-nat b
 byte-at: Bytes -> I64 -> U8
 byte-at raw i = if 0 <= i && i < bytes/len-i64 raw then bytes/get-u8-at raw i else 0
 
+-- | Two bytes, the lowest first.
+u16-at: Bytes -> I64 -> I64
+u16-at raw i = word/add (u8-to-i64 (byte-at raw i)) (word/mul 256 (u8-to-i64 (byte-at raw (word/add i 1))))
+
+-- | Four bytes, the lowest first.
+u32-at: Bytes -> I64 -> I64
+u32-at raw i = word/add (u16-at raw i) (word/mul 65536 (u16-at raw (word/add i 2)))
+
 -- Files
 
 read: String -> [IO] Bytes
@@ -115,6 +130,21 @@ write name raw = do
     Ok _ -> ()
     Err _ -> give-up (string/concat "cannot write " name)
 
+-- | Some of the bytes, or none if there aren't so many.
+piece: Bytes -> I64 -> I64 -> Bytes
+piece raw start size =
+  let
+    from = i64-to-nat start
+    count = i64-to-nat size
+  in if from + count <= bytes/len raw then copied raw from count else bytes/new 0
+
+copied: (from + size <= bytes/len raw) => (raw: Bytes) -> (from: Nat) -> (size: Nat) -> Bytes
+copied raw from size =
+  let
+    out = bytes/new size
+    _ = bytes/copy-range out raw 0 from size
+  in out
+
 -- | A variable of the environment, or something else if there is none.
 setting: String -> String -> [IO] String
 setting name otherwise = do
@@ -123,14 +153,20 @@ setting name otherwise = do
     Ok value -> value
     Err _ -> otherwise
 
--- | Give a function the name of a folder that goes away afterwards.
-with-folder: forall a. (String -> [IO] a) -> [IO] a
-with-folder f = do
-  made <- succeed "mktemp -d \"${SCCINCH_TESTS:-/tmp}/test-XXXXXX\""
-  let folder = string/concat-all (string-split-on "\n" made)
-  result <- f folder
-  _ <- shell (string/concat "rm -rf " (quoted folder))
-  result
+-- | The number of this test's process.
+own-number: [IO] I64
+own-number = do
+  number <- c-getpid
+  i32-to-i64 number
+
+-- | A folder that only this test uses. tools/test.sh takes it away.
+own-folder: [IO] String
+own-folder = do
+  all <- setting "SCCINCH_TESTS" "/tmp"
+  number <- own-number
+  let folder = string/concat-all [all, "/", string/from-i64 number]
+  _ <- succeed (string/concat "mkdir -p " (quoted folder))
+  folder
 
 -- Time, in seconds
 

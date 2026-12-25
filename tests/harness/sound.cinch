@@ -1,0 +1,80 @@
+-- Sounds, and WAV files with 32-bit floats.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/list as list
+import data/string as string
+import tests/harness/numbers (upto)
+import tests/harness/system (give-up, piece, read, u16-at, u32-at, write)
+import text/binary (u16, u32, LittleEndian)
+import word as word
+
+export Sound (..), sound-file, write-sound, float-at, sample, frames, samples-in, is-silent, loudest
+
+data Sound = {
+  channels: I64,
+  -- | 32 bits for each channel of each frame.
+  samples: Bytes,
+  log: String
+}
+
+float-at: Bytes -> I64 -> F32
+float-at samples place = f32-from-bits (wrapping-i64-to-u32 (u32-at samples (word/mul place 4)))
+
+sample: Sound -> I64 -> I64 -> F32
+sample sound frame channel = float-at sound.samples (word/add (word/mul frame sound.channels) channel)
+
+frames: Sound -> I64
+frames sound = word/div (bytes/len-i64 sound.samples) (word/mul 4 sound.channels)
+
+-- | All of them, frame by frame.
+samples-in: Sound -> List F32
+samples-in sound = list/map (float-at sound.samples) (upto (word/shr (bytes/len-i64 sound.samples) 2))
+
+-- | The biggest size of any sample.
+loudest: Sound -> F32
+loudest sound = loudest-from sound.samples 0 (word/shr (bytes/len-i64 sound.samples) 2) 0.0
+
+#[decreases(count - i)]
+loudest-from: Bytes -> I64 -> I64 -> F32 -> F32
+loudest-from samples i count best =
+  if word/lt i count then
+    let x = abs-f32 (float-at samples i) in loudest-from samples (word/add i 1) count (if fgt-f32 x best then x else best)
+  else best
+
+is-silent: Sound -> Bool
+is-silent sound = feq-f32 (loudest sound) 0.0
+
+-- Files
+
+-- | What is in a WAV file with 32-bit floats.
+sound-file: String -> [IO] Sound
+sound-file name = do
+  raw <- read name
+  case (find-chunk raw "fmt " 12, find-chunk raw "data" 12) of
+    (Some (format, _), Some (start, size)) -> Sound { channels = u16-at raw (word/add format 2), samples = piece raw start size, log = "" }
+    _ -> give-up (string/concat "there are no samples in " name)
+
+-- | Where a chunk of a WAV file starts, and its size.
+#[diverges]
+find-chunk: Bytes -> String -> I64 -> Option (I64, I64)
+find-chunk raw kind at =
+  if word/ge (word/add at 8) (bytes/len-i64 raw) then None
+  else
+    let
+      size = u32-at raw (word/add at 4)
+      start = word/add at 8
+    in if bytes/content-eq (piece raw at 4) (string/to-bytes kind) then Some (start, size)
+      else find-chunk raw kind (word/add start (word/add size (word/and size 1)))
+
+-- | Write some samples, with a rate and a number of channels.
+write-sound: String -> I64 -> I64 -> List F32 -> [IO] Unit
+write-sound name rate channels samples =
+  let
+    long = \n -> u32 LittleEndian (wrapping-i64-to-u32 n)
+    short = \n -> u16 LittleEndian (wrapping-u32-to-u16 (wrapping-i64-to-u32 n))
+    body = build/concat (list/map (\x -> u32 LittleEndian (f32-bits x)) samples)
+    head = build/concat [
+      string/to-bytes "WAVEfmt ", long 16, short 3, short channels, long rate, long (word/mul 4 (word/mul rate channels)),
+      short (word/mul 4 channels), short 32, string/to-bytes "data", long (bytes/len-i64 body)]
+  in write name (build/concat [string/to-bytes "RIFF", long (word/add (bytes/len-i64 head) (bytes/len-i64 body)), head, body])

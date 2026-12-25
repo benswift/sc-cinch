@@ -1,0 +1,34 @@
+-- Numbers, and ranges of them for tests that do something many times.
+
+import data/nat as nat
+import data/option as option
+import data/string as string
+import word as word
+
+export upto, from-to, number, whole, nat-to-i64, i64-to-nat, nat-to-u32
+
+-- | The numbers from nought to one less than this.
+upto: I64 -> List I64
+upto n = from-to 0 n
+
+-- | The numbers from the first one to one less than the second.
+#[decreases(end - i)]
+from-to: I64 -> I64 -> List I64
+from-to i end = if word/lt i end then i : from-to (word/add i 1) end else []
+
+number: I64 -> F64
+number n = i64-to-f64 n
+
+-- | The whole number that a text stands for.
+whole: String -> I64
+whole text = saturating-f64-to-i64 (f64-from-decimal (string/to-bytes text))
+
+nat-to-i64: Nat -> I64
+nat-to-i64 n = option/from 0 (nat/checked-to-i64 n)
+
+-- | Nought for a number below it.
+i64-to-nat: I64 -> Nat
+i64-to-nat n = option/from 0 (nat/checked-from-i64 n)
+
+nat-to-u32: Nat -> U32
+nat-to-u32 n = wrapping-i64-to-u32 (nat-to-i64 n)

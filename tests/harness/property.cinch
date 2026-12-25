@@ -1,0 +1,157 @@
+-- Random cases for tests that run the engines. The library's own checker only takes a
+-- predicate without effects.
+
+import data/list as list
+import data/nat as nat
+import data/string as string
+import effect/test (Check, Pass, Fail)
+import effect/test/property (
+  Gen, gen-bind, gen-bool, gen-element, gen-list, gen-map, gen-range, gen-run-live,
+  gen-run-replay, prop-seed)
+import tests/harness/message (fill, int, real)
+import tests/harness/numbers (from-to, number)
+import tests/harness/random (first-seed, trials)
+import tests/harness/system (now)
+import text/scan (join, string-words)
+import word as word
+
+export for-any, for-any-of
+export always, both, in-turn, one-of, integer, quarter, filled, phrase, lists
+
+-- | Try random cases, and report one that has a problem, after making it as small as
+-- possible. The function that looks for a problem describes it, or returns nothing.
+for-any: forall a. Gen a -> (a -> String) -> (a -> [IO] Option String) -> [IO] Check
+for-any cases describe problem = do
+  count <- trials
+  for-any-of count cases describe problem
+
+for-any-of: forall a. I64 -> Gen a -> (a -> String) -> (a -> [IO] Option String) -> [IO] Check
+for-any-of count cases describe problem = do
+  seed <- first-seed
+  search cases describe problem seed count
+
+#[decreases(left)]
+search: forall a. Gen a -> (a -> String) -> (a -> [IO] Option String) -> I64 -> I64 -> [IO] Check
+search cases describe problem seed left =
+  if word/gt left 0 then
+    -- The seeds are far enough apart that the numbers after them aren't alike.
+    case gen-run-live (prop-seed (wrapping-i64-to-u64 (word/mul (word/add seed left) 7046029254386353131))) 4096 cases of
+      None -> search cases describe problem seed (word/sub left 1)
+      Some (value, choices, _) -> do
+        found <- problem value
+        case found of
+          None -> search cases describe problem seed (word/sub left 1)
+          Some why -> do
+            start <- now
+            best <- smallest cases problem (add-f64 start 20.0) (Best { value, choices, why })
+            Fail "random cases" (string/concat-all [describe best.value, "\n", best.why])
+  else Pass "random cases"
+
+-- | The simplest case with a problem that has been found, and the choices that make it.
+data Best a = {
+  value: a,
+  choices: List U64,
+  why: String
+}
+
+-- | Leave out choices and lower them, over and over, until nothing helps or it's too late.
+#[diverges]
+smallest: forall a. Gen a -> (a -> [IO] Option String) -> F64 -> Best a -> [IO] Best a
+smallest cases problem latest best = do
+  after <- sweeps cases problem latest changes best
+  time <- now
+  if fgt-f64 time latest || not (is-simpler after.choices best.choices) then after
+    else smallest cases problem latest after
+
+-- | What to do to the choices from some place on. A list ends at a nought, so the first of
+-- these leaves out the rest of it.
+changes: List (List U64 -> List U64)
+changes =
+  let lower = \f choices -> case choices of
+        Nil -> []
+        Cons x others -> f x : others
+  in lower (\_ -> 0) : append (list/map list/drop [24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]) [lower (\x -> wrapping-shr-u64 x 1), lower (\x -> wrapping-sub-u64 x 1)]
+
+sweeps: forall a. Gen a -> (a -> [IO] Option String) -> F64 -> List (List U64 -> List U64) -> Best a -> [IO] Best a
+sweeps cases problem latest left best = case left of
+  Nil -> best
+  Cons change others -> do
+    after <- sweep cases problem latest change 0 best
+    sweeps cases problem latest others after
+
+-- | Make a change at each place, and again at the same place if it helps.
+#[diverges]
+sweep: forall a. Gen a -> (a -> [IO] Option String) -> F64 -> (List U64 -> List U64) -> Nat -> Best a -> [IO] Best a
+sweep cases problem latest change place best = do
+  time <- now
+  if place >= length-nat best.choices || fgt-f64 time latest then best
+    -- A list that was full has no nought at its end, and needs one when it's shorter.
+    else case gen-run-replay (list/concat [list/take place best.choices, change (list/drop place best.choices), [0, 0, 0, 0]]) cases of
+      Some (value, choices) | is-simpler choices best.choices -> do
+        found <- problem value
+        case found of
+          Some why -> sweep cases problem latest change place (Best { value, choices, why })
+          None -> sweep cases problem latest change (place + 1) best
+      _ -> sweep cases problem latest change (place + 1) best
+
+-- | Whether a list of choices is shorter, or as long and has a lower number where they first
+-- differ.
+is-simpler: List U64 -> List U64 -> Bool
+is-simpler a b =
+  let
+    m = length-nat a
+    n = length-nat b
+  in m < n || (m == n && is-lower a b)
+
+is-lower: List U64 -> List U64 -> Bool
+is-lower a b = case (a, b) of
+  (Cons x more, Cons y others) -> if eq-u64 x y then is-lower more others else lt-u64 x y
+  _ -> False
+
+-- Cases that are messages, or parts of them
+
+-- | The library has `gen-pure`, but the compiler opens it up, and then can't find the
+-- constructor in it, which isn't exported. A list of no items takes no choices either.
+always: forall a. a -> Gen a
+always x = gen-map (\_ -> x) (gen-list 0 gen-bool)
+
+-- | The library has `gen-pair`, but a compiled package can't have it.
+both: forall a b. Gen a -> Gen b -> Gen (a, b)
+both first second = gen-bind first (\a -> gen-map (\b -> (a, b)) second)
+
+-- | One of the words in a text.
+one-of: String -> Gen String
+one-of text = gen-element (string-words text)
+
+-- | Between two numbers, or one of them.
+integer: I64 -> I64 -> Gen String
+integer low high = gen-element (list/map int (from-to low (word/add high 1)))
+
+-- | A number from -2 to 2.
+quarter: Gen String
+quarter = gen-element (list/map (\n -> real (div-f64 (number n) 4.0)) [0, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3, -4, -5, -6, -7, -8])
+
+-- | Texts from some generators in the places of the percent signs.
+filled: String -> List (Gen String) -> Gen String
+filled pattern parts = gen-map (\words -> fill pattern words) (in-turn parts)
+
+-- | Texts from some generators with spaces between them.
+phrase: List (Gen String) -> Gen String
+phrase parts = gen-map (\words -> join " " words) (in-turn parts)
+
+-- | A value from each of the generators.
+in-turn: forall a. List (Gen a) -> Gen (List a)
+in-turn parts = case parts of
+  Nil -> always []
+  Cons part others -> followed-by part (in-turn others)
+
+-- | Lists with a length between two numbers. There is a choice before each item that says
+-- whether to go on, so that an item can be left out along with its choices.
+lists: forall a. Nat -> Nat -> Gen a -> Gen (List a)
+lists least most items =
+  if most == 0 then always []
+  else if least > 0 then followed-by items (lists (least - 1) (most - 1) items)
+  else gen-bind (gen-range 0 (nat/div (most + 1) 2)) (\more -> if more == 0 then always [] else followed-by items (lists 0 (most - 1) items))
+
+followed-by: forall a. Gen a -> Gen (List a) -> Gen (List a)
+followed-by first others = gen-bind first (\x -> gen-map (\xs -> x : xs) others)

@@ -1,0 +1,230 @@
+-- OSC messages as text, such as `/s_new tone 1000 0 0 freq 440.0`. The address can also be
+-- a number. Spaces separate the arguments:
+--
+--     440              an integer
+--     440.0 1e-7 inf   numbers with 32 bits
+--     #7fc00001        a number by its bits. With 16 digits it's one with 64 bits
+--     freq             a string
+--     '440 Hz'         a string with a space in it, or like something else in this list
+--     [1 2.0]          an array
+--     <00ff>           bytes
+--     {/sync 1}        bytes that are a message
+--
+-- What starts with `?` is a mistake that was found while the text was made, and why.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/char as char
+import data/list as list
+import data/option as option
+import data/string as string
+import decimal as decimal
+import osc (
+  Address, Named, Numbered, Argument, Integer, Number, Precise, Text, Blob, Array, Other, Message)
+import osc as osc
+import tests/harness/numbers (nat-to-u32)
+import text/binary (u32, BigEndian)
+import text/scan (join, string-contains, string-split-on)
+import tests/harness/system (give-up)
+import word as word
+
+export fill, int, real, blob, hex
+export parsed, encoded, shown
+
+-- | Put some texts in the places of the percent signs.
+fill: String -> List String -> String
+fill pattern parts = string/concat-all (woven (string-split-on "%" pattern) parts)
+
+woven: List String -> List String -> List String
+woven pieces parts = case (pieces, parts) of
+  (Cons piece others, Cons part more) -> piece : part : woven others more
+  _ -> pieces
+
+int: I64 -> String
+int n = string/from-i64 n
+
+-- | A number that isn't an integer, even if there is nothing after its point.
+real: F64 -> String
+real x =
+  let text = option/from "?" (string/from-bytes (f64-to-decimal x))
+  in if text == "NaN" then "nan" else text
+
+blob: Bytes -> String
+blob raw = string/concat-all ["<", hex raw, ">"]
+
+hex: Bytes -> String
+hex raw = string/pack (hex-digits raw 0 (bytes/len-i64 raw))
+
+#[decreases(end - i)]
+hex-digits: Bytes -> I64 -> I64 -> List Char
+hex-digits raw i end =
+  if word/lt i end then
+    let byte = if 0 <= i && i < bytes/len-i64 raw then u8-to-nat (bytes/get-u8-at raw i) else 0
+    in hex-digit (byte / 16) : hex-digit (byte % 16) : hex-digits raw (word/add i 1) end
+  else []
+
+hex-digit: Nat -> Char
+hex-digit n = option/from '?' (char/from-code (if n < 10 then 48 + n else 87 + n))
+
+-- Reading
+
+data Token
+  | Word String
+  | Quoted String
+  | Mark Char
+
+-- | The message that a text stands for, or what is wrong with it.
+parsed: String -> Result String Message
+parsed text = case tokens (string/unpack text) of
+  Cons (Word address) others ->
+    if string-contains "?" address then Err text
+    else do
+      (arguments, left) <-? arguments-of others []
+      if is-empty left then Ok (message address arguments) else Err (string/concat "too many brackets: " text)
+  _ -> Err (string/concat "no address: " text)
+
+-- | The packet for a message.
+encoded: String -> [IO] Bytes
+encoded text = case parsed text of
+  Ok m -> packet-for m
+  Err why -> give-up why
+
+message: String -> List Argument -> Message
+message address arguments =
+  let m = osc/own-message address arguments in
+  case argument address of
+    Integer n -> Message { address = Numbered n, arguments, body = m.body }
+    _ -> m
+
+packet-for: Message -> Bytes
+packet-for m = case m.address of
+  Named name -> osc/encode name m.arguments
+  Numbered n -> build/concat [u32 BigEndian (wrapping-i32-to-u32 n), osc/encode-arguments m.arguments]
+
+is-mark: Char -> Bool
+is-mark c = c == '[' || c == ']' || c == '{' || c == '}'
+
+is-space: Char -> Bool
+is-space c = c == ' ' || c == '\n'
+
+#[diverges]
+tokens: List Char -> List Token
+tokens text = case text of
+  Nil -> []
+  Cons c others ->
+    if is-space c then tokens others
+    else if is-mark c then Mark c : tokens others
+    else if c == '\'' then in-quotes others []
+    else in-word text []
+
+#[diverges]
+in-word: List Char -> List Char -> List Token
+in-word text found = case text of
+  Cons c others | not (is-space c || is-mark c) -> in-word others (c : found)
+  _ -> Word (string/pack (reverse found)) : tokens text
+
+#[diverges]
+in-quotes: List Char -> List Char -> List Token
+in-quotes text found = case text of
+  Nil -> [Quoted (string/pack (reverse found))]
+  Cons c others -> if c == '\'' then Quoted (string/pack (reverse found)) : tokens others else in-quotes others (c : found)
+
+-- | The arguments up to the end or to a bracket that closes, and what is after that.
+#[diverges]
+arguments-of: List Token -> List Argument -> Result String (List Argument, List Token)
+arguments-of text found = case text of
+  Nil -> Ok (reverse found, [])
+  Cons (Quoted s) others -> arguments-of others (Text s : found)
+  Cons (Word w) others -> arguments-of others (argument w : found)
+  Cons (Mark c) others ->
+    if c == '[' then do
+      (items, left) <-? arguments-of others []
+      arguments-of left (Array items : found)
+    else if c == '{' then case others of
+      Cons (Word address) more -> do
+        (items, left) <-? arguments-of more []
+        arguments-of left (Blob (packet-for (message address items)) : found)
+      _ -> Err "a message has to start with an address"
+    else Ok (reverse found, others)
+
+argument: String -> Argument
+argument w = case string/unpack w of
+  Nil -> Text w
+  Cons c others ->
+    if c == '<' then Blob (bytes/from-u8s (byte-pairs others))
+    else if c == '#' then from-bits (list/map digit-value others)
+    else if w == "inf" || w == "-inf" || w == "nan" then Number (special w)
+    else if starts-number c others then numeral w (if c == '-' then others else c : others)
+    else Text w
+
+starts-number: Char -> List Char -> Bool
+starts-number c others = char/is-ascii-digit c || (c == '-' && starts-with-digit others)
+
+starts-with-digit: List Char -> Bool
+starts-with-digit text = case text of
+  Cons c _ -> char/is-ascii-digit c
+  Nil -> False
+
+numeral: String -> List Char -> Argument
+numeral w digits =
+  let x = f64-from-decimal (string/to-bytes w)
+  in if all char/is-ascii-digit digits then Integer (saturating-f64-to-i32 x) else Number (f64-to-f32 x)
+
+special: String -> F32
+special w = if w == "inf" then f32-from-bits 2139095040 else if w == "-inf" then f32-from-bits 4286578688 else f32-from-bits 2143289344
+
+from-bits: List Nat -> Argument
+from-bits digits =
+  let value = foldl (\n digit -> 16 * n + digit) 0 digits
+  in if length-nat digits > 8 then Precise (f64-from-bits (nat-to-u64 value)) else Number (f32-from-bits (nat-to-u32 value))
+
+nat-to-u64: Nat -> U64
+nat-to-u64 n =
+  let half = 4294967296 in bit-or-u64 (wrapping-shl-u64 (u32-to-u64 (nat-to-u32 (n / half))) 32) (u32-to-u64 (nat-to-u32 (n % half)))
+
+digit-value: Char -> Nat
+digit-value c = option/from 0 (char/hex-digit-value c)
+
+byte-pairs: List Char -> List U8
+byte-pairs text = case text of
+  Cons a (Cons b others) | a /= '>' -> wrapping-u32-to-u8 (nat-to-u32 (16 * digit-value a + digit-value b)) : byte-pairs others
+  _ -> []
+
+-- Writing
+
+-- | A message as text, in the shortest form that stands for the same.
+shown: Message -> String
+shown m = join " " (osc/address-text m : list/map shown-argument m.arguments)
+
+shown-argument: Argument -> String
+shown-argument a = case a of
+  Integer n -> int (i32-to-i64 n)
+  Number x -> shortest x 6 3
+  Precise x -> string/concat "#" (hex (big-endian (f64-bits x)))
+  Text s -> if is-plain s then s else string/concat-all ["'", s, "'"]
+  Blob raw -> blob raw
+  Array items -> string/concat-all ["[", join " " (list/map shown-argument items), "]"]
+  Other tag _ -> string/pack ['(', tag, ')']
+
+big-endian: U64 -> Bytes
+big-endian n =
+  bytes/from-u8s (list/map (\shift -> wrapping-u64-to-u8 (wrapping-shr-u64 n shift)) [56, 48, 40, 32, 24, 16, 8, 0])
+
+-- | Whether a string would be read as itself without quotes.
+is-plain: String -> Bool
+is-plain s = case string/unpack s of
+  Nil -> False
+  Cons c others ->
+    not (any (\x -> is-space x || is-mark x || x == '\'') (c : others))
+      && not (c == '<' || c == '#' || starts-number c others || s == "inf" || s == "-inf" || s == "nan")
+
+-- | Six digits, or as many more as it takes to give the same number back.
+#[decreases(left)]
+shortest: F32 -> Nat -> Nat -> String
+shortest x digits left =
+  let text = decimal/general digits (f32-to-f64 x)
+  in
+    if string-contains "n" text then text
+    else if left == 0 || eq-u32 (f32-bits (f64-to-f32 (f64-from-decimal (string/to-bytes text)))) (f32-bits x) then
+      if string-contains "." text || string-contains "e" text then text else string/concat text ".0"
+    else shortest x (digits + 1) (left - 1)

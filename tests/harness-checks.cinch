@@ -1,0 +1,58 @@
+-- The notations that the other tests are written in.
+
+import data/list as list
+import data/string as string
+import effect/test (Check, Fail, assert-eq)
+import osc as osc
+import synthdef (SynthDef)
+import synthdef as synthdef
+import tests/harness/definition (file-of)
+import tests/harness/message (parsed, shown)
+
+-- | Read a message and write it again.
+again: String -> String
+again text = case parsed text of
+  Ok m -> shown m
+  Err why -> why
+
+#[test]
+messages-as-text: Unit -> List Check
+messages-as-text () = list/map (\text -> assert-eq text text (again text)) [
+  "/c_set 1 -2 2147483647",
+  "/n_set 1000 freq 440.0 -0.25 1e-07 1.0 -0.0 16777216.0 0.1",
+  "/a inf -inf nan",
+  "/a '440 Hz' '' '12' '-1' '[' - -a 'it is <00>'",
+  "/a [1 [2.5 b] c] <00ff10> #3ff0000000000000",
+  "/b_alloc 0 8 1 <2f73796e630000002c69000000000009>"]
+
+-- | A definition that uses everything in the notation.
+everything: String
+everything = """
+  def one(freq = 440, pan = [0, -1.5, 2e-3], amp = 1)
+  a = SinOsc.ar(freq, 0) * pan[1] + 1
+  b = Pan2.ar/2(a, LagControl.kr@3(0.1),
+    -1)
+  Out.ar(0, b, b[1], tanh(a), max(a, 0.5))
+  variant low(110, 0, 0, 1, 2)
+
+  def 'in/two' (k = 1) unread
+  Out.kr(-inf, [1, 2])
+  """
+
+#[test]
+definitions-as-text: Unit -> [IO] List Check
+definitions-as-text () = do
+  raw <- file-of everything
+  case synthdef/decode raw of
+    Ok [one, two] -> [
+      assert-eq "names" "one in/two" (words [synthdef/def-name one, synthdef/def-name two]),
+      assert-eq "controls" "freq pan amp" (words (list/map (\(name, _) -> name) (synthdef/def-names one))),
+      assert-eq "units of the first" "Control SinOsc BinaryOpUGen BinaryOpUGen LagControl Pan2 UnaryOpUGen BinaryOpUGen Out" (units one),
+      assert-eq "units of the second" "Out" (units two)]
+    _ -> [Fail "the engine can read them" ""]
+
+words: List String -> String
+words ws = string/join ws " "
+
+units: SynthDef -> String
+units def = words (list/map synthdef/unit-name (synthdef/def-units def))

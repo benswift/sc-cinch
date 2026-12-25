@@ -1,0 +1,220 @@
+-- Scores, rendered with scsynth and with sccinch.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Check, Pass, Fail)
+import tests/harness/message (encoded, fill, int, real)
+import tests/harness/sound (Sound, float-at, sound-file)
+import tests/harness/system (each, give-up, own-folder, read-text, shell, u32-at, write)
+import text/binary (u32, u64, BigEndian)
+import text/scan (join, string-split-on, string-starts-with)
+import word as word
+
+export Score, score, with-options, at-rate, with-variables, looking-inside
+export same, difference, ours, attempt, Ending (..), encoded-score
+export lines-in, same-wording, mentions, says, never-says
+
+data Score = {
+  channels: I64,
+  -- | When the render stops, in seconds.
+  end: F64,
+  -- | Messages for some times. Those for the same time stay in order.
+  events: List (F64, List String),
+  rate: I64,
+  -- | Such as `-z 16`, as a shell reads them.
+  options: List String,
+  -- | Such as `NAME=value`, for the environment.
+  variables: List String
+}
+
+score: I64 -> F64 -> List (F64, List String) -> Score
+score channels end events = Score { channels, end, events, rate = 48000, options = [], variables = [] }
+
+with-options: List String -> Score -> Score
+with-options more s =
+  Score { channels = s.channels, end = s.end, events = s.events, rate = s.rate, options = append s.options more, variables = s.variables }
+
+at-rate: I64 -> Score -> Score
+at-rate rate s =
+  Score { channels = s.channels, end = s.end, events = s.events, rate, options = s.options, variables = s.variables }
+
+with-variables: List String -> Score -> Score
+with-variables variables s =
+  Score { channels = s.channels, end = s.end, events = s.events, rate = s.rate, options = s.options, variables }
+
+-- | Give the engines the plugins in tests/native too, which look at their host.
+looking-inside: Score -> Score
+looking-inside s = with-options [string/concat-all ["-U ", plugins, ":$root/.work/inspect"]] s
+
+-- Encoding
+
+-- | A bundle's time counts from the start of a score, in units of 2^-32 seconds.
+bundle: F64 -> List String -> [IO] Bytes
+bundle seconds messages = do
+  packets <- each messages (\m -> do
+    packet <- encoded m
+    sized packet)
+  let time = saturating-f64-to-u64 (add-f64 (mul-f64 seconds 4294967296.0) 0.5)
+  build/concat (append [string/to-bytes "#bundle\u{0}", u64 BigEndian time] packets)
+
+sized: Bytes -> Bytes
+sized packet = build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 packet)), packet]
+
+-- | The file that `scsynth -N` reads. The last message is only there to say when to stop.
+encoded-score: Score -> [IO] Bytes
+encoded-score s = do
+  let ordered = list/sort-by (\(a, _) (b, _) -> if flt-f64 a b then LT else if flt-f64 b a then GT else EQ) s.events
+  bundles <- each (append ordered [(s.end, ["/c_set 0 0.0"])]) (\(seconds, messages) -> do
+    packet <- bundle seconds messages
+    sized packet)
+  build/concat bundles
+
+-- Rendering
+
+-- | How a render ends. It can also stop and give a reason, or die of a signal.
+data Ending
+  | Played Sound
+  | Stopped String
+  | Died String
+
+data Program
+  | Theirs
+  | Ours
+
+name-of: Program -> String
+name-of engine = case engine of
+  Theirs -> "scsynth"
+  Ours -> "sccinch"
+
+program-of: Program -> String
+program-of engine = case engine of
+  Theirs -> "$SC_ROOT/bin/scsynth"
+  Ours -> "${SCCINCH:-$root/.work/sccinch}"
+
+-- | Render a score with some engines at the same time.
+render: List Program -> Bytes -> Score -> [IO] List Ending
+render engines raw s = do
+  folder <- own-folder
+  write (string/concat folder "/score.osc") raw
+  let line = fill "ulimit -c 0; root=$PWD; cd '%' && { % wait; }" [folder, string/concat-all (list/map (command s) engines)]
+  (_, trouble) <- shell line
+  if trouble == "" then each engines (ending folder) else give-up trouble
+
+command: Score -> Program -> String
+command s engine = fill
+  "{ % LD_LIBRARY_PATH=$SC_ROOT/lib:$SC_ROOT/lib/x86_64-linux-gnu timeout -s KILL 20 % -N score.osc _ %.wav % WAV float -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1; echo $? >%.status; } & "
+  [join " " s.variables, program-of engine, name-of engine, int s.rate, int s.channels, plugins, join " " s.options, name-of engine, name-of engine]
+
+plugins: String
+plugins = "$SC_ROOT/lib/SuperCollider/plugins"
+
+
+ending: String -> Program -> [IO] Ending
+ending folder engine = do
+  let file = string/concat-all [folder, "/", name-of engine]
+  log <- read-text (string/concat file ".log")
+  status <- read-text (string/concat file ".status")
+  if status == "0\n" then do
+      sound <- sound-file (string/concat file ".wav")
+      Played (Sound { channels = sound.channels, samples = sound.samples, log })
+    else do
+      let report = string/concat-all [name-of engine, " ended with status ", status, log]
+      if string/byte-length status > 3 then Died report else Stopped report
+
+-- Comparing
+
+-- | What an engine prints, apart from what scsynth says about its progress. sccinch also
+-- says which node was missing, and scsynth doesn't.
+lines-in: Sound -> List String
+lines-in sound = list/map same-wording (filter is-news (string-split-on "\n" sound.log))
+
+-- | How many times some words come in what an engine printed.
+mentions: String -> Sound -> Nat
+mentions text sound = saturating-sub (length-nat (string-split-on text (string/concat sound.log "."))) 1
+
+says: String -> Sound -> Check
+says text sound = if mentions text sound > 0 then Pass text else Fail text (string/concat "it only says: " sound.log)
+
+never-says: String -> Sound -> Check
+never-says text sound = if mentions text sound == 0 then Pass text else Fail text (string/concat "it does say that: " sound.log)
+
+is-news: String -> Bool
+is-news line = not (line == "" || string-starts-with "start time " line || string-starts-with "nextOSCPacket " line)
+
+same-wording: String -> String
+same-wording line = case string-split-on " " line of
+  ["Warning", "Node", _, "not", "found"] -> "Warning Node not found"
+  _ -> line
+
+-- | What is different about how the engines render a score, if anything is.
+difference: Score -> [IO] Option String
+difference s = do
+  raw <- encoded-score s
+  endings <- render [Theirs, Ours] raw s
+  case endings of
+    [Played theirs, Played ours] -> between theirs ours
+    _ -> Some (join "\n" (list/map trouble-in endings))
+
+trouble-in: Ending -> String
+trouble-in ending = case ending of
+  Played _ -> "one engine played it"
+  Stopped why -> why
+  Died why -> why
+
+between: Sound -> Sound -> Option String
+between theirs ours =
+  if lines-in theirs /= lines-in ours then
+    Some (string/concat-all ["the engines print different things\nscsynth:\n", join "\n" (lines-in theirs), "\nsccinch:\n", join "\n" (lines-in ours)])
+  else if bytes/content-eq theirs.samples ours.samples then None
+  else Some (different-samples theirs ours)
+
+different-samples: Sound -> Sound -> String
+different-samples theirs ours =
+  let
+    count = word/shr (bytes/len-i64 theirs.samples) 2
+    place = first-different theirs.samples ours.samples 0 count
+    frame = word/div place theirs.channels
+    channel = word/sub place (word/mul frame theirs.channels)
+  in fill "the samples differ first at frame % (block %) of channel %: % from scsynth, % from sccinch, which made % and % samples"
+    [int frame, int (word/shr frame 6), int channel, number theirs place, number ours place, int count, int (word/shr (bytes/len-i64 ours.samples) 2)]
+
+number: Sound -> I64 -> String
+number sound place = real (f32-to-f64 (float-at sound.samples place))
+
+#[decreases(count - i)]
+first-different: Bytes -> Bytes -> I64 -> I64 -> I64
+first-different a b i count =
+  if word/lt i count && word/eq (u32-at a (word/mul i 4)) (u32-at b (word/mul i 4)) then first-different a b (word/add i 1) count
+  else i
+
+-- | Require the engines to agree about a score, and return what they rendered.
+same: Score -> [IO] Sound
+same s = do
+  raw <- encoded-score s
+  endings <- render [Theirs, Ours] raw s
+  case endings of
+    [Played theirs, Played ours] -> case between theirs ours of
+      None -> theirs
+      Some why -> give-up why
+    _ -> give-up (join "\n" (list/map trouble-in endings))
+
+-- | What sccinch makes of a score, for what scsynth can't be asked about.
+ours: Score -> [IO] Sound
+ours s = do
+  raw <- encoded-score s
+  end <- attempt raw s
+  case end of
+    Played sound -> sound
+    Stopped why -> give-up why
+    Died why -> give-up why
+
+-- | Give sccinch a file that could be anything. The score has the options.
+attempt: Bytes -> Score -> [IO] Ending
+attempt raw s = do
+  endings <- render [Ours] raw s
+  case endings of
+    [end] -> end
+    _ -> give-up "there was nothing to render"

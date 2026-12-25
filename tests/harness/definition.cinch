@@ -1,0 +1,433 @@
+-- Synth definitions as text, in a notation like sclang's:
+--
+--     def tone(freq = 440, amp = 0.1, pan = [0, 1])
+--     fade = Line.kr(1, 0, 0.1, 2)
+--     Out.ar(0, Pan2.ar/2(SinOsc.ar(freq, 0) * fade, pan[1], amp))
+--     variant low(110, 0.1, 0, 1)
+--
+-- `/2` is how many outputs a unit has. The default is one, or none for a name that ends in
+-- Out. `@3` is its special index. Operators go from left to right. A unit comes after those
+-- in its inputs, as it does in a definition from sclang. The first unit reads all of the
+-- controls, unless the line with their names ends in `unread`.
+
+import data/bytes as bytes
+import data/bytes/build as build
+import data/char as char
+import data/list as list
+import data/map as map
+import data/option as option
+import data/string as string
+import tests/harness/message (blob)
+import tests/harness/numbers (nat-to-i64, nat-to-u32, i64-to-nat)
+import tests/harness/system (give-up)
+import text/binary (u16, u32, BigEndian)
+import text/scan (string-ends-with, string-split-on)
+import word as word
+
+export received, file-of, in-version
+
+-- | The message that sends some definitions to a server.
+received: String -> String
+received text = in-version 2 text
+
+-- | The same in one of the two versions of the format.
+in-version: Nat -> String -> String
+in-version version text = case file version text of
+  Ok raw -> string/concat "/d_recv " (blob raw)
+  Err why -> string/concat "?" why
+
+-- | What a file of definitions has in it.
+file-of: String -> [IO] Bytes
+file-of text = case file 2 text of
+  Ok raw -> raw
+  Err why -> give-up why
+
+data Token
+  | Name String
+  | Numeral F64
+  | Symbol String
+
+-- | A number, or one of a unit's outputs and its rate.
+data Signal
+  | Constant F32
+  | Wire Nat Nat Nat
+
+data Ugen = {
+  kind: String,
+  rate: Nat,
+  special: I64,
+  inputs: List Signal,
+  outputs: Nat
+}
+
+data Graph = {
+  title: String,
+  values: List F32,
+  names: List (String, Nat),
+  -- | The newest comes first.
+  ugens: List Ugen,
+  count: Nat,
+  signals: List (String, List Signal),
+  variants: List (String, List F32)
+}
+
+-- Reading
+
+symbols: List String
+symbols = ["**", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", ",", ".", "@"]
+
+#[diverges]
+tokens: List Char -> List Token
+tokens text = case text of
+  Nil -> []
+  Cons c others ->
+    if c == ' ' then tokens others
+    else if c == '\'' then
+      let (word, left) = split (\x -> x /= '\'') others in Name word : tokens (drop-first left)
+    else if char/is-ascii-digit c then
+      let (digits, left) = number-in text in
+      Numeral (f64-from-decimal (string/to-bytes digits)) : tokens left
+    else if is-letter c then let (word, left) = split is-letter text in Name word : tokens left
+    else case filter (\s -> is-some (after s text)) symbols of
+      Cons s _ -> Symbol s : tokens (option/from [] (after s text))
+      Nil -> [Symbol (string/pack [c])]
+
+is-letter: Char -> Bool
+is-letter c = char/is-ascii-alpha-numeric c || c == '_'
+
+split: (Char -> Bool) -> List Char -> (String, List Char)
+split belongs text = case list/span belongs text of
+  (first, left) -> (string/pack first, left)
+
+drop-first: List Char -> List Char
+drop-first text = case text of
+  Nil -> []
+  Cons _ others -> others
+
+-- | What is left after some characters, if the text starts with them.
+after: String -> List Char -> Option (List Char)
+after start text = after-all (string/unpack start) text
+
+after-all: List Char -> List Char -> Option (List Char)
+after-all start text = case (start, text) of
+  (Nil, _) -> Some text
+  (Cons a more, Cons b others) -> if a == b then after-all more others else None
+  _ -> None
+
+-- | Digits, perhaps with a point or an exponent.
+number-in: List Char -> (String, List Char)
+number-in text =
+  let
+    (whole, a) = split char/is-ascii-digit text
+    (part, b) = case a of
+      Cons c others | c == '.' && starts-with-digit others ->
+        let (digits, left) = split char/is-ascii-digit others in (string/concat "." digits, left)
+      _ -> ("", a)
+    (power, c) = case b of
+      Cons e (Cons sign others) | e == 'e' && sign == '-' ->
+        let (digits, left) = split char/is-ascii-digit others in (string/concat "e-" digits, left)
+      Cons e others | e == 'e' && starts-with-digit others ->
+        let (digits, left) = split char/is-ascii-digit others in (string/concat "e" digits, left)
+      _ -> ("", b)
+  in (string/concat-all [whole, part, power], c)
+
+starts-with-digit: List Char -> Bool
+starts-with-digit text = case text of
+  Cons c _ -> char/is-ascii-digit c
+  Nil -> False
+
+-- | Lines of tokens. A line goes on if it ends with a comma or a bracket that opens.
+lines-in: String -> List (List Token)
+lines-in text = joined (list/map (\line -> tokens (string/unpack line)) (string-split-on "\n" text))
+
+joined: List (List Token) -> List (List Token)
+joined rows = case rows of
+  Cons a others -> case joined others of
+    Cons b more | goes-on a -> append a b : more
+    more -> a : more
+  Nil -> []
+
+goes-on: List Token -> Bool
+goes-on row = case row of
+  [Symbol s] -> s == "," || s == "(" || s == "["
+  Cons _ others -> goes-on others
+  Nil -> False
+
+file: Nat -> String -> Result String Bytes
+file version text = do
+  graphs <-? definitions (lines-in text)
+  Ok (build/concat [string/to-bytes "SCgf", u32 BigEndian (nat-to-u32 version), u16 BigEndian (to-u16 (length-nat graphs)), build/concat (list/map (body version) graphs)])
+
+definitions: List (List Token) -> Result String (List Graph)
+definitions rows = finished-graphs rows None []
+
+finished-graphs: List (List Token) -> Option Graph -> List Graph -> Result String (List Graph)
+finished-graphs rows open done = case rows of
+  Nil -> Ok (reverse (append (option/to-list open) done))
+  Cons row others -> case (row, open) of
+    (Nil, _) -> finished-graphs others open done
+    (Cons (Name word) (Cons (Name title) more), _) | word == "def" -> do
+      g <-? started title more
+      finished-graphs others (Some g) (append (option/to-list open) done)
+    (Cons (Name word) (Cons (Name title) more), Some g) | word == "variant" -> do
+      values <-? numbers more
+      finished-graphs others (Some (with-variant title values g)) done
+    (_, Some g) -> do
+      next <-? statement g row
+      finished-graphs others (Some next) done
+    (_, None) -> Err "a definition has to start with def"
+
+with-variant: String -> List F32 -> Graph -> Graph
+with-variant title values g =
+  Graph { title = g.title, values = g.values, names = g.names, ugens = g.ugens, count = g.count, signals = g.signals, variants = append g.variants [(title, values)] }
+
+with-signal: String -> List Signal -> Graph -> Graph
+with-signal name found g =
+  Graph { title = g.title, values = g.values, names = g.names, ugens = g.ugens, count = g.count, signals = (name, found) : g.signals, variants = g.variants }
+
+-- | The definition's name and controls.
+started: String -> List Token -> Result String Graph
+started title row = do
+  (controls, is-read) <-? controls-in row []
+  let values = concat-map (\(_, xs) -> xs) controls
+  let bare = Graph { title, values, names = positions controls 0, ugens = [], count = 0, signals = [], variants = [] }
+  let (g, outputs) = add bare "Control" 1 0 [] (length-nat values)
+  Ok (if is-read && not (is-empty values) then name-controls controls outputs g else bare)
+
+positions: List (String, List F32) -> Nat -> List (String, Nat)
+positions controls first = case controls of
+  Nil -> []
+  Cons (name, values) others -> (name, first) : positions others (first + length-nat values)
+
+name-controls: List (String, List F32) -> List Signal -> Graph -> Graph
+name-controls controls outputs g = case controls of
+  Nil -> g
+  Cons (name, values) others ->
+    let count = length-nat values in
+    name-controls others (list/drop count outputs) (with-signal name (list/take count outputs) g)
+
+#[diverges]
+controls-in: List Token -> List (String, List F32) -> Result String (List (String, List F32), Bool)
+controls-in row found = case row of
+  Nil -> Ok (reverse found, True)
+  Cons (Name word) Nil | word == "unread" -> Ok (reverse found, False)
+  Cons (Symbol _) others -> controls-in others found
+  Cons (Name name) (Cons (Symbol s) others) | s == "=" -> do
+    (values, left) <-? values-of others
+    controls-in left ((name, values) : found)
+  _ -> Err "a control needs a name and a default"
+
+#[diverges]
+values-of: List Token -> Result String (List F32, List Token)
+values-of row = case row of
+  Cons (Symbol s) others | s == "[" ->
+    let (inside, left) = list/break is-closing others in do
+      values <-? numbers inside
+      Ok (values, list/drop 1 left)
+  Cons (Symbol s) (Cons (Numeral x) others) | s == "-" -> Ok ([f64-to-f32 (neg-f64 x)], others)
+  Cons (Numeral x) others -> Ok ([f64-to-f32 x], others)
+  _ -> Err "a control's default has to be a number, or a list of them"
+
+is-closing: Token -> Bool
+is-closing token = case token of
+  Symbol s -> s == "]" || s == ")"
+  _ -> False
+
+-- | Numbers with anything between them.
+numbers: List Token -> Result String (List F32)
+numbers row = case row of
+  Nil -> Ok []
+  Cons (Symbol s) (Cons (Numeral x) others) | s == "-" -> do
+    more <-? numbers others
+    Ok (f64-to-f32 (neg-f64 x) : more)
+  Cons (Numeral x) others -> do
+    more <-? numbers others
+    Ok (f64-to-f32 x : more)
+  Cons (Symbol _) others -> numbers others
+  Cons (Name name) _ -> Err (string/concat "this isn't a number: " name)
+
+statement: Graph -> List Token -> Result String Graph
+statement g row = case row of
+  Cons (Name name) (Cons (Symbol s) others) | s == "=" -> do
+    (found, next, left) <-? expression g others
+    if is-empty left then Ok (with-signal name found next) else Err (string/concat "too much after the value of " name)
+  _ -> do
+    (_, next, left) <-? expression g row
+    if is-empty left then Ok next else Err "too much on a line"
+
+-- | A value, with a graph that has the units for it, and the rest of the line.
+#[diverges]
+expression: Graph -> List Token -> Result String (List Signal, Graph, List Token)
+expression g row = do
+  (found, next, left) <-? term g row
+  operators found next left
+
+#[diverges]
+operators: List Signal -> Graph -> List Token -> Result String (List Signal, Graph, List Token)
+operators a g row = case row of
+  Cons (Symbol s) others -> case number-of s binary of
+    None -> Ok (a, g, row)
+    Some special -> do
+      (b, next, left) <-? term g others
+      (found, last) <-? operator next "BinaryOpUGen" special (append a b)
+      operators found last left
+  _ -> Ok (a, g, row)
+
+-- | A unit for an operator runs at the fastest rate of its inputs.
+operator: Graph -> String -> I64 -> List Signal -> Result String (List Signal, Graph)
+operator g kind special inputs =
+  if length-nat inputs == (if kind == "UnaryOpUGen" then 1 else 2) then
+    case add g kind (foldl fastest 0 inputs) special inputs 1 of
+      (next, found) -> Ok (found, next)
+  else Err "an operator takes one signal on each side"
+
+fastest: Nat -> Signal -> Nat
+fastest rate signal = case signal of
+  Constant _ -> rate
+  Wire _ _ other -> if other > rate then other else rate
+
+number-of: String -> List (String, I64) -> Option I64
+number-of name table = case table of
+  Nil -> None
+  Cons (key, n) others -> if key == name then Some n else number-of name others
+
+binary: List (String, I64)
+binary = [
+  ("+", 0), ("-", 1), ("*", 2), ("/", 4), ("%", 5), ("==", 6), ("!=", 7), ("<", 8), (">", 9),
+  ("<=", 10), (">=", 11), ("min", 12), ("max", 13), ("**", 25)]
+
+unary: List (String, I64)
+unary = [("neg", 0), ("abs", 5), ("midicps", 17), ("tanh", 36), ("distort", 42), ("softclip", 43)]
+
+rates: List (String, I64)
+rates = [("ir", 0), ("kr", 1), ("ar", 2), ("dr", 3)]
+
+#[diverges]
+term: Graph -> List Token -> Result String (List Signal, Graph, List Token)
+term g row = do
+  (found, next, left) <-? single g row
+  case left of
+    Cons (Symbol s) (Cons (Numeral n) (Cons _ others)) | s == "[" ->
+      Ok (list/take 1 (list/drop (whole n) found), next, others)
+    _ -> Ok (found, next, left)
+
+#[diverges]
+single: Graph -> List Token -> Result String (List Signal, Graph, List Token)
+single g row = case row of
+  Cons (Numeral x) others -> Ok ([Constant (f64-to-f32 x)], g, others)
+  Cons (Symbol s) (Cons (Numeral x) others) | s == "-" -> Ok ([Constant (f64-to-f32 (neg-f64 x))], g, others)
+  Cons (Symbol s) (Cons (Name n) others) | s == "-" && n == "inf" -> Ok ([Constant (f32-from-bits 4286578688)], g, others)
+  Cons (Symbol s) others | s == "(" || s == "[" -> inputs-of g others []
+  Cons (Name n) others | n == "inf" -> Ok ([Constant (f32-from-bits 2139095040)], g, others)
+  Cons (Name kind) (Cons (Symbol dot) (Cons (Name rate) others)) | dot == "." -> case number-of rate rates of
+    None -> Err (string/concat "there is no rate " rate)
+    Some r ->
+      let
+        (outputs, a) = option-after "/" (if string-ends-with "Out" kind then 0 else 1) others
+        (special, b) = option-after "@" 0 a
+      in do
+        (inputs, next, left) <-? inputs-of g (list/drop 1 b) []
+        case add next kind (i64-to-nat r) (nat-to-i64 special) inputs outputs of
+          (last, found) -> Ok (found, last, left)
+  Cons (Name name) (Cons (Symbol s) others) | s == "(" -> do
+    (inputs, next, left) <-? inputs-of g others []
+    (found, last) <-? case (number-of name unary, number-of name binary) of
+      (Some special, _) -> operator next "UnaryOpUGen" special inputs
+      (_, Some special) -> operator next "BinaryOpUGen" special inputs
+      _ -> Err (string/concat "there is no function " name)
+    Ok (found, last, left)
+  Cons (Name name) others -> case signals-of name g.signals of
+    Some found -> Ok (found, g, others)
+    None -> Err (string/concat "nothing has the name " name)
+  _ -> Err "a value is missing"
+
+signals-of: String -> List (String, List Signal) -> Option (List Signal)
+signals-of name table = case table of
+  Nil -> None
+  Cons (key, found) others -> if key == name then Some found else signals-of name others
+
+-- | A number after a sign, if the sign comes next.
+option-after: String -> Nat -> List Token -> (Nat, List Token)
+option-after sign otherwise row = case row of
+  Cons (Symbol s) (Cons (Numeral x) others) | s == sign -> (whole x, others)
+  _ -> (otherwise, row)
+
+-- | Values with commas between them, up to a bracket.
+#[diverges]
+inputs-of: Graph -> List Token -> List Signal -> Result String (List Signal, Graph, List Token)
+inputs-of g row found = case row of
+  Cons token others | is-closing token -> Ok (found, g, others)
+  Cons (Symbol s) others | s == "," -> inputs-of g others found
+  Nil -> Err "a bracket isn't closed"
+  _ -> do
+    (more, next, left) <-? expression g row
+    inputs-of next left (append found more)
+
+add: Graph -> String -> Nat -> I64 -> List Signal -> Nat -> (Graph, List Signal)
+add g kind rate special inputs outputs =
+  (Graph { title = g.title, values = g.values, names = g.names, ugens = Ugen { kind, rate, special, inputs, outputs } : g.ugens, count = g.count + 1, signals = g.signals, variants = g.variants },
+    list/map (\i -> Wire g.count i rate) (first-numbers outputs))
+
+first-numbers: Nat -> List Nat
+first-numbers n = if n == 0 then [] else append (first-numbers (n - 1)) [n - 1]
+
+whole: F64 -> Nat
+whole x = i64-to-nat (saturating-f64-to-i64 x)
+
+-- Writing
+
+to-u16: Nat -> U16
+to-u16 n = wrapping-u32-to-u16 (nat-to-u32 n)
+
+float: F32 -> Bytes
+float x = u32 BigEndian (f32-bits x)
+
+pascal: String -> Bytes
+pascal text =
+  let raw = string/to-bytes text
+  in build/concat [bytes/from-u8s [wrapping-i64-to-u8 (bytes/len-i64 raw)], raw]
+
+body: Nat -> Graph -> Bytes
+body version g =
+  let
+    -- Version 1 has 16 bits for each number, and version 2 has 32.
+    count = \n -> if version == 1 then u16 BigEndian (to-u16 n) else u32 BigEndian (nat-to-u32 n)
+    ugens = reverse g.ugens
+    constants = distinct (concat-map (\u -> constants-in u.inputs) ugens) []
+    source = \signal -> case signal of
+      Wire unit output _ -> build/concat [count unit, count output]
+      Constant x -> build/concat [if version == 1 then u16 BigEndian 65535 else u32 BigEndian 4294967295, count (place-of x constants 0)]
+    unit = \u -> build/concat [
+      pascal u.kind, bytes/from-u8s [wrapping-i64-to-u8 (nat-to-i64 u.rate)],
+      count (length-nat u.inputs), count u.outputs, u16 BigEndian (wrapping-i64-to-u16 u.special),
+      build/concat (list/map source u.inputs),
+      bytes/from-u8s (list/map (\_ -> wrapping-i64-to-u8 (nat-to-i64 u.rate)) (first-numbers u.outputs))]
+    variant = \(name, values) ->
+      build/concat [pascal (string/concat-all [g.title, ".", name]), build/concat (list/map float values)]
+  in build/concat [
+    pascal g.title,
+    count (length-nat constants), build/concat (list/map float constants),
+    count (length-nat g.values), build/concat (list/map float g.values),
+    count (length-nat g.names),
+    build/concat (list/map (\(name, place) -> build/concat [pascal name, count place]) g.names),
+    count (length-nat ugens), build/concat (list/map unit ugens),
+    u16 BigEndian (to-u16 (length-nat g.variants)), build/concat (list/map variant g.variants)]
+
+constants-in: List Signal -> List F32
+constants-in signals = case signals of
+  Nil -> []
+  Cons (Constant x) others -> x : constants-in others
+  Cons _ others -> constants-in others
+
+same-bits: F32 -> F32 -> Bool
+same-bits a b = eq-u32 (f32-bits a) (f32-bits b)
+
+distinct: List F32 -> List F32 -> List F32
+distinct xs found = case xs of
+  Nil -> reverse found
+  Cons x others -> distinct others (if any (same-bits x) found then found else x : found)
+
+place-of: F32 -> List F32 -> Nat -> Nat
+place-of x xs i = case xs of
+  Nil -> i
+  Cons y others -> if same-bits x y then i else place-of x others (i + 1)

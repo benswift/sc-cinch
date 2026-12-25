@@ -7,13 +7,14 @@
 import data/bytes as bytes
 import data/bytes/build as build
 import data/map as table
-import data/nat as nat
+import data/option as option
 import data/string as string
 import effect/test (Check, Pass, Fail)
 import effect/test/property (
   Gen, PropConfig, PropFailure, gen-bind, gen-list, gen-map, gen-nat, prop-check-with, prop-seed)
 import synthdef (UnitSpec, Audio, Scalar, Control, Demand, Output)
 import synthdef as synthdef
+import tests/harness/numbers (nat-to-u32)
 import tests/harness/random (first-seed, trials)
 import text/binary (u16, u32, BigEndian)
 import wiring (Wiring)
@@ -49,13 +50,10 @@ encoded constants sketches =
     short 0]
 
 long: Nat -> Bytes
-long n = u32 BigEndian (to-u32 n)
-
-to-u32: Nat -> U32
-to-u32 n = wrapping-i64-to-u32 (maybe 0 (\x -> x) (nat/checked-to-i64 n))
+long n = u32 BigEndian (nat-to-u32 n)
 
 short: Nat -> Bytes
-short n = u16 BigEndian (wrapping-u32-to-u16 (to-u32 n))
+short n = u16 BigEndian (wrapping-u32-to-u16 (nat-to-u32 n))
 
 -- | The unit and output that each wire comes from, as they are in a file.
 wires-from-constants: Nat -> List (U32, Nat)
@@ -70,13 +68,13 @@ units wires position sketches = case sketches of
   Cons sketch others ->
     let
       inputs = filter-map (\n -> pick n wires) sketch.reads
-      made = map (\n -> (to-u32 position, n)) (upto (length-nat sketch.rates))
+      made = map (\n -> (nat-to-u32 position, n)) (upto (length-nat sketch.rates))
       unit = build/concat [
         -- A control-rate unit can have outputs at any rate.
         bytes/from-u8s [1], string/to-bytes "U", bytes/from-u8s [1],
         long (length-nat inputs), long (length-nat sketch.rates), short 0,
         build/concat (map (\(from, n) -> build/concat [u32 BigEndian from, long n]) inputs),
-        bytes/from-u8s (map (\n -> wrapping-u32-to-u8 (to-u32 n)) sketch.rates)]
+        bytes/from-u8s (map (\n -> wrapping-u32-to-u8 (nat-to-u32 n)) sketch.rates)]
     in build/concat [unit, units (append wires made) (position + 1) others]
 
 -- | One of the wires, whatever the number.
