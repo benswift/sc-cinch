@@ -5,7 +5,8 @@
 -- segregated fit allocator (Masmano et al., 2004). Free chunks sit in lists by
 -- size: the first level is a power of two, the second divides it into sixteen.
 -- One bit for each list says whether it is empty, so finding a chunk is a bit
--- scan.
+-- scan. When there is none in the lists of chunks that are sure to fit, a few chunks of
+-- the list below are looked at one by one.
 --
 -- A chunk has a 16-byte header and a size that is a multiple of 64. The first
 -- header sits 16 bytes before a multiple of 64, so every block starts on a cache
@@ -69,6 +70,10 @@ previous-free c = offset c 24
 
 header-size: I64
 header-size = 16
+
+-- | How many chunks of one list are looked at in a row.
+most-looked-at: I64
+most-looked-at = 64
 
 chunk-size: Ptr Chunk -> Engine I64
 chunk-size c = do
@@ -177,14 +182,40 @@ start pool bytes = do
   poke (before end) chunk
   insert pool chunk size
 
--- | Ask for a block with room for `bytes`.
+-- | The first chunk with at least `wanted` bytes among the next `left` of a list, or
+-- null.
+#[decreases(left)]
+first-fit: Ptr Chunk -> I64 -> I64 -> Engine (Ptr Chunk)
+first-fit chunk wanted left =
+  if word/gt left 0 then
+    if is-null chunk then chunk
+    else do
+      size <- chunk-size chunk
+      next <- peek (next-free chunk)
+      if word/ge size wanted then chunk else first-fit next wanted (word/sub left 1)
+  else null ()
+
+-- | A free chunk of at least `wanted` bytes, or null.
+find-chunk: Ptr Pool -> I64 -> Engine (Ptr Chunk)
+find-chunk pool wanted = do
+  slot <- find-slot pool (slot-for (round-to-slot wanted))
+  if word/ge slot 0 then peek (head pool slot)
+    else do
+      below <- peek (head pool (slot-for wanted))
+      first-fit below wanted most-looked-at
+
+-- | Ask for a block with room for `bytes`. The number comes from C, where a size has no
+-- sign, so a negative one is enormous.
 take: Ptr Pool -> I64 -> Engine (Option Block)
 take pool bytes = do
-  let wanted = block-size-for bytes
-  slot <- find-slot pool (slot-for (round-to-slot wanted))
-  if word/lt slot 0 then None
+  free <- free-bytes pool
+  if word/lt bytes 0 || word/gt bytes free then None else take-chunk pool (block-size-for bytes)
+
+take-chunk: Ptr Pool -> I64 -> Engine (Option Block)
+take-chunk pool wanted = do
+  chunk <- find-chunk pool wanted
+  if is-null chunk then None
     else do
-      chunk <- peek (head pool slot)
       size <- chunk-size chunk
       remove pool chunk size
       let spare = word/sub size wanted
@@ -241,7 +272,7 @@ capacity p = do
 free-bytes: Ptr Pool -> Engine I64
 free-bytes pool = peek (free-total pool)
 
--- | A lower bound on the largest block that `take` can supply.
+-- | The largest block that `take` is sure to supply.
 largest-block: Ptr Pool -> Engine I64
 largest-block pool = do
   levels <- peek (first-level pool)
@@ -250,5 +281,17 @@ largest-block pool = do
       let level = word/highest-bit levels
       bits <- peek (second-level pool level)
       chunk <- peek (head pool (word/or (word/shl level 4) (word/highest-bit bits)))
-      size <- chunk-size chunk
+      size <- largest-of chunk 0 most-looked-at
       word/sub size header-size
+
+-- | The size of the largest among the next `left` chunks of a list, or `size`.
+#[decreases(left)]
+largest-of: Ptr Chunk -> I64 -> I64 -> Engine I64
+largest-of chunk size left =
+  if word/gt left 0 then
+    if is-null chunk then size
+    else do
+      this <- chunk-size chunk
+      next <- peek (next-free chunk)
+      largest-of next (word/max size this) (word/sub left 1)
+  else size

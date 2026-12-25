@@ -1,11 +1,14 @@
--- Random traffic through the pool. Every block is marked with a pattern that is
--- checked later, and the free space must always balance.
+-- The pool gives out all of its memory, but never more than it has. In random traffic,
+-- every block is marked with a pattern that is checked later, and the free space must
+-- always balance.
 
 import allocation as allocation
 import data/option
+import data/string as string
 import effect/test (Check, assert)
 import memory
 import pool
+import tests/harness/message (int)
 import tests/harness/random (advance, below, first-seed, trials)
 import word as word
 
@@ -84,8 +87,7 @@ step pool table seed = do
       case grant of
         None -> do
           largest <- largest-block pool
-          -- The search may pass over a chunk up to a sixteenth too small.
-          word/lt largest (word/add bytes (word/shr bytes 3))
+          word/lt largest bytes
         Some block -> do
           let p = adopt block
           let words = word/shr bytes 3
@@ -93,6 +95,24 @@ step pool table seed = do
           store table slot (address p)
           store table (word/add slot 1) bytes
           word/eq (word/and (address p) 63) 0
+
+-- | Whether the largest block can be had, and nothing larger.
+gives-largest: Ptr Pool -> Engine Bool
+gives-largest pool = do
+  largest <- largest-block pool
+  exact <- gives pool largest
+  more <- gives pool (word/add largest 1)
+  (exact || word/eq largest 0) && not more
+
+-- | Whether a block can be had. It goes back at once.
+gives: Ptr Pool -> I64 -> Engine Bool
+gives pool bytes = do
+  grant <- take pool bytes
+  case grant of
+    None -> False
+    Some block -> do
+      give pool block
+      True
 
 #[decreases(n)]
 run: Ptr Pool -> Ptr I64 -> I64 -> I64 -> I64 -> Engine Bool
@@ -103,7 +123,9 @@ run pool table whole seed n =
     used <- if is-time then held table slots 0 else 0
     free <- free-bytes pool
     let balanced = not is-time || word/eq whole (word/add free used)
-    if ok && balanced then run pool table whole (advance (advance (advance seed))) (word/sub n 1)
+    whole-piece <- if is-time then gives-largest pool else True
+    if ok && balanced && whole-piece then
+      run pool table whole (advance (advance (advance seed))) (word/sub n 1)
       else False
   else True
 
@@ -141,3 +163,28 @@ random-traffic () = do
   allocation/free pool
   allocation/free table
   assert "every block stays intact" ok
+
+-- | What an empty pool of some size gives.
+offers: I64 -> [IO, ..Engine] Check
+offers bytes = do
+  pool <- allocation/allocate bytes
+  clear pool bytes
+  start pool bytes
+  largest <- largest-block pool
+  free <- free-bytes pool
+  whole <- gives-largest pool
+  negative <- gives pool (word/sub 0 8589934592)
+  enormous <- gives pool 4611686018427387904
+  after <- free-bytes pool
+  allocation/free pool
+  assert (string/concat (int bytes) " bytes") (
+    whole && not negative && not enormous && word/eq free after && word/eq free (word/add largest 16)
+      && word/gt largest (word/sub bytes 4608))
+
+#[test]
+all-in-one-piece: Unit -> [IO, ..Engine] List Check
+all-in-one-piece () = do
+  smallest <- offers 8192
+  usual <- offers 8388608
+  odd <- offers 11010048
+  [smallest, usual, odd]

@@ -41,6 +41,19 @@ nodes-that-go () = sounds (with-options ["-n 4"] (score 2 0.1 (
   (0.0, [received "def quiet\nOut.ar(0, DC.ar(0.01))", "/s_new quiet 1000 0 0", "/s_new quiet 1001 0 0"])
     : list/map (\i -> (mul-f64 0.002 (number i), [fill "/n_free %" [int (word/add 999 i)], fill "/s_new quiet % 0 0" [int (word/add 1001 i)]])) (from-to 1 40))))
 
+-- | One block has nearly all of the real-time memory, so the first echo gets none.
+#[test]
+one-large-block: Unit -> [IO] Check
+one-large-block () = sounds (with-options ["-m 1024"] (score 2 0.05 [
+  (0.0, [received """
+    def large
+    LocalBuf.ir(1, 256000, MaxLocalBufs.ir(1))
+
+    def echo(out = 0)
+    Out.ar(out, DelayN.ar(Impulse.ar(100, 0), 1, 0.003))
+    """, "/s_new large 1000 0 0", "/s_new echo 1001 1 0"]),
+  (0.02, ["/n_free 1000", "/s_new echo 1002 1 0 out 1"])]))
+
 #[test]
 old-definitions: Unit -> [IO] Check
 old-definitions () = sounds (score 2 0.05 [(0.0, [in-version 1 tone, "/s_new tone 9 0 0"])])

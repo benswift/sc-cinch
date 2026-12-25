@@ -142,6 +142,7 @@ shouldn't or loses track of something.
 | `-N` when the disk fills up, or for a WAV or AIFF file of more than 4 GB | ends with status 0 and a damaged file | says why, and ends with status 1 |
 | `-N` with a file that it can't open, or an input file with more channels than there are buses for | crashes | says why, and ends with status 1 |
 | `/b_alloc` with a sample rate | ignored | used |
+| a unit that asks for more than 2 GB of real-time memory | can crash | the unit gets none, and says so as it does for less |
 | `Convolution` with a size that isn't a power of two | crashes | silent, and the plugin prints an error |
 | an FFT of 8 samples, or with a window of 8 | crashes | works |
 | `/notify` over TCP | all connections count as one client, which stays registered when they end | each connection is a client, and its ID is free again when it ends |

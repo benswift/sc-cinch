@@ -123,6 +123,12 @@ negative-sizes () = do
   says "FAILURE IN SERVER /b_alloc memory allocation failed" sound
 
 #[test]
+enormous-requests: Unit -> [IO] List Check
+enormous-requests () = all-of ["DelayN.ar(DC.ar(1), 40000, 0)", "LocalBuf.ir(1, 1000000000, MaxLocalBufs.ir(1))"] (\unit -> do
+  (sound, heard) <- play 1 [[one, received (fill "def greedy\n%" [unit]), "/s_new greedy 1000 0 0"], []]
+  [assert-eq unit "1 1" heard, says "alloc failed" sound])
+
+#[test]
 argument-types: Unit -> [IO] List Check
 argument-types () = do
   (sound, heard) <- play 1 [[one, two], ["/n_free x"]]
