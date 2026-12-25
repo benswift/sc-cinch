@@ -103,7 +103,7 @@ set-offset w elapsed pace =
 
 -- | Compute a period of sound. The inputs and outputs are arrays of addresses, one
 -- for each channel. Any frames after the last whole block are silent. The driver
--- says when the period starts and how long it takes, in seconds since the program
+-- says when the period will be heard and how long it takes, in seconds since the program
 -- started, by the clock that clients use for the times of bundles. Returns whether there
 -- is news for the control side.
 period: Ptr World -> Ptr (Ptr F32) -> Ptr (Ptr F32) -> I64 -> F64 -> F64 -> Engine Bool

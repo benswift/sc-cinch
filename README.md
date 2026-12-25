@@ -149,6 +149,7 @@ next few seconds, because JACK's estimate of when each period begins has to sett
 again. `scsynth` is accurate again within a second.
 
 A definition can still crash a plugin by giving a unit too few inputs, because
+| starting without `SC_JACK_DEFAULT_OUTPUTS` and `SC_JACK_DEFAULT_INPUTS` | connected to nothing | connected to the sound card |
 plugins don't say how many they expect.
 
 In a score, `DiskOut` can lose samples, as it does in `scsynth`. It writes from a thread

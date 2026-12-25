@@ -23,14 +23,14 @@ import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins
 import tests/harness/system (
   byte-at, each, give-up, lenient, now, own-folder, own-number, piece, quoted, read, read-text, setting, shell, sleep, write)
 import text/binary (u32, u64, BigEndian)
-import text/scan (join, string-contains, string-split-on, string-starts-with)
+import text/scan (join, string-contains, string-split-on, string-starts-with, string-words)
 import word as word
 
 export Server, Pair, run-in, with-pair, with-pair-in, with-ours, with-timed-pair, with-both
 export another, another-at, another-over-tcp, disconnect, Protocol (..), Arrival (..), packet-within, send-bytes, sized
 export Setup (..), setup, with-one, with-exact-card, with-successors, until-the-end
 export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
-export printed, skip-printed, until-printed, quit, is-running, process-of, folder-of, name-of, port-text
+export printed, skip-printed, until-printed, line-with, quit, is-running, process-of, connections, folder-of, name-of, port-text
 
 foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
 foreign import ccall "close" c-close: I32 -> [IO] I32
@@ -42,6 +42,8 @@ data Server = {
   name: String,
   -- | Where it writes a file that has no folder in its name.
   folder: String,
+  -- | The sound card's name in JACK.
+  card: String,
   child: Child,
   line: Line,
   host: String,
@@ -149,9 +151,10 @@ until-the-end signal = do
   number <- own-number
   fill "setpriv --pdeathsig % sh -c '[ \"$PPID\" = \"$0\" ] && exec \"$@\"' %" [signal, int number]
 
+-- | Nothing is connected to a server, unless a test asks for it.
 environment: String -> String
 environment name = fill
-  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:%"
+  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 SC_JACK_DEFAULT_OUTPUTS= SC_JACK_DEFAULT_INPUTS= JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:%"
   [name, libraries]
 
 -- | How to start a sound card and its servers.
@@ -245,7 +248,7 @@ start-server folder place card program how = do
   let inside = string/concat-all [folder, "/", name]
   let seen = string/concat inside ".seen"
   write seen (string/to-bytes "0")
-  Server { name, folder = inside, child, line, host = how.host, port, seen }
+  Server { name, folder = inside, card, child, line, host = how.host, port, seen }
 
 packets-from: String -> [IO] Line
 packets-from host = do
@@ -362,6 +365,22 @@ process-of server = do
   number <- must-work "find a server's process" found
   string/from-u64 number
 
+-- | What each of a server's ports is connected to, such as "in_1 system:capture_1".
+connections: Server -> [IO] List String
+connections server = do
+  start <- places
+  let own-name = if server.name == title Theirs then "SuperCollider" else server.name
+  (_, text) <- shell (string/concat start (fill "% $jack/bin/jack_lsp -c %: 2>/dev/null" [environment server.card, own-name]))
+  wires "" (string-split-on "\n" text)
+
+-- | A line for each port, and indented ones for what it's connected to.
+wires: String -> List String -> List String
+wires port lines = case lines of
+  Nil -> []
+  Cons line others ->
+    if string-starts-with " " line then join " " (port : string-words line) : wires port others
+    else wires (join ":" (list/drop 1 (string-split-on ":" line))) others
+
 -- | Both servers with some options, on one sound card.
 with-pair: forall a. String -> (Pair -> [IO] a) -> [IO] a
 with-pair options body = with-both (setup 64 "" options) body
@@ -410,15 +429,16 @@ with-one how program body = in-a-place (\place folder -> do
   alone (stop-card card)
   result)
 
--- | sccinch on the sound card of tests/native/card.cpp, which plays so many frames in a
--- second and has an exact clock.
-with-exact-card: forall a. Nat -> Protocol -> (Server -> [IO] a) -> [IO] a
-with-exact-card rate protocol body = in-a-place (\place folder -> on-exact-card folder place rate protocol body)
+-- | A server on the sound card of tests/native/card.cpp, which has an exact clock. The
+-- variables are for the card.
+with-exact-card: forall a. Program -> String -> Protocol -> (Server -> [IO] a) -> [IO] a
+with-exact-card program variables protocol body =
+  in-a-place (\place folder -> on-exact-card folder place program variables protocol body)
 
-on-exact-card: forall a. String -> Nat -> Nat -> Protocol -> (Server -> [IO] a) -> [IO] a
-on-exact-card folder place rate protocol body = do
-  let variables = fill "LD_LIBRARY_PATH=$root/.work/card CARD_RATE=%" [string/from-nat rate]
-  started <- start-server folder place "none" Ours (Setup { ..setup 64 variables "", protocol })
+on-exact-card: forall a. String -> Nat -> Program -> String -> Protocol -> (Server -> [IO] a) -> [IO] a
+on-exact-card folder place program variables protocol body = do
+  let before-server = fill "LD_LIBRARY_PATH=$root/.work/card:% SC_JACK_DEFAULT_OUTPUTS=card %" [libraries, variables]
+  started <- start-server folder place "none" program (Setup { ..setup 64 before-server "", protocol })
   time <- now
   server <- wait-for (add-f64 time patience) started
   result <- body server
@@ -427,7 +447,7 @@ on-exact-card folder place rate protocol body = do
 
 -- | One server after another on the same TCP port.
 with-successors: forall a. List (Server -> [IO] a) -> [IO] List a
-with-successors bodies = in-a-place (\place folder -> each bodies (\body -> on-exact-card folder place 48000 Tcp body))
+with-successors bodies = in-a-place (\place folder -> each bodies (\body -> on-exact-card folder place Ours "" Tcp body))
 
 -- Talking
 
@@ -677,6 +697,26 @@ until-there server words latest before = do
       sleep 0.01
       until-there server words latest text
     else give-up (string/concat-all [server.name, " did not print \"", words, "\"\n", text])
+
+-- | The first line that a server has printed with some words in it, once there is one.
+line-with: Server -> String -> [IO] String
+line-with server words = do
+  time <- now
+  first-with server words (add-f64 time patience)
+
+#[diverges]
+first-with: Server -> String -> F64 -> [IO] String
+first-with server words latest = do
+  text <- read-text (string/concat server.folder ".log")
+  time <- now
+  -- What comes after the last line is half a line, or just that full stop.
+  case filter (string-contains words) (list/drop 1 (reverse (string-split-on "\n" (string/concat text ".")))) of
+    Cons line _ -> line
+    Nil ->
+      if fge-f64 time latest then give-up (string/concat-all [server.name, " did not print \"", words, "\"\n", text])
+      else do
+        sleep 0.01
+        first-with server words latest
 
 #[diverges]
 until-marked: Server -> String -> F64 -> String -> [IO] Unit

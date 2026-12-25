@@ -12,10 +12,11 @@ import tests/harness/message (encoded, fill, int)
 import tests/harness/numbers (upto)
 import tests/harness/pair (
   definitions, other-definition, reset, compared-at-once, same, same-until, together, sort-out)
+import tests/harness/program (Ours)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
-  Server, Setup, Pair, setup, with-pair, with-both, with-ours, another, another-at, bundle, send, tell, tell-at,
-  tell-together, ask, ask-once, replies, hear-until, quit, process-of, name-of)
+  Server, Setup, Pair, setup, with-pair, with-pair-in, with-both, with-one, with-ours, another, another-at, bundle, send,
+  tell, tell-at, tell-together, ask, ask-once, replies, hear-until, connections, quit, process-of, name-of)
 import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
 import word as word
@@ -435,6 +436,26 @@ addresses () = with-both (Setup { ..setup 64 "" "", host = "127.45.67.89" }) (\p
     heard <- replies server
     let addresses = concat-map (\line -> list/take 1 (string-words line)) heard
     assert-eq (string/concat (name-of server) " tells the first client too") "/n_go /n_end" (join " " addresses)))
+
+-- | These variables have the ports or the client to connect a server's ports to.
+#[test]
+connected-on-request: Unit -> [IO] List Check
+connected-on-request () = all-of [
+  ("SC_JACK_DEFAULT_OUTPUTS=system SC_JACK_DEFAULT_INPUTS=system", to-the-card),
+  ("SC_JACK_DEFAULT_OUTPUTS=system:playback_2,system:playback_1", "out_1 system:playback_2, out_2 system:playback_1"),
+  ("SC_JACK_DEFAULT_OUTPUTS=nobody SC_JACK_DEFAULT_INPUTS=nobody:out", "")
+  ] (\(variables, expected) -> with-pair-in variables "" (\pair -> each (pair-of pair) (\server -> do
+    found <- connections server
+    assert-eq (fill "% with %" [name-of server, variables]) expected (join ", " found))))
+
+to-the-card: String
+to-the-card = "in_1 system:capture_1, in_2 system:capture_2, out_1 system:playback_1, out_2 system:playback_2"
+
+#[test]
+connected-by-itself: Unit -> [IO] Check
+connected-by-itself () = with-one (setup 64 "env -u SC_JACK_DEFAULT_OUTPUTS -u SC_JACK_DEFAULT_INPUTS" "") Ours (\ours -> do
+  found <- connections ours
+  assert-eq "without those variables" to-the-card (join ", " found))
 
 errors-turned-off: Pair -> [IO] List Check
 errors-turned-off pair = do

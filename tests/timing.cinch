@@ -5,12 +5,13 @@ import data/string as string
 import effect/test (Check, Pass, Fail, assert, assert-eq)
 import tests/harness/definition (received)
 import tests/harness/message (fill, int, real)
-import tests/harness/numbers (from-to, nat-to-i64, number, upto)
+import tests/harness/numbers (from-to, number, upto)
 import tests/harness/pair (reset)
-import tests/harness/sound (Sound, frames, sample, sound-file)
+import tests/harness/program (Program, Theirs, Ours)
 import tests/harness/servers (
-  Server, Pair, Udp, with-exact-card, with-timed-pair, tell, tell-at, ask, replies, hear-until, printed, folder-of, name-of)
-import tests/harness/system (all-of, each, give-up, keeping-up, shortest-of, sleep, today)
+  Server, Pair, Udp, with-exact-card, with-pair-in, with-timed-pair, tell, tell-at, ask, replies, hear-until, printed,
+  line-with, folder-of, name-of)
+import tests/harness/system (all-of, each, give-up, keeping-up, read-text, shortest-of, sleep, today)
 import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
 
@@ -80,7 +81,7 @@ whole-line server before = do
 is-late: F64 -> List String -> Bool
 is-late most words = case words of
   ["late", number] ->
-    let x = f64-from-decimal (string/to-bytes number)
+    let x = seconds-in number
     in fgt-f64 x 0.5 && flt-f64 x most && (case string-split-on "." number of
       [_, digits] -> string/byte-length digits == 9
       _ -> False)
@@ -90,7 +91,7 @@ is-late most words = case words of
 -- question, a synth that ends by itself after 50 ms, and the end of a job for its helper.
 #[test]
 news-comes-at-once: Unit -> [IO] List Check
-news-comes-at-once () = with-exact-card 48000 Udp (\ours -> do
+news-comes-at-once () = with-exact-card Ours "" Udp (\ours -> do
   _ <- ask ours ["/notify 1", "/b_alloc 0 200000 1", received "def short\nLine.kr(0, 0, 0.05, 2)\n"]
   each [
     ("/c_get 0", "/c_set 0 ", 0.0),
@@ -104,38 +105,50 @@ news-comes-at-once () = with-exact-card 48000 Udp (\ours -> do
       sub-f64 (sub-f64 end start) due)
     assert (fill "% is % s late at best" [news, real time]) (flt-f64 time 0.04)))
 
--- | Each click is at its time to the nearest sample, however late the engine is told to
--- compute it. In the last half sample of a block it's up to a sample early, as in scsynth.
+-- | Each click is heard at its time to the nearest sample, however long the sound card takes
+-- to play it, and however late the engine is told to compute it. In the last half sample of a
+-- block it's up to a sample early, as in scsynth.
 #[test]
-bundles-start-on-the-right-sample: Unit -> [IO] Check
-bundles-start-on-the-right-sample () = clicks-on-card 48000
+clicks-are-heard-on-time: Unit -> [IO] Check
+clicks-are-heard-on-time () = clicks-on-card Ours "CARD_LATENCY=4800" 48000.0 (-1.2) 0.7
 
 -- | The same on a card that isn't as fast as it says.
 #[test]
-bundles-follow-the-sound-card: Unit -> [IO] Check
-bundles-follow-the-sound-card () = clicks-on-card 44100
+clicks-follow-the-sound-card: Unit -> [IO] Check
+clicks-follow-the-sound-card () = clicks-on-card Ours "CARD_LATENCY=480 CARD_RATE=44100" 44100.0 (-1.2) 0.7
 
-clicks-on-card: Nat -> [IO] Check
-clicks-on-card rate = with-exact-card rate Udp (\ours -> do
-  _ <- ask ours ["/notify 1", received """
+-- | scsynth finds out by itself when periods start. On this card it begins a whole one early,
+-- which is 512 samples, and takes half a minute to come closer.
+#[test]
+clicks-from-scsynth: Unit -> [IO] Check
+clicks-from-scsynth () = clicks-on-card Theirs "CARD_LATENCY=4800" 48000.0 (-600.0) 300.0
+
+-- | JACK tells both how long it takes until a period is heard.
+#[test]
+latency-from-jack: Unit -> [IO] Check
+latency-from-jack () = with-pair-in "SC_JACK_DEFAULT_OUTPUTS=system" "" (\(theirs, ours) -> do
+  a <- line-with theirs "max output latency"
+  b <- line-with ours "a period is heard"
+  assert-eq "milliseconds" (milliseconds a) (milliseconds b))
+
+-- | The word before "ms".
+milliseconds: String -> String
+milliseconds line = case list/break (\word -> word == "ms") (string-words line) of
+  (before, _) -> join " " (list/take 1 (reverse before))
+
+-- | Check how many samples late each of 60 clicks is heard.
+clicks-on-card: Program -> String -> F64 -> F64 -> F64 -> [IO] Check
+clicks-on-card program variables rate least most = with-exact-card program variables Udp (\server -> do
+  _ <- ask server ["/notify 1", received """
     def click
-    OffsetOut.ar(8, Impulse.ar(0, 0))
-    Line.kr(0, 0, 0.01, 2)
-
-    def tape
-    RecordBuf.ar(0, 0, 1, 0, 1, 0, 1, 2, In.ar(8))
+    OffsetOut.ar(0, Impulse.ar(0, 0))
+    Line.kr(0, 0, 0.05, 2)
     """]
-  let times = list/map after (upto 60)
-  places <- keeping-up "bundles that come in time" (\seconds -> recorded-clicks ours seconds times)
-  let errors = list/sort-by in-order (list/zip-with (\place time -> sub-f64 place (mul-f64 time (number (nat-to-i64 rate)))) places times)
-  let shown = join " " (list/map real errors)
-  -- The tape starts with the block that has the first time in it. The engine compares two
-  -- clocks, which can be wrong by 0.2 samples.
-  case (errors, reverse errors) of
-    (Cons low _, Cons high _) | length-nat places == 60 ->
-      if fgt-f64 low -1.2 && flt-f64 high 64.7 && flt-f64 (sub-f64 high low) 1.9 then Pass "every click is in its place"
-      else Fail "how many samples late each click is" shown
-    _ -> Fail "60 clicks" shown)
+  late <- keeping-up "bundles that come in time" (play-clicks server (list/map after (upto 60)))
+  let samples = list/map (mul-f64 rate) late
+  let shown = join " " (list/map real samples)
+  if length-nat late == 60 && all (\n -> fgt-f64 n least && flt-f64 n most) samples then Pass "every click is in its place"
+    else Fail "how many samples late each of 60 clicks is" shown)
 
 -- | When the clicks come: 5 to 20 ms apart, and never the same twice.
 after: I64 -> F64
@@ -144,30 +157,24 @@ after i =
       part = \x -> sub-f64 x (number (saturating-f64-to-i64 x))
   in foldl (\sum n -> add-f64 sum (add-f64 0.005 (mul-f64 0.015 (part (turn n))))) 0.0 (from-to 0 (word/add i 1))
 
-in-order: F64 -> F64 -> Ordering
-in-order a b = if flt-f64 a b then LT else if flt-f64 b a then GT else EQ
-
--- | Start a recording in some seconds and make a synth click at each time after that. Returns
--- where the clicks are in the recording, unless some of them may have come too late.
-recorded-clicks: Server -> F64 -> List F64 -> [IO] Option (List F64)
-recorded-clicks ours seconds times = do
-  _ <- ask ours ["/clearSched", "/g_freeAll 0", "/b_alloc 0 48000 1"]
+-- | Play a click at each time after some seconds have gone by. Returns how late each was heard,
+-- unless some of them may have come too late.
+play-clicks: Server -> List F64 -> F64 -> [IO] Option (List F64)
+play-clicks server times seconds = do
+  _ <- ask server ["/clearSched", "/g_freeAll 0"]
   date <- today
   let start = add-f64 date seconds
-  tell-at ours start ["/s_new tape 1000 1 0"]
-  _ <- each (list/zip (from-to 1001 1061) times) (\(node, time) ->
-    tell-at ours (add-f64 start time) [fill "/s_new click % 0 0" [int node]])
-  _ <- replies ours
+  let due = list/map (add-f64 start) times
+  _ <- each (list/zip (from-to 1001 1061) due) (\(node, time) -> tell-at server time [fill "/s_new click % 0 0" [int node]])
+  _ <- replies server
   received-by <- today
-  if fge-f64 received-by start then None else do
-    _ <- hear-until "/n_end 1000 " ours
-    _ <- ask ours ["/b_write 0 clicks wav float"]
-    sound <- sound-file (string/concat (folder-of ours) "/clicks")
-    Some (list/map number (loud-ones sound 0 (frames sound) []))
+  -- An engine is up to 100 ms ahead of the sound, and scsynth another period.
+  if fge-f64 (add-f64 received-by 0.2) start then None else do
+    _ <- hear-until "/n_end 1060 " server
+    text <- read-text (string/concat (folder-of server) "/clicks")
+    -- Clicks from an earlier try can still be heard before that.
+    let heard = filter (flt-f64 (sub-f64 start 0.05)) (list/map seconds-in (string-words text))
+    Some (list/zip-with sub-f64 heard due)
 
--- | The numbers of the frames that aren't silent.
-#[decreases(count - i)]
-loud-ones: Sound -> I64 -> I64 -> List I64 -> List I64
-loud-ones sound i count found =
-  if word/lt i count then loud-ones sound (word/add i 1) count (if feq-f32 (sample sound i 0) 0.0 then found else i : found)
-  else reverse found
+seconds-in: String -> F64
+seconds-in text = f64-from-decimal (string/to-bytes text)

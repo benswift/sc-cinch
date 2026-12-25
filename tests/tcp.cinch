@@ -252,7 +252,7 @@ its-id heard = join "" (list/take 1 (list/drop 2 (string-words (join " " heard))
 -- program with a signal. JACK's library blocks that signal, so this doesn't use JACK.
 #[test]
 slow-readers: Unit -> [IO] List Check
-slow-readers () = with-exact-card 48000 Both (\ours -> do
+slow-readers () = with-exact-card Ours "" Both (\ours -> do
   _ <- ask ours ["/b_alloc 0 13000 1", "/b_gen 0 sine1 5 1", "/notify 1", "/g_new 100 0 0"]
   (room, first) <- waiting ours
   second <- leaving ours

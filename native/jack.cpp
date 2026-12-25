@@ -39,6 +39,13 @@ constexpr unsigned long kIsPhysical = 4;
 constexpr int kNoStartServer = 1;
 constexpr int kServerName = 4;
 
+enum class Way { capture, playback };
+
+// The shortest and the longest way from or to a sound card.
+struct Latency {
+    Frames least, most;
+};
+
 struct Library {
     Client* (*client_open)(const char*, int, int*, ...);
     int (*client_close)(Client*);
@@ -52,6 +59,9 @@ struct Library {
     const char* (*port_name)(const Port*);
     int (*set_process_callback)(Client*, int (*)(Frames, void*), void*);
     void (*on_shutdown)(Client*, void (*)(void*), void*);
+    int (*set_latency_callback)(Client*, void (*)(Way, void*), void*);
+    void (*port_get_latency_range)(Port*, Way, Latency*);
+    void (*port_set_latency_range)(Port*, Way, Latency*);
     int (*activate)(Client*);
     int (*deactivate)(Client*);
     const char** (*get_ports)(Client*, const char*, const char*, unsigned long);
@@ -64,6 +74,8 @@ World* world = nullptr;
 std::vector<Port*> input_ports, output_ports;
 std::vector<float*> inputs, outputs;
 std::atomic<bool> running { false };
+// How many frames are heard between the start of a period and its first frame.
+std::atomic<Frames> output_latency { 0 };
 // What wakes the control side (see src/bell.cinch).
 int bell = -1;
 
@@ -88,6 +100,9 @@ bool load_library()
         && find(library, "jack_port_name", jack.port_name)
         && find(library, "jack_set_process_callback", jack.set_process_callback)
         && find(library, "jack_on_shutdown", jack.on_shutdown)
+        && find(library, "jack_set_latency_callback", jack.set_latency_callback)
+        && find(library, "jack_port_get_latency_range", jack.port_get_latency_range)
+        && find(library, "jack_port_set_latency_range", jack.port_set_latency_range)
         && find(library, "jack_activate", jack.activate) && find(library, "jack_deactivate", jack.deactivate)
         && find(library, "jack_get_ports", jack.get_ports) && find(library, "jack_connect", jack.connect)
         && find(library, "jack_free", jack.free);
@@ -124,11 +139,34 @@ Period this_period(Frames frames)
     return { static_cast<double>(start) * 1e-6 + clock_difference(), static_cast<double>(length) * 1e-6 };
 }
 
+// JACK calls this on a thread of its own when a latency has changed. A program that asks for
+// that has to pass the latency on between its ports. Any input can be heard in any output.
+void latency_changed(Way way, void*)
+{
+    const bool is_playback = way == Way::playback;
+    Latency whole { UINT32_MAX, 0 };
+    for (Port* port : is_playback ? output_ports : input_ports) {
+        Latency latency {};
+        jack.port_get_latency_range(port, way, &latency);
+        whole = { std::min(whole.least, latency.least), std::max(whole.most, latency.most) };
+    }
+    whole.least = std::min(whole.least, whole.most);
+    for (Port* port : is_playback ? input_ports : output_ports) {
+        jack.port_set_latency_range(port, way, &whole);
+    }
+    if (is_playback && output_latency.exchange(whole.most) != whole.most) {
+        std::printf("sccinch: a period is heard %.1f ms after its start\n",
+            1e3 * whole.most / jack.get_sample_rate(client));
+    }
+}
+
 // JACK calls this on its audio thread, once for each period.
 int process(Frames frames, void*)
 {
     const double began = steady_seconds();
     const Period period = this_period(frames);
+    // The time of a bundle is when its sound should be heard.
+    const double heard = period.start + output_latency * period.length / frames;
     audio_thread_enter(world);
     for (size_t i = 0; i < inputs.size(); ++i) {
         inputs[i] = static_cast<float*>(jack.port_get_buffer(input_ports[i], frames));
@@ -136,8 +174,7 @@ int process(Frames frames, void*)
     for (size_t i = 0; i < outputs.size(); ++i) {
         outputs[i] = static_cast<float*>(jack.port_get_buffer(output_ports[i], frames));
     }
-    const int64_t news
-        = engine_period(world, inputs.data(), outputs.data(), frames, period.start, period.length);
+    const int64_t news = engine_period(world, inputs.data(), outputs.data(), frames, heard, period.length);
     engine_took(world, frames, steady_seconds() - began);
     if (news) {
         // This never waits.
@@ -242,6 +279,7 @@ int64_t driver_start(World* engine, int32_t its_bell)
     world = engine;
     bell = its_bell;
     jack.set_process_callback(client, process, nullptr);
+    jack.set_latency_callback(client, latency_changed, nullptr);
     jack.on_shutdown(
         client,
         [](void*) {
