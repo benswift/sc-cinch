@@ -133,6 +133,13 @@ Audio code doesn't use these, because they allocate:
 - an `Option` returned by a function with a declared effect. With `Foreign` it stays
   in registers.
 
+The control side uses ordinary lists, and they are its largest cost. A reply to `/b_getn`
+with 13,000 samples takes 2.0 ms there, and 0.18 ms in scsynth. Each sample goes through
+several lists on its way and uses seven heap blocks, and 70% of the time is spent on
+allocating and releasing. Writing the message into one `data/bytes-builder`, instead of
+joining the four bytes of each number, saved two blocks a sample and a quarter of the
+time.
+
 Allocating on a thread that C started can also corrupt the heap, because the generated
 code uses the main thread's heap ([#379](https://github.com/iand675/cinch/issues/379)).
 The program in that report crashed or hung in all of 60 runs here, and in none of 60

@@ -1,12 +1,12 @@
 -- Open Sound Control, as the server's commands use it.
 
 import data/bytes as bytes
-import data/bytes/build as build
-import data/list as list
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
 import data/string as string
 import reader (Input, Malformed, Unsupported)
 import reader as reader
-import text/binary (u32, u64, BigEndian)
+import word as word
 
 export Address (..), Argument (..), Message (..), Packet (..)
 export packet, messages, own-message, address-text, argument-data, truth, encode, encode-arguments
@@ -160,7 +160,8 @@ truth tag = if tag == 'T' then Some 1 else if tag == 'F' || tag == 'N' then Some
 -- | A message as it goes over the network.
 encode: String -> List Argument -> Bytes
 encode address arguments =
-  build/concat [padded (string/to-bytes address), encode-arguments arguments]
+  let start = add-text (builder/with-capacity 128) address
+  in builder/finish (add-arguments start arguments)
 
 -- | A message that no client sent.
 own-message: String -> List Argument -> Message
@@ -169,32 +170,58 @@ own-message name arguments =
 
 -- | The type tags and data of some arguments.
 encode-arguments: List Argument -> Bytes
-encode-arguments arguments =
-  build/concat (padded (string/to-bytes (string/concat-all ("," : map tag-of arguments))) : map data-of arguments)
+encode-arguments arguments = builder/finish (add-arguments (builder/with-capacity 128) arguments)
 
-tag-of: Argument -> String
+-- | What comes before the arguments has to be a multiple of four bytes.
+add-arguments: BytesBuilder %1 -> List Argument -> BytesBuilder
+add-arguments b arguments =
+  let (size, tagged) = builder/len (add-tags (builder/push-utf8-char b ',') arguments)
+  in add-data (add-zeros tagged (word/sub 4 (word/and size 3))) arguments
+
+add-tags: BytesBuilder %1 -> List Argument -> BytesBuilder
+add-tags b arguments = case arguments of
+  Nil -> b
+  Cons (Array items) others ->
+    let inside = add-tags (builder/push-utf8-char b '[') items
+    in add-tags (builder/push-utf8-char inside ']') others
+  Cons argument others -> add-tags (builder/push-utf8-char b (tag-of argument)) others
+
+tag-of: Argument -> Char
 tag-of argument = case argument of
-  Integer _ -> "i"
-  Number _ -> "f"
-  Precise _ -> "d"
-  Text _ -> "s"
-  Blob _ -> "b"
-  Array items -> string/concat-all ["[", string/concat-all (list/map tag-of items), "]"]
-  Other tag _ -> char-string tag
+  Integer _ -> 'i'
+  Number _ -> 'f'
+  Precise _ -> 'd'
+  Text _ -> 's'
+  Blob _ -> 'b'
+  Array _ -> '['
+  Other tag _ -> tag
 
-data-of: Argument -> Bytes
-data-of argument = case argument of
-  Integer x -> u32 BigEndian (wrapping-i32-to-u32 x)
-  Number x -> u32 BigEndian (f32-bits x)
-  Precise x -> u64 BigEndian (f64-bits x)
-  Text x -> padded (string/to-bytes x)
-  Blob x -> build/concat [u32 BigEndian (wrapping-i64-to-u32 (bytes/len-i64 x)), x, bytes/new (saturating-sub 4 (bytes/len x % 4) % 4)]
-  Array items -> build/concat (list/map data-of items)
-  Other _ content -> content
+add-data: BytesBuilder %1 -> List Argument -> BytesBuilder
+add-data b arguments = case arguments of
+  Nil -> b
+  Cons (Array items) others -> add-data (add-data b items) others
+  Cons argument others -> add-data (add-value b argument) others
+
+add-value: BytesBuilder %1 -> Argument -> BytesBuilder
+add-value b argument = case argument of
+  Integer x -> builder/push-u32-be b (wrapping-i32-to-u32 x)
+  Number x -> builder/push-u32-be b (f32-bits x)
+  Precise x -> builder/push-u64-be b (f64-bits x)
+  Text x -> add-text b x
+  Blob x ->
+    let size = bytes/len-i64 x
+    in add-zeros (builder/push-bytes (builder/push-u32-be b (wrapping-i64-to-u32 size)) x) (word/and (word/sub 0 size) 3)
+  Array _ -> b
+  Other _ content -> builder/push-bytes b content
 
 -- | A string's bytes, a zero, and zeros up to a multiple of four.
-padded: Bytes -> Bytes
-padded b = build/concat [b, bytes/new (saturating-sub 4 (bytes/len b % 4))]
+add-text: BytesBuilder %1 -> String -> BytesBuilder
+add-text b text =
+  let raw = string/to-bytes text
+  in add-zeros (builder/push-bytes b raw) (word/sub 4 (word/and (bytes/len-i64 raw) 3))
+
+add-zeros: BytesBuilder %1 -> I64 -> BytesBuilder
+add-zeros b count = builder/push-repeat b 0 count
 
 -- | A message's address, for reports about it.
 address-text: Message -> String
