@@ -24,7 +24,7 @@ outputs = [".work/sccinch", ".work/two-threads", ".work/inspect/inspect.so", ".w
 [tasks.test]
 description = "Run the Cinch tests and compare the engine with scsynth"
 depends = ["build"]
-run = ["sh tools/test.sh", "uv run --locked pytest"]
+run = "sh tools/test.sh"
 
 [tasks.search]
 description = "Look for new differences between the engine and scsynth"

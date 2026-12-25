@@ -22,7 +22,7 @@ export publish, observe
 -- effect declared here, every call that was not inlined would be followed by a test
 -- for whether a handler had suspended it. The price is that the compiler takes all
 -- `Foreign` labels to be the same one, so the control side declares its C functions
--- with `IO`, and tests/test_audio_path.py looks for anything else in the program.
+-- with `IO`, and tests/audio-path.cinch looks for anything else in the program.
 effects Engine = [Foreign AudioThread]
 
 opaque type AudioThread: Type

@@ -7,7 +7,7 @@ small program before relying on them with another revision.
 An audio thread has about a millisecond to compute each block of samples, and a
 late block is an audible click. Code on that thread can't wait for another thread,
 open a file or ask the operating system for memory. The compiler checks some of
-this, and `tests/test_audio_path.py` checks the rest in the machine code.
+this, and `tests/audio-path.cinch` checks the rest in the machine code.
 
 The control thread answers clients. It should take a few milliseconds at most,
 whatever else the server is doing.
@@ -119,7 +119,7 @@ were tried:
 | following calls in the machine code | finds every function that can run |
 
 The tests use the last two. Rendering 10 seconds has to use as many heap blocks as
-rendering 0.1 seconds, and `tests/test_audio_path.py` follows every call from the
+rendering 0.1 seconds, and `tests/audio-path.cinch` follows every call from the
 functions that C can call.
 
 Audio code doesn't use these, because they allocate:

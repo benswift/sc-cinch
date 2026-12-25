@@ -1,0 +1,244 @@
+-- What the audio thread can do, read from the machine code of the program.
+--
+-- Cinch's effects keep files and locks out of audio code. They say nothing about memory from
+-- the heap, about C functions behind another `Foreign` label, or about recursion that the
+-- compiler did not turn into a loop. This follows every direct call and jump from the
+-- functions that C calls on the audio thread, so it sees what the compiler really made.
+
+import data/char as char
+import data/list as list
+import data/map as map
+import data/map (Map)
+import data/option as option
+import data/string as string
+import effect/test (Check, assert, assert-eq)
+import tests/harness/message (fill, int)
+import tests/harness/numbers (nat-to-i64)
+import tests/harness/system (succeed)
+import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
+import word as word
+
+-- | The modules that can have code for the audio thread.
+modules: List String
+modules = string-words """
+  audio block callbacks event execute fourier held index lifecycle lookup memory nodes parcel
+  plugin pool record returns ring schedule state synth template tree word data/bool
+  data/machine
+  """
+
+-- | Calls into plugins, into the C library for copying and clearing, and into FFTW for
+-- transforms, which take no memory from the heap once they're planned.
+allowed: List String
+allowed = string-words """
+  unit_construct unit_calculate unit_destroy unit_command plugin_command stage_run
+  stage_clean_up memcpy memset memmove memcpy@plt memset@plt memmove@plt
+  fftwf_execute_dft_r2c@plt fftwf_execute_dft_c2r@plt
+  """
+
+data Function = {
+  name: String,
+  -- | Functions that return here, so this one's stack frame is still in use.
+  calls: List String,
+  -- | Functions that take this one's place on the stack.
+  jumps: List String,
+  -- | What it does that could go anywhere, or take any amount of stack.
+  unclear: List String,
+  -- | Bytes of stack, with the return address.
+  frame: I64
+}
+
+-- | Our functions, as `objdump` lists them.
+listing: [IO] String
+listing = succeed (fill
+  "objdump -d --no-show-raw-insn -w \"${SCCINCH:-.work/sccinch}\" | awk '/^[0-9a-f]+ </ { ours = $2 ~ /^<(engine_|(%)[.])/ } ours'"
+  [join "|" (list/map (\name -> join "[/]" (string-split-on "/" name)) modules)])
+
+-- Reading
+
+functions-in: String -> List Function
+functions-in text = concat-map function-in (string-split-on "\n\n" text)
+
+function-in: String -> List Function
+function-in text = case filter (\line -> line /= "") (string-split-on "\n" text) of
+  Nil -> []
+  Cons title body ->
+    let
+      name = string/concat-all (concat-map name-in (string-words title))
+      code = list/map (\line -> without-prefix (list/drop 1 (string-words line))) body
+      others = \names -> filter (\other -> other /= name) (list/nub names)
+    in [Function {
+      name,
+      calls = list/nub (concat-map (\c -> if is-call c then goal c else []) code),
+      jumps = others (concat-map (\c -> if is-jump c then goal c else []) code),
+      unclear = append (indirect code []) (concat-map odd-stack code),
+      frame = foldl (\sum c -> word/add sum (stack c)) 8 code
+    }]
+
+-- | An instruction can start with one of these, which don't change where it goes.
+without-prefix: List String -> List String
+without-prefix code = case code of
+  Cons first others | elem first ["notrack", "bnd"] -> others
+  _ -> code
+
+is-call: List String -> Bool
+is-call code = list/take 1 code == ["call"]
+
+is-jump: List String -> Bool
+is-jump code = any (string-starts-with "j") (list/take 1 code)
+
+-- | The function in `<name>` or `<name+0x1a>`.
+name-in: String -> List String
+name-in word =
+  if string-starts-with "<" word then list/take 1 (string-split-on "+0x" (string/concat-all (string-split-on ">" (string/concat-all (string-split-on ">:" (string/slice word 1 (string/length word)))))))
+  else []
+
+-- | Where a direct call or jump goes. An indirect one can have a name after it too, which is
+-- the place that it reads the address from.
+goal: List String -> List String
+goal code = case code of
+  Cons _ (Cons operand others) | not (string-starts-with "*" operand) -> concat-map name-in (list/take 1 others)
+  _ -> []
+
+-- | Calls and jumps through a pointer, apart from those to the branches of a `case`, whose
+-- addresses are in a table: `movslq (%rcx,%rax,4),%rax`, `add %rcx,%rax`, `jmp *%rax`.
+indirect: List (List String) -> List (List String) -> List String
+indirect code before = case code of
+  Nil -> []
+  Cons c others ->
+    let found = case c of
+          [_, operand] | (is-call c || is-jump c) && string-starts-with "*" operand ->
+            if is-jump c && uses-table (string/slice operand 1 (string/length operand)) (list/take 8 before) then [] else [join " " c]
+          Cons _ (Cons operand _) | (is-call c || is-jump c) && string-starts-with "*" operand -> [join " " c]
+          _ -> []
+    in append found (indirect others (c : before))
+
+uses-table: String -> List (List String) -> Bool
+uses-table register before =
+  let
+    into = string/concat "," register
+    is-sum = \c -> case c of
+          ["add", operands] -> string-ends-with into operands
+          _ -> False
+    is-load = \c -> case c of
+          ["movslq", operands] -> string-ends-with (string/concat ",4)" into) operands
+          _ -> False
+  in case list/break is-sum before of
+    (_, Cons _ earlier) -> any is-load earlier
+    _ -> False
+
+-- | How many bytes of stack an instruction takes. `add` with a negative number is shorter
+-- than `sub` for some sizes.
+stack: List String -> I64
+stack code = case code of
+  Cons "push" _ -> 8
+  ["sub", operands] | string-ends-with ",%rsp" operands -> word/max 0 (constant operands)
+  ["add", operands] | string-ends-with ",%rsp" operands -> word/max 0 (word/sub 0 (constant operands))
+  _ -> 0
+
+-- | The number in `$0x48,%rsp`.
+constant: String -> I64
+constant operands =
+  let digits = string-split-on "," operands
+  in case digits of
+    Cons number _ | string-starts-with "$0x" number ->
+      foldl (\n c -> word/add (word/mul n 16) (maybe 0 nat-to-i64 (char/hex-digit-value c))) 0 (string/unpack (string/slice number 3 (string/length number)))
+    _ -> 0
+
+-- | Other instructions that move the stack's end.
+odd-stack: List String -> List String
+odd-stack code = case code of
+  [name, operands] | string-ends-with "%rsp" operands ->
+    if elem name ["sub", "add"] && string-starts-with "$0x" operands then [] else [join " " code]
+  _ -> []
+
+-- Following
+
+-- | The names of every function of ours that can run, if some of them do.
+#[diverges]
+reachable: Map String Function -> List String -> List String -> List String
+reachable ours waiting found = case waiting of
+  Nil -> reverse found
+  Cons name others -> case map/lookup name ours of
+    Some f | not (elem name found) -> reachable ours (append (goes-to f) others) (name : found)
+    _ -> reachable ours others found
+
+-- | How much stack each function needs, with everything that it calls. A round of this gets
+-- one call deeper, so there's recursion if the numbers still grow after a round for every
+-- function.
+#[decreases(rounds)]
+deepest: List Function -> Map String I64 -> Nat -> Map String I64
+deepest functions known rounds =
+  if rounds == 0 then known
+  else
+    let after = map/from-pairs (list/map (\f -> (f.name, needs known f)) functions)
+    in if all (\f -> word/eq (depth known f.name) (depth after f.name)) functions then after else deepest functions after (rounds - 1)
+
+needs: Map String I64 -> Function -> I64
+needs known f =
+  let most = \names -> foldl (\n name -> word/max n (depth known name)) 0 names
+  in word/max (word/add f.frame (most f.calls)) (most f.jumps)
+
+depth: Map String I64 -> String -> I64
+depth known name = option/from 0 (map/lookup name known)
+
+goes-to: Function -> List String
+goes-to f = append f.calls f.jumps
+
+by-name: List Function -> Map String Function
+by-name functions = map/from-pairs (list/map (\f -> (f.name, f)) functions)
+
+-- | All of ours that can run, if some of them do.
+reached: List Function -> List String -> List Function
+reached functions roots =
+  let names = reachable (by-name functions) roots []
+  in filter (\f -> elem f.name names) functions
+
+-- | What is wrong with the code that some functions can reach. The limit for the stack is a
+-- small part of what a thread has.
+problems: List Function -> List String -> List String
+problems functions roots =
+  let
+    ours = by-name functions
+    found = reached functions roots
+    limits = deepest found map/empty (length-nat found + 1)
+    endless = filter (\f -> word/gt (needs limits f) (depth limits f.name)) found
+    strangers = \f -> filter (\name -> maybe True (\_ -> False) (map/lookup name ours) && not (elem name allowed)) (goes-to f)
+  in list/concat [
+    concat-map (\f -> list/map (\name -> fill "% uses %" [f.name, name]) (strangers f)) found,
+    concat-map (\f -> list/map (\code -> fill "% has %" [f.name, code]) f.unclear) found,
+    list/map (\f -> string/concat f.name " has no limit") endless,
+    concat-map (\name -> if word/lt (depth limits name) 4096 then [] else [fill "% takes % bytes of stack" [name, int (depth limits name)]]) roots]
+
+#[test]
+audio-thread: Unit -> [IO] List Check
+audio-thread () = do
+  text <- listing
+  let functions = functions-in text
+  let roots = filter (string-starts-with "engine_") (map/keys (by-name functions))
+  let used = list/nub (concat-map goes-to (reached functions roots))
+  [
+    -- The linker drops functions that nothing uses, and those would not be checked.
+    assert (join " " roots) (all (\name -> elem name roots) ["engine_period", "engine_done", "engine_print"]),
+    assert (join " " used) (all (\name -> elem name used) ["unit_construct", "unit_calculate", "unit_destroy"]),
+    assert-eq "problems" "" (join "\n" (problems functions roots))]
+
+-- | The check above looks for nothing, so make sure that it could find something.
+#[test]
+what-it-notices: Unit -> List Check
+what-it-notices () =
+  let
+    start = "0000000000001000 <engine_a>:\n 1000: push %rbp\n 1001: "
+    found = \code -> join "; " (problems (functions-in (string/concat start code)) ["engine_a"])
+    other = "\n\n0000000000002000 <word.b>:\n 2000: "
+  in [
+    assert-eq "nothing" "" (found "call 2000 <word.b>\n 1006: jmp 1001 <engine_a+0x1>\n\n0000000000002000 <word.b>:\n 2000: ret"),
+    assert-eq "a stranger" "word.b uses malloc@plt" (found (string/concat-all ["jne 2000 <word.b>", other, "call 3000 <malloc@plt>"])),
+    assert-eq "a pointer" "engine_a has call *(%rbx)" (found "call *(%rbx)"),
+    assert-eq "a pointer with a name" "engine_a has call *0x2f(%rip) # 3000 <b>" (found "call *0x2f(%rip) # 3000 <b>"),
+    assert-eq "a table" "" (found "movslq (%rcx,%rax,4),%rax\n 1005: add %rcx,%rax\n 1008: notrack jmp *%rax"),
+    assert-eq "another register" "engine_a has jmp *%rdx" (found "movslq (%rcx,%rax,4),%rax\n 1005: add %rcx,%rax\n 1008: jmp *%rdx"),
+    assert-eq "a big frame" "engine_a takes 4112 bytes of stack" (found "sub $0x1000,%rsp"),
+    assert-eq "two frames" "engine_a takes 4120 bytes of stack" (found (string/concat-all ["sub $0x800,%rsp\n 1002: call 2000 <word.b>", other, "add $0xfffffffffffff800,%rsp"])),
+    assert-eq "frames one after the other" "" (found (string/concat-all ["sub $0x800,%rsp\n 1002: jmp 2000 <word.b>", other, "sub $0x800,%rsp"])),
+    assert-eq "any amount" "engine_a has sub %rax,%rsp" (found "sub %rax,%rsp"),
+    assert-eq "recursion" "engine_a has no limit; word.b has no limit" (found (string/concat-all ["call 2000 <word.b>", other, "call 1000 <engine_a>"]))]
