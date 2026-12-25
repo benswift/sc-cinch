@@ -18,16 +18,13 @@ import tests/harness/random (advance, below)
 import tests/harness/score (score)
 import tests/harness/score as score
 import tests/harness/servers (
-  Server, Pair, with-pair, with-ours, tell, tell-together, ask, replies, hear-until, printed, quit, process-of,
+  Server, Pair, pair-of, with-pair, with-ours, tell, tell-together, ask, replies, hear-until, printed, quit, process-of,
   folder-of, name-of)
 import tests/harness/sound (Sound, sound-file, write-sound, frames, sample, samples-in)
 import tests/harness/system (
   all-of, each, give-up, keeping-up, now, own-folder, piece, quoted, read, read-text, sleep, succeed, write)
 import text/scan (join, string-contains, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
-
-pair-of: Pair -> List Server
-pair-of (theirs, ours) = [theirs, ours]
 
 -- Files to read
 

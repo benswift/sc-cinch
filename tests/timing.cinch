@@ -9,15 +9,11 @@ import tests/harness/numbers (from-to, number, upto)
 import tests/harness/pair (reset)
 import tests/harness/program (Program, Theirs, Ours)
 import tests/harness/servers (
-  Server, Setup, Cards, Pair, setup, on-jack, with-ours, with-both, with-one, tell, tell-at, ask, replies, hear-until,
+  Server, Setup, Cards, Pair, pair-of, setup, on-jack, with-ours, with-both, with-one, tell, tell-at, ask, replies, hear-until,
   printed, line-with, folder-of, name-of)
 import tests/harness/system (all-of, each, give-up, keeping-up, read-text, shortest-of, sleep, today)
 import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
-
-pair-of: Pair -> List Server
-pair-of pair = case pair of
-  (theirs, ours) -> [theirs, ours]
 
 -- | With long periods, JACK doesn't have to skip any when the computer is busy.
 #[test]

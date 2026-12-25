@@ -29,7 +29,7 @@ import tests/harness/system (
 import text/scan (join, string-contains, string-split-on, string-starts-with, string-words)
 import word as word
 
-export Server, Pair, run-in, with-pair, with-ours, with-both, with-one, with-successors
+export Server, Pair, pair-of, run-in, with-pair, with-ours, with-both, with-one, with-successors
 export another, another-at, another-over-tcp, disconnect, Protocol (..), Arrival (..), packet-within, send-bytes
 export Setup (..), Sound (..), setup, on-jack, until-the-end
 export send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
@@ -70,6 +70,9 @@ data Protocol
 
 -- | scsynth, and then sccinch.
 type Pair = (Server, Server)
+
+pair-of: Pair -> List Server
+pair-of (theirs, ours) = [theirs, ours]
 
 folder-of: Server -> String
 folder-of server = server.folder

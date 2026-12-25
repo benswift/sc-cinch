@@ -9,13 +9,10 @@ import tests/harness/message (fill)
 import tests/harness/numbers (from-to, number)
 import tests/harness/pair (forget, reset, compared, same, contrast, quiet-definition, loaded)
 import tests/harness/property (for-any, lists)
-import tests/harness/servers (Server, Pair, setup, with-pair, with-both, with-ours, ask)
+import tests/harness/servers (Server, Pair, pair-of, setup, with-pair, with-both, with-ours, ask)
 import tests/harness/sound (write-sound)
 import tests/harness/system (all-of, each, own-folder, quoted, succeed, write)
 import text/scan (join, string-split-on)
-
-pair-of: Pair -> List Server
-pair-of (theirs, ours) = [theirs, ours]
 
 -- | Write a file of definitions, and make the folder that it's in.
 write-definitions: String -> String -> [IO] Unit

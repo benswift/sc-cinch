@@ -15,16 +15,12 @@ import tests/harness/pair (
 import tests/harness/program (Ours, command)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
-  Server, Setup, Pair, setup, on-jack, with-pair, with-both, with-one, with-ours, another, another-at, send,
+  Server, Setup, Pair, pair-of, setup, on-jack, with-pair, with-both, with-one, with-ours, another, another-at, send,
   tell, tell-at, tell-together, ask, ask-once, replies, hear-until, line-with, connections, quit, unplug, until-ended,
   process-of, name-of)
 import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
 import word as word
-
-pair-of: Pair -> List Server
-pair-of pair = case pair of
-  (theirs, ours) -> [theirs, ours]
 
 -- | A label for a comparison that gives up if it fails.
 agrees: String -> Pair -> List (List String) -> [IO] Check
