@@ -19,6 +19,7 @@ import console as console
 import data/bytes as bytes
 import data/hash-map (HashMap)
 import data/hash-map as table
+import data/list (concat)
 import data/option as option
 import data/string as string
 import decimal as decimal
@@ -404,8 +405,8 @@ follow server errand next b = case next of
     console/print (reply/tree-text (label-of server) found)
     server
   ClearSynths -> do
-    found <- batch/ids b
-    cleared <- library/clear-up server.library (filter (\address -> address /= 0) found)
+    forgotten <- batch/labels b
+    cleared <- library/clear-up server.library forgotten
     let (library, change) = cleared
     clear-up server library change
   ClearAllSynths -> do
@@ -588,12 +589,12 @@ take-product server hand product = do
       conclude next hand.errand (append (map give (cat-options [product.swap, change.swap])) after) (done hand.errand hand.job)
 
 -- | Add the definitions that a job made.
-take-in: Server r -> List library/Definition -> [IO, Foreign r] (Server r, Change)
+take-in: Server r -> List (List Version) -> [IO, Foreign r] (Server r, Change)
 take-in server made =
   if is-empty made then (server, Change { swap = None, retired = [] })
   else do
     (library, change) <- library/add server.library made
-    let labels = foldl (\found v -> table/insert (address-of v) v.label found) server.labels (library/versions-of made)
+    let labels = foldl (\found v -> table/insert (address-of v) v.label found) server.labels (concat made)
     (Server { ..server, library, labels }, change)
 
 -- | Give the audio thread something that it has to swap for what it has.

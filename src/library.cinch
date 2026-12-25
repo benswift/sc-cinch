@@ -10,11 +10,13 @@ import abi/buffer as buffer
 import abi/types
 import abi/world as world
 import allocation as allocation
+import category/filterable as filterable
 import chore (Chore, Finding, Slow, slowly, pause)
 import chore as chore
 import compile as compile
 import data/list (concat)
 import data/map as table
+import data/option as option
 import data/string as string
 import files as files
 import lookup as lookup
@@ -39,27 +41,20 @@ import synthdef as synthdef
 import template as template
 import word as word
 
-export Library, Definition, Version (..), Product (..), Failure (..), Progress (..), Change (..)
-export start, begin, add, clear-up, clear-up-all, definition-count, versions-of, in-use, free, close-sounds
+export Library, Version (..), Product (..), Failure (..), Progress (..), Change (..)
+export start, begin, add, clear-up, clear-up-all, definition-count, in-use, free, close-sounds
 
 data Library = {
   world: Ptr World,
   state: Ptr State,
-  definitions: Map String Definition,
+  -- | Each definition, by the number of its name: the definition itself, and then its
+  -- variants. The map isn't balanced, but these numbers come in no order.
+  definitions: Map I64 (List Version),
+  -- | Everything that has a name, by the number of that. The first one is played.
+  namesakes: Map I64 (List Version),
   -- | The number of the last table of templates that went to the audio thread.
   edition: I64
 }
-
-data Definition = {
-  name: String,
-  -- | The number of the first table that it was in.
-  edition: I64,
-  -- | The definition itself, and then its variants.
-  versions: List Version
-}
-
-versions-of: List Definition -> List Version
-versions-of definitions = concat-map (\d -> d.versions) definitions
 
 -- | A definition as it is, or one of its variants. The name of a variant is like
 -- "bell.soft".
@@ -67,7 +62,11 @@ data Version = {
   label: Label,
   -- | The number that stands for the name.
   number: I64,
+  -- | The one for the name of the definition.
+  definition: I64,
   template: Ptr Template,
+  -- | The number of the first table that it was in.
+  edition: I64,
   -- | Whether clients hear that it has gone.
   is-announced: Bool
 }
@@ -76,8 +75,8 @@ data Version = {
 data Product = {
   -- | An order for the audio thread, and the memory that it swaps in.
   swap: Option (Order, Ptr Anything),
-  -- | Definitions to add to the library.
-  made: List Definition,
+  -- | Definitions to add to the library, each with its variants after it.
+  made: List (List Version),
   -- | What to print.
   notes: List String,
   failure: Option Failure,
@@ -124,11 +123,11 @@ no-sound i problem = Product {
 start: Ptr World -> Engine Library
 start w = do
   s <- state/of-world w
-  Library { world = w, state = s, definitions = table/empty, edition = 0 }
+  Library { world = w, state = s, definitions = table/empty, namesakes = table/empty, edition = 0 }
 
 -- | How many definitions there are. Each variant counts as one.
 definition-count: Library -> I64
-definition-count library = word/length-of (versions-of (table/values library.definitions))
+definition-count library = word/length-of (concat (table/values library.definitions))
 
 -- | How far a job has got. One that is waiting has the rest of the job in it.
 data Progress (r: Region)
@@ -225,7 +224,7 @@ define library contents notes = do
   Product { ..nothing, made = concat (results found), notes = append (errors found) notes }
 
 -- | A file with a definition that is no use gives none at all.
-compile-file: Library -> List SynthDef -> List Definition -> [IO, Slow, ..Engine] Result String (List Definition)
+compile-file: Library -> List SynthDef -> List (List Version) -> [IO, Slow, ..Engine] Result String (List (List Version))
 compile-file library definitions made = case definitions of
   Nil -> Ok (reverse made)
   Cons def others -> do
@@ -234,9 +233,9 @@ compile-file library definitions made = case definitions of
     case result of
       Ok versions -> do
         pause
-        compile-file library others (Definition { name, edition = 0, versions } : made)
+        compile-file library others (versions : made)
       Err problem -> do
-        free (versions-of made)
+        free (concat made)
         Err (string/concat-all ["cannot use SynthDef ", name, ": ", compile/problem-message problem])
 
 -- | Make a template for a definition and for each of its variants.
@@ -252,86 +251,105 @@ compile-versions library def wanted made = case wanted of
       Ok template -> compile-versions library def others (Version {
         label = reply/label-for name (synthdef/def-names def),
         number = names/number name,
+        definition = names/number (synthdef/def-name def),
         template,
+        edition = 0,
         is-announced = name == synthdef/def-name def
       } : made)
 
 -- | Add what a job has made. It can replace definitions that are here, and one new
 -- definition can replace another.
-add: Library -> List Definition -> [IO, ..Engine] (Library, Change)
+add: Library -> List (List Version) -> [IO, ..Engine] (Library, Change)
 add library made = do
   let edition = word/add library.edition 1
   loop/each made (relate edition)
-  let (definitions, retired) = foldl arrive (library.definitions, []) (map (\d -> Definition { ..d, edition }) made)
-  change library definitions retired
-
-arrive: (Map String Definition, List Version) -> Definition -> (Map String Definition, List Version)
-arrive (definitions, replaced) d =
-  let before = maybe [] (\old -> old.versions) (table/lookup d.name definitions)
-  in (table/insert d.name d definitions, append before replaced)
+  let (next, retired) = foldl arrive (library, []) (map (map (\v -> Version { ..v, edition })) made)
+  change next (concat retired)
 
 -- | Note in a definition's templates that they belong together.
-relate: I64 -> Definition -> Engine Unit
-relate edition d = case d.versions of
+relate: I64 -> List Version -> Engine Unit
+relate edition versions = case versions of
   Nil -> ()
-  Cons main _ -> loop/each d.versions (\v -> do
+  Cons main _ -> loop/each versions (\v -> do
     poke (template/whole v.template) main.template
     poke (template/edition v.template) edition)
 
--- | Remove some templates that the audio thread has been told to forget. One that is
--- not here any more has been replaced already.
-clear-up: Library -> List I64 -> [IO, ..Engine] (Library, Change)
-clear-up library templates =
-  let (kept, gone) = foldl part-with (table/values library.definitions, []) templates
-  in remove library kept gone
+arrive: (Library, List (List Version)) -> List Version -> (Library, List (List Version))
+arrive (library, retired) versions = case versions of
+  Nil -> (library, retired)
+  Cons main _ ->
+    let
+      before = at main.number library.definitions
+      -- In the other order the map would lose a name and get it back, and get less balanced.
+      namesakes = foldl give-up (foldl claim library.namesakes versions) before
+      definitions = table/insert main.number versions library.definitions
+    in (Library { ..library, definitions, namesakes }, before : retired)
 
--- | Remove the definition or the variant that a template is for. A definition takes its
--- variants with it. Clients hear about whichever it was.
-part-with: (List Definition, List Version) -> I64 -> (List Definition, List Version)
-part-with (definitions, gone) template =
-  let
-    is-it = \v -> address v.template == template
-    parts = map (split is-it) definitions
-  in (filter-map (\(left, _) -> left) parts, append gone (concat-map (\(_, leaving) -> leaving) parts))
+-- | Put a version among those with the same name. A definition comes first, and a variant
+-- after everything that was there before.
+claim: Map I64 (List Version) -> Version -> Map I64 (List Version)
+claim namesakes v =
+  let others = at v.number namesakes
+  in table/insert v.number (if v.number == v.definition then v : others else append others [v]) namesakes
 
--- | What is left of a definition, and what goes.
-split: (Version -> Bool) -> Definition -> (Option Definition, List Version)
-split is-it d = case d.versions of
-  Nil -> (None, [])
-  Cons main variants ->
-    if is-it main then (None, d.versions)
-    else
+give-up: Map I64 (List Version) -> Version -> Map I64 (List Version)
+give-up namesakes v = put v.number (without v (at v.number namesakes)) namesakes
+
+at: I64 -> Map I64 (List Version) -> List Version
+at number versions = option/from [] (table/lookup number versions)
+
+put: I64 -> List Version -> Map I64 (List Version) -> Map I64 (List Version)
+put number left versions = if is-empty left then table/delete number versions else table/insert number left versions
+
+without: Version -> List Version -> List Version
+without v versions = filter (\other -> address other.template /= address v.template) versions
+
+-- | Remove what the audio thread has been told to forget: the numbers of names, and the
+-- address of the template that had each. One that is not here any more has been replaced
+-- already.
+clear-up: Library -> List (I64, I64) -> [IO, ..Engine] (Library, Change)
+clear-up library forgotten =
+  let (left, gone) = foldl part-with (library, []) forgotten
+  in remove left (concat (reverse gone))
+
+-- | A definition takes its variants with it. Clients hear about whichever was forgotten.
+part-with: (Library, List (List Version)) -> (I64, I64) -> (Library, List (List Version))
+part-with (library, gone) (number, template) =
+  case filter (\v -> address v.template == template) (at number library.namesakes) of
+    Nil -> (library, gone)
+    Cons v _ ->
       let
-        left = filter (\v -> not (is-it v)) variants
-        leaving = map (\v -> Version { ..v, is-announced = True }) (filter is-it variants)
-      in (Some (Definition { ..d, versions = main : left }), leaving)
+        versions = at v.definition library.definitions
+        is-main = v.number == v.definition
+        leaving = if is-main then versions else [Version { ..v, is-announced = True }]
+        definitions = put v.definition (if is-main then [] else without v versions) library.definitions
+        namesakes = foldl give-up library.namesakes leaving
+      in (Library { ..library, definitions, namesakes }, leaving : gone)
 
 -- | Remove every definition that was in a table or in an earlier one. Clients don't
 -- hear about these.
 clear-up-all: Library -> I64 -> [IO, ..Engine] (Library, Change)
 clear-up-all library edition = do
-  let definitions = table/values library.definitions
-  let gone = versions-of (filter (\d -> d.edition <= edition) definitions)
-  remove library (filter (\d -> d.edition > edition) definitions) (map (\v -> Version { ..v, is-announced = False }) gone)
+  let gone = filter (\v -> v.edition <= edition) (concat (table/values library.definitions))
+  let newer = filterable/filter-map (\versions -> case filter (\v -> v.edition > edition) versions of
+    Nil -> None
+    left -> Some left)
+  let left = Library { ..library, definitions = newer library.definitions, namesakes = newer library.namesakes }
+  remove left (map (\v -> Version { ..v, is-announced = False }) gone)
 
-remove: Library -> List Definition -> List Version -> [IO, ..Engine] (Library, Change)
-remove library kept gone =
-  if is-empty gone then (library, Change { swap = None, retired = [] })
-    else change library (table/from-pairs (map (\d -> (d.name, d)) kept)) gone
+remove: Library -> List Version -> [IO, ..Engine] (Library, Change)
+remove library gone = if is-empty gone then (library, Change { swap = None, retired = [] }) else change library gone
 
--- | Make a table of the definitions as they are now for the audio thread.
-change: Library -> Map String Definition -> List Version -> [IO, ..Engine] (Library, Change)
-change library definitions retired = do
-  let all = versions-of (table/values definitions)
-  -- This keeps the first of two with the same name, and a definition beats a variant.
-  let ordered = append (filter (\v -> v.is-announced) all) (filter (\v -> not v.is-announced) all)
-  let versions = table/values (table/from-pairs (map (\v -> (v.number, v)) ordered))
-  let count = word/length-of versions
+-- | Make a table of the names as they are now for the audio thread.
+change: Library -> List Version -> [IO, ..Engine] (Library, Change)
+change library retired = do
+  let played = concat-map (\(number, versions) -> map (\v -> (number, address v.template)) (take 1 versions)) (table/to-list library.namesakes)
+  let count = word/length-of played
   let edition = word/add library.edition 1
   pairs <- allocation/allocate (word/mul count 16)
-  lookup/write (cast pairs) (map (\v -> (v.number, address v.template)) versions)
+  lookup/write (cast pairs) played
   let swap = Some (Order { ..order SwapTemplates count, other = edition }, pairs)
-  (Library { ..library, definitions, edition }, Change { swap, retired })
+  (Library { ..library, edition }, Change { swap, retired })
 
 -- | Whether there are still synths that use a template.
 in-use: Version -> Engine Bool

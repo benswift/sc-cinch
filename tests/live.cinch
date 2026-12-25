@@ -348,7 +348,8 @@ one-of-each = ["/s_new tone 1000 0 0", "/s_new tone.low 1001 0 0", "/s_new bare 
 definitions-that-go: Unit -> [IO] List Check
 definitions-that-go () = sharing (list/concat [
   list/map freeing ["tone", "tone.low", "tone tone", "tone.low tone", "tone tone.low", "bare unknown", "tone.loud"],
-  [same-names, removing, replacing True, replacing False, staying-away, like-a-variant [other-low, definitions], like-a-variant [definitions, other-low]]])
+  [same-names, removing, replacing True, replacing False, staying-away, like-a-variant [other-low, definitions], like-a-variant [definitions, other-low],
+    same-variants nests, same-variants (reverse nests)]])
 
 -- | A definition takes its variants with it, and a variant can go by itself.
 freeing: String -> Pair -> [IO] List Check
@@ -409,6 +410,28 @@ like-a-variant files pair = do
   after <- case pair of
     (_, ours) -> ask ours play
   append checks [assert "the variant is there again" (elem "/n_set 1000 freq 110.0" after)]
+
+-- | Two definitions that each have a variant called nest.a.b, and its value.
+nests: List (String, String, String)
+nests = [("nest", "def nest(freq = 0)\nvariant 'a.b'(1)", "1.0"), ("nest.a", "def 'nest.a'(freq = 0)\nvariant b(2)", "2.0")]
+
+-- | The one that came first is the one to play. In sccinch the other is still there after it,
+-- as the README says.
+same-variants: List (String, String, String) -> Pair -> [IO] List Check
+same-variants order pair = case (order, pair) of
+  ([(name, first, early), (_, second, late)], (_, ours)) -> do
+    let plays = \server value -> do
+          heard <- ask server ["/s_new nest.a.b 1000 0 0", "/s_get 1000 freq", "/n_free 1000"]
+          assert (fill "% plays the variant with %" [name-of server, value]) (elem (string/concat "/n_set 1000 freq " value) heard)
+    checks <- each (pair-of pair) (\server -> do
+      _ <- each [first, second] (\text -> ask server [received text])
+      check <- plays server early
+      _ <- ask server [string/concat "/d_free " name]
+      check)
+    check <- plays ours late
+    _ <- each (pair-of pair) (\server -> ask server ["/d_free nest nest.a"])
+    append checks [check]
+  _ -> []
 
 -- Clients
 

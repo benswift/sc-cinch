@@ -126,6 +126,7 @@ shouldn't or loses track of something.
 | `/b_alloc` with a negative number of frames and of channels | a buffer with a negative size | `/fail` |
 | `/d_loadDir` with a symbolic link to nowhere in the folder | the folder's definitions aren't loaded | the link is skipped |
 | a definition with the same name as a variant of another | the variant is lost | the variant can be used once the definition is freed |
+| two definitions with a variant of the same name | the newer variant is lost | the newer variant can be used once the older one is freed |
 | `/s_getn` with a negative count | a reply that can't be decoded | error |
 | `/b_allocRead` when there is nothing to read | the buffer goes on using memory that was freed | the buffer is empty |
 | `/b_read` to a frame after the buffer's end | the buffer's sample rate becomes 0 | nothing happens |
