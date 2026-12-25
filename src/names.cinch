@@ -1,0 +1,28 @@
+-- Numbers that stand for the names of definitions, controls and plugins' commands.
+--
+-- A number is a hash of the name, so the control side doesn't have to keep a table of
+-- names. Whatever order some names are in, their numbers are in none.
+
+import data/bytes as bytes
+import data/string as string
+import memory
+import outside as outside
+import word as word
+
+export number
+
+number: String -> I64
+number name = number-of (string/to-bytes name)
+
+number-of: Bytes -> I64
+number-of name =
+  let digest = bytes/sha256-bytes name in
+  if 8 <= bytes/len digest then word/and (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903
+  else 0
+
+number-at: I64 -> I64 -> [IO, ..Engine] I64
+number-at address size = do
+  name <- outside/bytes-at (Ptr address) size
+  number-of name
+
+foreign export ccall "name_number" number-at: I64 -> I64 -> [IO, ..Engine] I64

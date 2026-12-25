@@ -5,9 +5,9 @@ import abi/types
 import allocation as allocation
 import client (Client, nobody)
 import client as client
-import compile (name-number)
 import data/bytes as bytes
 import memory
+import names as names
 import order (Order, Item, At, Called)
 import parcel (Parcel)
 import parcel as parcel
@@ -80,7 +80,7 @@ write-records r orders one = case orders of
     poke (record/place r) o.place
     poke (record/other r) o.other
     poke (record/count r) (entries o)
-    poke (record/label r) (name-number o.definition)
+    poke (record/label r) (names/number o.definition)
     case one.brings of
       None -> ()
       Some p -> poke (record/pointer r) p
@@ -107,7 +107,7 @@ write-items a items = case items of
   Cons item others -> do
     let (name, first) = case item.key of
           At i -> (-1, i)
-          Called name -> (name-number name, 0)
+          Called name -> (names/number name, 0)
     poke (record/source a) item.source
     poke (record/run a) item.run
     poke (record/name a) name

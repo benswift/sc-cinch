@@ -21,6 +21,7 @@ import files as files
 import lookup as lookup
 import loop as loop
 import memory
+import names as names
 import order (Order, order)
 import outside as outside
 import reach (Allowed)
@@ -250,7 +251,7 @@ compile-versions library def wanted made = case wanted of
         Err problem
       Ok template -> compile-versions library def others (Version {
         label = label-for def name,
-        number = compile/name-number name,
+        number = names/number name,
         template,
         is-announced = name == synthdef/def-name def
       } : made)
