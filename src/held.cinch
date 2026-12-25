@@ -5,7 +5,6 @@
 
 import abi/graph as graph
 import abi/types
-import data/option
 import memory
 import plugin as plugin
 import pool (Pool, adopt, reclaim)

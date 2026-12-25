@@ -11,7 +11,6 @@ import pool (Pool)
 import record (Batch, Outcome)
 import ring (Ring)
 import schedule (Schedule)
-import word as word
 
 export size, of-world
 export pool, index, index-mask, node-count, node-limit

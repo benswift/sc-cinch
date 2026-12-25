@@ -5,6 +5,7 @@
 
 import data/float (is-inf-f64, is-nan-f64)
 import data/nat as nat
+import data/option as option
 import data/string as string
 import word as word
 
@@ -29,7 +30,7 @@ single digits x =
 shortened: Nat -> Size -> String
 shortened digits size =
   let
-    count = to-word digits
+    count = word/of-nat digits
     first = first-place size
     rounded = times-ten-to size (word/sub count (word/add first 1))
     -- Rounding up can make one more digit, as from 9.99 to 10.0.
@@ -44,7 +45,7 @@ shortened digits size =
 fixed: Nat -> F64 -> String
 fixed digits x = signed x (\size ->
   let
-    text = string/from-nat (times-ten-to size (to-word digits))
+    text = string/from-nat (times-ten-to size (word/of-nat digits))
     padded = string/concat (zeros (nat/saturating-sub (digits + 1) (string/byte-length text))) text
   in with-point (nat/saturating-sub (string/byte-length padded) digits) padded)
 
@@ -72,12 +73,9 @@ size-of x =
     else Size { whole = whole * power 2 (natural last), halvings = 0 }
 
 natural: I64 -> Nat
-natural n = maybe 0 (\x -> x) (nat/checked-from-i64 n)
+natural n = option/from 0 (nat/checked-from-i64 n)
 
 -- | For numbers that are far from the limits.
-to-word: Nat -> I64
-to-word n = maybe 0 (\x -> x) (nat/checked-to-i64 n)
-
 power: Nat -> Nat -> Nat
 power base n = if n == 0 then 1 else base * power base (n - 1)
 
@@ -88,8 +86,8 @@ first-place size =
     -- Enough to make any number at least 1, since 10^(n / 3 + 1) > 2^n.
     up = size.halvings / 3 + 1
     whole = nat/checked-div (size.whole * power 10 up) (power 2 size.halvings)
-    digits = string/byte-length (string/from-nat (maybe 0 (\n -> n) whole))
-  in word/sub (to-word digits) (word/add 1 (to-word up))
+    digits = string/byte-length (string/from-nat (option/from 0 whole))
+  in word/sub (word/of-nat digits) (word/add 1 (word/of-nat up))
 
 -- | The nearest whole number to a size times a power of ten. Halfway between two, it's
 -- the even one.
@@ -98,7 +96,7 @@ times-ten-to size n =
   let
     over = size.whole * power 10 (natural n)
     under = power 2 size.halvings * power 10 (natural (word/sub 0 n))
-    low = maybe 0 (\q -> q) (nat/checked-div over under)
+    low = option/from 0 (nat/checked-div over under)
     rest = 2 * nat/saturating-sub over (low * under)
   in if rest > under || (rest == under && low % 2 == 1) then low + 1 else low
 

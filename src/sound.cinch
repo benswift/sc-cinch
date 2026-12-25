@@ -3,13 +3,13 @@
 -- Everything here can wait for a disk, so it is for the thread that does chores. It gets
 -- the samples of buffers as addresses.
 
-import console as console
 import data/bytes as bytes
 import data/bytes/build as build
-import data/nat as nat
+import data/option as option
 import data/string as string
-import files as files
 import formats as formats
+import memory (Ptr)
+import outside as outside
 import reach (Allowed)
 import reach as reach
 import text/binary (u32, LittleEndian)
@@ -128,7 +128,7 @@ read clip space frame stays-open = do
 mismatch: Form -> Clip -> I64 -> String
 mismatch form clip channels =
   let
-    chosen = if is-empty clip.channels then "" else string/concat-all [" (", string/from-i64 (size-of clip.channels), " chosen)"]
+    chosen = if is-empty clip.channels then "" else string/concat-all [" (", string/from-i64 (word/length-of clip.channels), " chosen)"]
   in string/concat-all [
     "Channel mismatch. File '", reach/path clip.file, "' has ", string/from-i64 form.channels, " channels", chosen, ". Buffer has ",
     string/from-i64 channels, " channels."]
@@ -158,10 +158,7 @@ frame-at space i = word/add space.address (word/mul 4 (word/mul i space.channels
 
 -- | How many channels a clip has.
 width: Form -> Clip -> I64
-width form clip = if is-empty clip.channels then form.channels else size-of clip.channels
-
-size-of: forall a. List a -> I64
-size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
+width form clip = if is-empty clip.channels then form.channels else word/length-of clip.channels
 
 -- | The first frame, and how many there are, of what a client wants from a file or a
 -- buffer with so many frames.
@@ -199,8 +196,7 @@ open file = do
 create: Allowed -> (kind: I64) -> (channels: I64) -> (rate: F64) -> [IO] Result String Sound
 create wanted kind channels rate = do
   let info = info-for rate channels kind
-  is-possible <- sf-format-check (bytes/bytes-data info)
-  console/keep info
+  is-possible <- with-alive info (sf-format-check (bytes/bytes-data info))
   if is-possible == 0 then Err (unopened wanted "Format not recognised.")
     else do
       opened <- open-with wanted to-write info
@@ -230,8 +226,7 @@ form-of info =
 
 open-with: Allowed -> I32 -> Bytes -> [IO] Result String Sound
 open-with wanted mode info = do
-  file <- files/with-c-string (reach/path wanted) (\p -> sf-open p mode (bytes/bytes-data info))
-  console/keep info
+  file <- outside/with-c-string (reach/path wanted) (\name -> with-alive info (sf-open name mode (bytes/bytes-data info)))
   if file == 0 then do
       reason <- trouble-with 0
       Err (unopened wanted reason)
@@ -245,8 +240,8 @@ unopened wanted reason = string/concat-all ["File '", reach/path wanted, "' coul
 trouble-with: I64 -> [IO] String
 trouble-with file = do
   text <- sf-strerror file
-  found <- files/text-at text
-  maybe "unknown" (\reason -> reason) found
+  found <- outside/c-string-at (Ptr text)
+  option/from "unknown" found
 
 -- | Read some frames and put them at an address. The next frame to read is then the one
 -- after those. `channels` has the ones to keep, or none for all of them.
@@ -265,10 +260,9 @@ read-frames sound form start count address channels = case sound of
 read-apart: Ref r Sound -> (channels: I64) -> (address: I64) -> (count: I64) -> [IO] Unit
 read-apart sound channels address count = case sound of
   Sound borrowed -> do
-    let part = room-for channels count
-    _ <- sf-readf-float (copyOut borrowed) (bytes/bytes-data part) count
-    separate (bytes/bytes-data part) channels address count channels
-    console/keep part
+    outside/with-bytes (room-for channels count) (\part _ -> do
+      _ <- sf-readf-float (copyOut borrowed) part count
+      separate part channels address count channels)
 
 #[decreases(channels)]
 separate: (from: I64) -> (width: I64) -> (to: I64) -> (count: I64) -> (channels: I64) -> [IO] Unit
@@ -285,7 +279,7 @@ part-frames = 8192
 
 -- | Silence, to be filled with samples.
 room-for: (channels: I64) -> (frames: I64) -> Bytes
-room-for channels frames = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 (word/mul (word/mul frames channels) 4)))
+room-for channels frames = bytes/new (word/to-nat (word/mul (word/mul frames channels) 4))
 
 -- | More parts than any buffer has room for.
 most-parts: I64
@@ -295,10 +289,11 @@ most-parts = 1000000
 read-parts: I64 -> I64 -> Bytes -> I64 -> I64 -> List I64 -> I64 -> [IO] Unit
 read-parts file width part left address channels parts =
   if word/gt parts 0 && word/gt left 0 then do
-    got <- sf-readf-float file (bytes/bytes-data part) (word/min part-frames left)
-    let kept = size-of channels
-    pick (bytes/bytes-data part) width address kept channels got
-    console/keep part
+    let kept = word/length-of channels
+    got <- outside/with-bytes part (\from _ -> do
+      got <- sf-readf-float file from (word/min part-frames left)
+      pick from width address kept channels got
+      got)
     if word/lt got 1 then ()
       else read-parts file width part (word/sub left got) (word/add address (word/mul 4 (word/mul got kept))) channels (word/sub parts 1)
   else ()
@@ -331,9 +326,9 @@ write-parts file channels part address left before parts =
   if word/gt parts 0 && word/gt left 0 then do
     let count = word/min part-frames left
     let samples = word/mul count channels
-    clip-samples address (bytes/bytes-data part) samples
-    written <- sf-writef-float file (bytes/bytes-data part) count
-    console/keep part
+    written <- outside/with-bytes part (\copy _ -> do
+      clip-samples address copy samples
+      sf-writef-float file copy count)
     let total = word/add before written
     if word/lt written count then total
       else write-parts file channels part (word/add address (word/mul 4 samples)) (word/sub left count) total (word/sub parts 1)

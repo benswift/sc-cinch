@@ -14,7 +14,6 @@ import chore as chore
 import client (Client)
 import client as client
 import console as console
-import data/bytes as bytes
 import data/string as string
 import dump as dump
 import effect/channel (Channel)
@@ -23,6 +22,7 @@ import effect/env as env
 import memory
 import options (Options)
 import osc as osc
+import outside as outside
 import parsing as parsing
 import reader as reader
 import score (Event)
@@ -56,9 +56,7 @@ serve chosen = do
   case opened of
     Err reason -> Some reason
     Ok listening -> do
-      let device = string/to-bytes chosen.device
-      rate <- driver-open (bytes/bytes-data device) (bytes/len-i64 device) chosen.inputs chosen.outputs
-      console/keep device
+      rate <- outside/with-text chosen.device (\device size -> driver-open device size chosen.inputs chosen.outputs)
       w <- if word/eq rate 0 then null () else build/build chosen True (i64-to-f64 rate)
       if is-null w then Some "there is no sound"
         else play chosen bell listening w

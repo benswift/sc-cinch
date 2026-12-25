@@ -8,7 +8,6 @@ import abi/node as node
 import abi/types
 import abi/ugen as ugen
 import abi/world as world
-import data/option
 import event as event
 import fourier as fourier
 import memory

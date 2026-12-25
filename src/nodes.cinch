@@ -3,12 +3,9 @@
 -- Everything here runs on the audio thread, and every loop has a limit that the
 -- compiler checks. Walks through the tree are limited by the number of nodes.
 
-import abi/graph as graph
 import abi/node as node
 import abi/types
 import abi/world as world
-import data/machine
-import data/option
 import event (Change, Started, Ended, Paused, Woken, Moved, Described)
 import event as event
 import index as index

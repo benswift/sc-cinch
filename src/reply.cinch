@@ -73,7 +73,7 @@ listed-from limit entries =
   else case entries of
     Nil -> []
     Cons entry others ->
-      let (controls, later) = split-at (maybe 0 u32-to-nat (checked-i64-to-u32 entry.extra)) others
+      let (controls, later) = split-at (word/to-nat entry.extra) others
       in Listed { entry, controls } : listed-from (limit - 1) later
 
 -- | The arguments that describe a tree, from a list of its nodes in running order.

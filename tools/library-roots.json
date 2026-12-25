@@ -20,7 +20,7 @@
       "data/list.zip-with", "data/map.map", "data/result.map", "data/result.map-err"
     ],
     "O_": [
-      "category/foldable.is-empty"
+      "category/foldable.is-empty", "foreign/managed.with-alive"
     ]
   },
   "dictionaries": {

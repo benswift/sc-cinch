@@ -4,7 +4,6 @@
 -- The compiler runs the model through every order in which things can happen to a
 -- synth, each time it builds the engine.
 
-import data/option
 import memory
 import word as word
 

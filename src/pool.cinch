@@ -16,8 +16,6 @@
 -- by default, so those made in a row then run from low addresses to high ones. That is
 -- quicker than the other way round.
 
-import data/machine
-import data/option
 import memory
 import word as word
 

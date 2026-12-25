@@ -4,7 +4,6 @@
 -- take turns until each message has been dealt with, so nothing is left to chance.
 
 import abi/types
-import abi/world as world
 import audio as audio
 import block as block
 import build as build
@@ -12,7 +11,6 @@ import chore as chore
 import client (nobody)
 import console as console
 import data/bytes as bytes
-import data/option (is-none)
 import event as event
 import formats as formats
 import memory
@@ -108,9 +106,7 @@ play-onto output engine chosen job clock events blocks input = do
     frames = chosen.block-size,
     target = Target { file = output, name = anywhere job.output, kind = job.kind, channels = chosen.outputs, samples = Ptr (bytes/bytes-data after) }
   }
-  (last, problem) <- run-blocks engine reel events 0 blocks
-  console/keep before
-  console/keep after
+  (last, problem) <- with-alive (before, after) (run-blocks engine reel events 0 blocks)
   _ <- server/shut-down last
   problem
 

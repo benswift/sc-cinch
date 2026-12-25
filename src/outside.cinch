@@ -1,20 +1,44 @@
--- Copies of text and other bytes from memory that isn't Cinch's own.
+-- Text and other bytes that go to C, and copies of those that come from it.
+--
+-- An address isn't a use of the buffer that it's in, as far as Cinch knows. The functions
+-- that lend a buffer to C keep it until C is done.
 
-import abi/types
 import data/bytes as bytes
 import data/string as string
-import memory
+import memory (Ptr, address)
+import prim/sys as sys
+import word as word
 
-export bytes-at, string-at
+export with-bytes, with-text, with-c-string, bytes-at, string-at, c-string-at
 
-bytes-at: Ptr U8 -> I64 -> [IO, ..Engine] Bytes
+foreign import ccall "memmove" c-memmove: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "strlen" c-strlen: I64 -> [IO] I64
+
+-- | Call a C function with the address and the size of some bytes.
+with-bytes: forall a. Bytes -> (I64 -> I64 -> [IO] a) -> [IO] a
+with-bytes raw call = with-alive raw (call (bytes/bytes-data raw) (bytes/len-i64 raw))
+
+with-text: forall a. String -> (I64 -> I64 -> [IO] a) -> [IO] a
+with-text text call = with-bytes (string/to-bytes text) call
+
+-- | The same for a function that finds the end of the text by the zero after it.
+with-c-string: forall a. String -> (I64 -> [IO] a) -> [IO] a
+with-c-string text call = with-bytes (sys/cpath text) (\start _ -> call start)
+
+bytes-at: Ptr U8 -> I64 -> [IO] Bytes
 bytes-at p size = do
-  let b = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 size))
-  copy (Ptr (bytes/bytes-data b)) p (bytes/len-i64 b)
-  b
+  let room = bytes/new (word/to-nat size)
+  _ <- with-bytes room (\to count -> c-memmove to (address p) count)
+  room
 
 -- | If the bytes aren't valid text, there is nothing.
-string-at: Ptr U8 -> I64 -> [IO, ..Engine] Option String
+string-at: Ptr U8 -> I64 -> [IO] Option String
 string-at p size = do
-  b <- bytes-at p size
-  string/from-bytes b
+  found <- bytes-at p size
+  string/from-bytes found
+
+-- | The same for text with a zero after it.
+c-string-at: Ptr U8 -> [IO] Option String
+c-string-at p = do
+  size <- c-strlen (address p)
+  string-at p size

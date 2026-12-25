@@ -1,10 +1,10 @@
 -- Printing through the C library, so that what the engine prints and what plugins
 -- print come out in order.
 
-import data/bytes as bytes
 import data/string as string
+import outside as outside
 
-export print, print-line, keep
+export print, print-line
 
 foreign import ccall "console_write" console-write: I64 -> I64 -> [IO] Unit
 
@@ -12,12 +12,4 @@ print-line: String -> [IO] Unit
 print-line line = print (string/concat line "\n")
 
 print: String -> [IO] Unit
-print text = do
-  let raw = string/to-bytes text
-  console-write (bytes/bytes-data raw) (bytes/len-i64 raw)
-  keep raw
-
--- | Keep a buffer alive until a call that borrowed its address has returned.
-#[noinline]
-keep: Bytes -> [IO] Unit
-keep raw = if bytes/len raw == 0 then () else ()
+print text = outside/with-text text console-write

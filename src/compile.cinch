@@ -17,7 +17,7 @@ import abi/world as world
 import allocation as allocation
 import data/bytes as bytes
 import data/map as table
-import data/nat as nat
+import data/option as option
 import data/string as string
 import memory
 import outside as outside
@@ -65,13 +65,6 @@ number-at address size = do
 
 foreign export ccall "name_number" number-at: I64 -> I64 -> [IO, ..Engine] I64
 
--- | A count or a position as a machine word. None of them come near the limit.
-to-word: Nat -> I64
-to-word n = maybe 9223372036854775807 (\x -> x) (nat/checked-to-i64 n)
-
-size-of: forall a. List a -> I64
-size-of xs = to-word (length-nat xs)
-
 -- Finding the class of each unit
 
 data Part = {
@@ -82,14 +75,8 @@ data Part = {
 
 find-class: String -> [IO] Ptr Kind
 find-class name = do
-  let raw = string/to-bytes name
-  found <- plugins-unit (bytes/bytes-data raw) (bytes/len-i64 raw)
-  hold raw (Ptr found)
-
--- | Keep a buffer alive until a call that borrowed its address has returned.
-#[noinline]
-hold: forall a. Bytes -> a -> a
-hold raw result = let _ = bytes/len raw in result
+  found <- outside/with-text name plugins-unit
+  Ptr found
 
 parts-of: List UnitSpec -> [IO, ..Engine] Result Problem (List Part)
 parts-of units = case units of
@@ -120,8 +107,8 @@ data Layout = {
 plan: Nat -> Nat -> List Part -> Layout
 plan controls wires parts =
   let
-    p = to-word controls
-    u = size-of parts
+    p = word/of-nat controls
+    u = word/length-of parts
     start = word/align-up graph/size 16
     mapped = word/add start (word/align-up (word/mul p 4) 16)
     bus-offsets = word/add mapped (word/mul p 8)
@@ -131,7 +118,7 @@ plan controls wires parts =
     -- plugin reads nonsense, where it would otherwise crash.
     lead = address (wire/scalar (null ()))
     wires-start = word/sub (word/align-up (word/add lead (word/add rates (word/mul p 4))) 32) lead
-    table = word/add wires-start (word/mul (to-word wires) wire/size)
+    table = word/add wires-start (word/mul (word/of-nat wires) wire/size)
     active = word/add table (word/mul u 8)
     units = word/align-up (word/add active (word/mul u 8)) 32
   in Layout {
@@ -151,8 +138,8 @@ plan controls wires parts =
 part-size: Part -> I64
 part-size part =
   let
-    inputs = size-of (synthdef/unit-inputs part.description)
-    outputs = size-of (synthdef/unit-outputs part.description)
+    inputs = word/length-of (synthdef/unit-inputs part.description)
+    outputs = word/length-of (synthdef/unit-outputs part.description)
   in word/add part.body-size (word/align-up (word/mul (word/add inputs outputs) 16) 32)
 
 -- | At most this many pointers in an image refer to the image.
@@ -161,7 +148,7 @@ pointer-limit controls wires parts =
   foldl
     (\n part ->
       word/add n (word/add 8 (word/shr (word/sub (part-size part) part.body-size) 3)))
-    (word/add 16 (word/add (to-word controls) (word/mul (to-word wires) 2)))
+    (word/add 16 (word/add (word/of-nat controls) (word/mul (word/of-nat wires) 2)))
     parts
 
 -- Building the image
@@ -202,7 +189,7 @@ graph-at: Site -> Ptr Graph
 graph-at site = cast site.image
 
 wire-at: Site -> Nat -> Ptr Wire
-wire-at site n = offset site.image (word/add site.layout.wires (word/mul (to-word n) wire/size))
+wire-at site n = offset site.image (word/add site.layout.wires (word/mul (word/of-nat n) wire/size))
 
 compile: Ptr World -> Ptr State -> SynthDef -> List F32 -> [IO, ..Engine] Result Problem (Ptr Template)
 compile w s def controls = do
@@ -210,7 +197,7 @@ compile w s def controls = do
   limit <- peek (state/scratch-count s)
   let wiring = wiring/wire (length-nat (synthdef/def-constants def)) (synthdef/def-units def)
   let needed = wiring/buffers-needed wiring
-  if to-word needed > limit then Err (TooManyBuffers needed limit)
+  if word/of-nat needed > limit then Err (TooManyBuffers needed limit)
     else build w s def controls parts wiring
 
 build: Ptr World -> Ptr State -> SynthDef -> List F32 -> List Part -> Wiring -> [IO, ..Engine] Result Problem (Ptr Template)
@@ -219,7 +206,7 @@ build w s def controls parts wiring = do
   let names = number-names control-count (synthdef/def-names def)
   let layout = plan control-count (wiring/wires-needed wiring) parts
   let names-start = word/add template/size 32
-  let list-start = word/add names-start (word/mul (size-of names) 16)
+  let list-start = word/add names-start (word/mul (word/length-of names) 16)
   let list-size = word/mul (pointer-limit control-count (wiring/wires-needed wiring) parts) 4
   let image-start = word/align-up (word/add list-start list-size) 64
   memory <- allocation/allocate (word/add image-start layout.total)
@@ -233,7 +220,7 @@ build w s def controls parts wiring = do
       poke (list-of b) list
       let site = Site { world = w, state = s, builder = b, image, layout, wiring }
       write-names (offset memory names-start) names
-      write-graph site t def controls (size-of parts)
+      write-graph site t def controls (word/length-of parts)
       write-constants site (synthdef/def-constants def) 0
       active <- write-units site parts 0 0 (offset image layout.units)
       poke (graph/active-count (graph-at site)) (word/to-u32 active)
@@ -243,7 +230,7 @@ build w s def controls parts wiring = do
       poke (template/pointers t) list
       poke (template/pointer-count t) count
       poke (template/names t) (offset memory names-start)
-      poke (template/name-count t) (size-of names)
+      poke (template/name-count t) (word/length-of names)
       Ok t
 
 -- | The control names as numbers, each with its index and how many controls it stands
@@ -252,8 +239,8 @@ number-names: Nat -> List (String, Nat) -> List (I64, I64)
 number-names controls names =
   let
     starts = table/keys (table/from-pairs (map (\(_, i) -> (i, ())) names))
-    end-of i = maybe controls (\next -> next) (find (\start -> start > i) starts)
-    place i = word/or (word/shl (to-word (saturating-sub (end-of i) i)) 32) (to-word i)
+    end-of i = option/from controls (find (\start -> start > i) starts)
+    place i = word/or (word/shl (word/of-nat (saturating-sub (end-of i) i)) 32) (word/of-nat i)
     -- This keeps the first of two controls with the same name, as scsynth does.
   in table/to-list (table/from-pairs (map (\(name, i) -> (name-number name, place i)) names))
 
@@ -271,11 +258,11 @@ write-graph site t def controls unit-count = do
   let n = (cast g: Ptr Node)
   let b = site.builder
   let layout = site.layout
-  let count = size-of controls
+  let count = word/length-of controls
   random <- peek (world/random site.world)
   poke (node/world n) site.world
   poke (node/template n) t
-  poke (graph/wire-count g) (word/to-u32 (to-word (wiring/wires-needed site.wiring)))
+  poke (graph/wire-count g) (word/to-u32 (word/of-nat (wiring/wires-needed site.wiring)))
   refer b (graph/wires g) (offset site.image layout.wires)
   poke (graph/control-count g) (word/to-u32 count)
   refer b (graph/controls g) (offset site.image layout.controls)
@@ -314,7 +301,7 @@ write-units site parts position active u = case parts of
     let description = part.description
     let table = (offset site.image site.layout.table: Ptr (Ptr Ugen))
     let running = (offset site.image site.layout.active: Ptr (Ptr Ugen))
-    refer site.builder (at table (to-word position)) u
+    refer site.builder (at table (word/of-nat position)) u
     write-unit site part position u
     now <- if runs (synthdef/unit-rate description) then do
         refer site.builder (at running active) u
@@ -354,18 +341,18 @@ write-unit site part position u = do
   let inputs = synthdef/unit-inputs description
   let outputs = synthdef/unit-outputs description
   let input-wires = (offset u part.body-size: Ptr (Ptr Wire))
-  let output-wires = at input-wires (size-of inputs)
-  let input-samples = (cast (at output-wires (size-of outputs)): Ptr (Ptr F32))
-  let output-samples = at input-samples (size-of inputs)
+  let output-wires = at input-wires (word/length-of inputs)
+  let input-samples = (cast (at output-wires (word/length-of outputs)): Ptr (Ptr F32))
+  let output-samples = at input-samples (word/length-of inputs)
   block <- peek (world/block-size w)
   poke (ugen/world u) w
   poke (ugen/kind u) part.class
   refer b (ugen/parent u) (graph-at site)
-  poke (ugen/input-count u) (word/to-u32 (size-of inputs))
-  poke (ugen/output-count u) (word/to-u32 (size-of outputs))
+  poke (ugen/input-count u) (word/to-u32 (word/length-of inputs))
+  poke (ugen/output-count u) (word/to-u32 (word/length-of outputs))
   poke (ugen/calculation-rate u) (word/to-i16 (rate-number rate))
   poke (ugen/special-index u) (synthdef/unit-special description)
-  poke (ugen/parent-index u) (word/to-i16 (to-word position))
+  poke (ugen/parent-index u) (word/to-i16 (word/of-nat position))
   refer b (ugen/inputs u) input-wires
   refer b (ugen/outputs u) output-wires
   refer b (ugen/input-samples u) input-samples
@@ -393,7 +380,7 @@ write-outputs site u wires samples n rates = case rates of
     scratch <- peek (state/scratch site.state)
     block <- peek (world/block-size site.world)
     let place = case wiring/buffer-of site.wiring n of
-          Some i -> at scratch (word/mul (to-word i) (word/align-up (word/of-i32 block) 16))
+          Some i -> at scratch (word/mul (word/of-nat i) (word/align-up (word/of-i32 block) 16))
           None -> wire/scalar to
     refer site.builder (wire/source to) u
     poke (wire/calculation-rate to) (word/to-i32 (rate-number rate))

@@ -1,7 +1,6 @@
 -- Setting up the world: the memory that the engine and the plugins share.
 
 import abi/buffer as buffer
-import abi/node as node
 import abi/random as random
 import abi/rate as rate
 import abi/types

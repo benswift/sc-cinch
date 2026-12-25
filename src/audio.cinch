@@ -7,8 +7,6 @@
 import abi/types
 import abi/world as world
 import block as block
-import data/machine
-import data/option
 import event as event
 import execute as execute
 import memory

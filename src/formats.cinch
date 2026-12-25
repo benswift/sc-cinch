@@ -1,6 +1,7 @@
 -- The names that clients use for kinds of sound files.
 
 import data/char as char
+import data/option as option
 import data/string as string
 import memory
 import outside as outside
@@ -21,13 +22,13 @@ unknown: (header: String) -> (samples: String) -> String
 unknown header samples = string/concat-all ["unknown sound file format ", header, " with samples ", samples]
 
 -- | The same as `number` for a plugin, or zero if there is no such format.
-number-at: I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] I64
+number-at: I64 -> I64 -> I64 -> I64 -> [IO] I64
 number-at header header-size samples samples-size = do
   file <- outside/string-at (Ptr header) header-size
   kind <- outside/string-at (Ptr samples) samples-size
-  maybe 0 (\n -> n) (number (maybe "" (\name -> name) file) (maybe "" (\name -> name) kind))
+  option/from 0 (number (option/from "" file) (option/from "" kind))
 
-foreign export ccall "sound_file_format" number-at: I64 -> I64 -> I64 -> I64 -> [IO, ..Engine] I64
+foreign export ccall "sound_file_format" number-at: I64 -> I64 -> I64 -> I64 -> [IO] I64
 
 -- | Whether the samples are µ-law or A-law.
 has-table: I64 -> Bool

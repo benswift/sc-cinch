@@ -5,8 +5,6 @@ import abi/node as node
 import abi/ugen as ugen
 import abi/types
 import abi/world as world
-import data/machine
-import data/option
 import event (Events)
 import event as event
 import held as held

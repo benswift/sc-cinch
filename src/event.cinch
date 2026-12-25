@@ -9,7 +9,7 @@ import abi/kind as kind-of
 import abi/types
 import client (Client)
 import client as client
-import data/machine
+import data/option as option
 import memory
 import outside as outside
 import word as word
@@ -409,10 +409,10 @@ levels p count later =
   else later
 
 -- | A copy of some text. If it isn't valid, there is a mark in its place.
-text-at: Ptr U8 -> I64 -> [IO, ..Engine] String
+text-at: Ptr U8 -> I64 -> [IO] String
 text-at p size = do
   found <- outside/string-at p size
-  maybe "?" (\valid -> valid) found
+  option/from "?" found
 
 -- | How many entries have been lost since the last time.
 take-lost: Ptr Events -> Engine I64

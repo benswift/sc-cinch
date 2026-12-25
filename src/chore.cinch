@@ -15,9 +15,9 @@ import abi/types
 import allocation as allocation
 import data/bytes as bytes
 import data/string as string
-import console as console
 import files as files
 import memory
+import outside as outside
 import sound (Clip, Saving, Space)
 import sound as sound
 import synthdef (SynthDef)
@@ -114,8 +114,7 @@ run-generator w b samples name arguments = do
   let size = bytes/len-i64 arguments
   -- `Bytes` can't go to another thread.
   copied <- allocation/allocate size
-  copy copied (Ptr (bytes/bytes-data arguments)) size
-  console/keep arguments
+  with-alive arguments (copy copied (Ptr (bytes/bytes-data arguments)) size)
   _ <- soon-or-slowly (word/mul samples size) (RunGenerator (address w) (address b) name (address copied) size)
   allocation/free copied
 
@@ -203,9 +202,7 @@ perform chore = case chore of
     _ <- c-memset place 0 size
     Done
   RunGenerator w b name arguments size -> do
-    let raw = string/to-bytes name
-    buffer-generate w b (bytes/bytes-data raw) (bytes/len-i64 raw) arguments size
-    console/keep raw
+    outside/with-text name (\text length -> buffer-generate w b text length arguments size)
     Done
   LoadSound clip b -> do
     loaded <- sound/load clip b

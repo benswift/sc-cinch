@@ -6,9 +6,7 @@ import allocation as allocation
 import client (Client, nobody)
 import client as client
 import compile (name-number)
-import console as console
 import data/bytes as bytes
-import data/nat as nat
 import memory
 import order (Order, Item, At, Called)
 import parcel (Parcel)
@@ -35,9 +33,6 @@ draft orders = Draft { client = nobody, orders, brings = None }
 -- | What plugins know a client by.
 foreign import ccall "client_address" client-address: I64 -> [IO] I64
 
-size-of: forall a. List a -> I64
-size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
-
 -- | Write some batches to be carried out together at one time, with a number for each
 -- that counts up from the first. There is no parcel without any batches.
 pack: I64 -> I64 -> List Draft -> [IO, ..Engine] Option Parcel
@@ -46,7 +41,7 @@ pack time first-ticket drafts = do
   if is-null first then None
     else do
       poke (record/time first) time
-      poke (record/remaining first) (size-of drafts)
+      poke (record/remaining first) (word/length-of drafts)
       Some (parcel/seal first)
 
 -- | Returns the first batch, which leads to the others.
@@ -64,14 +59,14 @@ write ticket one = do
   let bytes = foldl (\total o -> word/add total (record-size o)) record/batch-size one.orders
   b <- allocation/allocate bytes
   poke (record/ticket b) ticket
-  poke (record/length b) (size-of one.orders)
+  poke (record/length b) (word/length-of one.orders)
   write-records (record/records b) one.orders one
   b
 
 entries: Order -> I64
 entries o =
   let bytes = maybe 0 bytes/len-i64 o.arguments in
-  word/add (size-of o.items) (word/add (record/assigns-for bytes) o.room)
+  word/add (word/length-of o.items) (word/add (record/assigns-for bytes) o.room)
 
 record-size: Order -> I64
 record-size o = word/add record/header-size (word/mul (entries o) record/assign-size)
@@ -103,10 +98,8 @@ write-records r orders one = case orders of
 
 write-arguments: Ptr Record -> Bytes -> [IO, ..Engine] Unit
 write-arguments r raw = do
-  let size = bytes/len-i64 raw
-  poke (record/used r) size
-  copy (record/arguments r) (Ptr (bytes/bytes-data raw)) size
-  console/keep raw
+  poke (record/used r) (bytes/len-i64 raw)
+  with-alive raw (copy (record/arguments r) (Ptr (bytes/bytes-data raw)) (bytes/len-i64 raw))
 
 write-items: Ptr Assign -> List Item -> Engine Unit
 write-items a items = case items of

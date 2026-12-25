@@ -5,11 +5,11 @@
 
 import abi/entry as entry
 import abi/types
-import console as console
 import data/bytes as bytes
 import data/map as table
 import data/string as string
-import memory (Ptr, address)
+import memory (Ptr, cast)
+import outside as outside
 import parsing as parsing
 import pattern as pattern
 import prim/sys as sys
@@ -17,14 +17,12 @@ import reach (Allowed)
 import reach as reach
 import word as word
 
-export matching, below, is-folder, exists, read, write, with-c-string, text-at
+export matching, below, is-folder, exists, read, write
 
 foreign import ccall "access" c-access: I64 -> I32 -> [IO] I32
 foreign import ccall "opendir" c-opendir: I64 -> [IO] I64
 foreign import ccall "readdir" c-readdir: I64 -> [IO] I64
 foreign import ccall "closedir" c-closedir: I64 -> [IO] I32
-foreign import ccall "strlen" c-strlen: I64 -> [IO] I64
-foreign import ccall "strncpy" c-strncpy: I64 -> I64 -> I64 -> [IO] I64
 
 -- | Only files with names like this are read.
 suffix: String
@@ -98,7 +96,7 @@ sort-out names = case names of
 
 is-folder: String -> [IO] Bool
 is-folder name = do
-  opened <- with-c-string name c-opendir
+  opened <- outside/with-c-string name c-opendir
   if opened == 0 then False
     else do
       _ <- c-closedir opened
@@ -106,21 +104,13 @@ is-folder name = do
 
 exists: String -> [IO] Bool
 exists name = do
-  found <- with-c-string name (\address -> c-access address 0)
+  found <- outside/with-c-string name (\address -> c-access address 0)
   found == 0
-
--- | Call a C function with some text.
-with-c-string: forall a. String -> (I64 -> [IO] a) -> [IO] a
-with-c-string s action = do
-  let raw = sys/cpath s
-  result <- action (bytes/bytes-data raw)
-  console/keep raw
-  result
 
 -- | The names in a folder, in order. `.` and `..` are there too.
 list: String -> [IO] Option (List String)
 list folder = do
-  opened <- with-c-string folder c-opendir
+  opened <- outside/with-c-string folder c-opendir
   if opened == 0 then None
     else do
       names <- names-in opened [] most-names
@@ -137,18 +127,10 @@ names-in opened found count =
     next <- c-readdir opened
     if next == 0 then found
       else do
-        name <- text-at (address (entry/name (Ptr next)))
+        -- A name that isn't valid text is no use to anyone.
+        name <- outside/c-string-at (cast (entry/name (Ptr next)))
         names-in opened (maybe found (\s -> s : found) name) (word/sub count 1)
   else found
-
--- | Text that ends with a zero. A name that isn't valid text is no use to anyone.
-text-at: I64 -> [IO] Option String
-text-at address = do
-  length <- c-strlen address
-  let room = bytes/new (maybe 0 u32-to-nat (checked-i64-to-u32 length))
-  _ <- c-strncpy (bytes/bytes-data room) address length
-  console/keep room
-  string/from-bytes room
 
 -- | The contents of a file.
 read: String -> [IO] Option Bytes

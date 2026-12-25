@@ -12,7 +12,6 @@ import abi/world as world
 import batch (Draft, draft)
 import batch as batch
 import chore (Chore, Finding)
-import chore as chore
 import client (Client, nobody)
 import client as client
 import command (below)
@@ -20,7 +19,7 @@ import command as command
 import console as console
 import data/bytes as bytes
 import data/map as table
-import data/option (is-none)
+import data/option as option
 import data/string as string
 import decimal as decimal
 import event (Event, Printed, Asked, Traced, Relay)
@@ -675,7 +674,7 @@ print-each lines = case lines of
 errand-of: Relay -> Errand
 errand-of relay = Errand {
   client = relay.client,
-  name = maybe "" (\name -> name) relay.name,
+  name = option/from "" relay.name,
   definition = "",
   quiet = False,
   duty = Follow Nothing

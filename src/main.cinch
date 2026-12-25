@@ -4,8 +4,7 @@
 import callbacks as callbacks
 import command as command
 import console as console
-import data/bytes as bytes
-import data/option (is-none)
+import data/option as option
 import data/string as string
 import effect/process as process
 import files as files
@@ -16,6 +15,7 @@ import memory
 import offline as offline
 import options (Options, Render)
 import options as options
+import outside as outside
 import reader as reader
 import score as score
 
@@ -68,8 +68,7 @@ render chosen job = do
 load-plugins: Options -> [IO, ..Engine] Ptr Plans
 load-plugins chosen = do
   plans <- fourier/prepare
-  let folders = string/to-bytes (maybe "/usr/lib/SuperCollider/plugins" (\given -> given) chosen.plugins)
-  count <- plugins-open (bytes/bytes-data folders) (bytes/len-i64 folders) (address plans)
-  console/keep folders
+  let folders = option/from "/usr/lib/SuperCollider/plugins" chosen.plugins
+  count <- outside/with-text folders (\names size -> plugins-open names size (address plans))
   if count > 0 then () else console/print-line "sccinch: found no plugins"
   plans

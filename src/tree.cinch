@@ -9,7 +9,6 @@ import abi/node as node
 import abi/types
 import lifecycle (Phase)
 import memory
-import state as state
 import word as word
 
 export group-size

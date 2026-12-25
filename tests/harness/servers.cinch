@@ -19,8 +19,8 @@ import effect/net as net
 import effect/net (Socket, UdpSocket, TimedOut)
 import effect/process as process
 import effect/process (Child)
-import files (with-c-string)
 import osc as osc
+import outside (with-c-string)
 import tests/harness/message (encoded, fill, int, shown)
 import tests/harness/numbers (nat-to-u32)
 import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)

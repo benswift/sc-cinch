@@ -14,12 +14,26 @@ import data/machine (
   eq-i64 as eq, ne-i64 as ne, lt-i64 as lt, le-i64 as le, gt-i64 as gt, ge-i64 as ge,
   i32-to-i64 as of-i32, u32-to-i64 as of-u32, i16-to-i64 as of-i16, u8-to-i64 as of-u8,
   wrapping-i64-to-i32 as to-i32, wrapping-i64-to-u32 as to-u32,
-  wrapping-i64-to-i16 as to-i16, wrapping-i64-to-u8 as to-u8,
+  wrapping-i64-to-i16 as to-i16,
   checked-div-i64, wrapping-shl-i64, wrapping-shr-i64, leading-zeros-i64, trailing-zeros-i64)
+import data/nat as nat
+import data/option as option
 
 export add, sub, mul, and, or, not, eq, ne, lt, le, gt, ge
-export of-i32, of-u32, of-i16, of-u8, to-i32, to-u32, to-i16, to-u8
+export of-i32, of-u32, of-i16, of-u8, of-nat, length-of, to-i32, to-u32, to-i16, to-nat
 export shl, shr, div, min, max, align-up, highest-bit, lowest-bit
+
+-- | A count that's too big for a word is as far from any that the engine has as can be.
+of-nat: Nat -> I64
+of-nat n = option/from 9223372036854775807 (nat/checked-to-i64 n)
+
+length-of: forall a. List a -> I64
+length-of xs = of-nat (length-nat xs)
+
+-- | A size or a count that came from outside. If it's negative or has more than 32 bits, it
+-- makes no sense, and is taken to be zero.
+to-nat: I64 -> Nat
+to-nat n = maybe 0 u32-to-nat (checked-i64-to-u32 n)
 
 #[inline(always)]
 shl: I64 -> I64 -> I64
@@ -32,7 +46,7 @@ shr a n = wrapping-shr-i64 a (to-u32 n)
 
 -- | Division that rounds towards zero. Anything divided by zero is zero.
 div: I64 -> I64 -> I64
-div a b = maybe 0 (\q -> q) (checked-div-i64 a b)
+div a b = option/from 0 (checked-div-i64 a b)
 
 #[inline(always)]
 min: I64 -> I64 -> I64

@@ -16,9 +16,7 @@ import client as client
 import connection (Connection, Stays, Leaves, Dismissed)
 import connection as connection
 import console as console
-import data/bytes as bytes
 import data/machine (u16-to-be, u16-from-be, u32-to-be, u32-from-be)
-import data/map (Map)
 import data/map as table
 import data/string as string
 import memory
@@ -257,8 +255,7 @@ post-each sockets now packets gone = case packets of
     Nowhere -> post-each sockets now others gone
     Port host port -> do
       write-place sockets.place host port
-      _ <- c-sendto sockets.datagrams (bytes/bytes-data packet) (bytes/len-i64 packet) 0 (address sockets.place) (word/to-i32 endpoint/size)
-      console/keep packet
+      _ <- outside/with-bytes packet (\start size -> c-sendto sockets.datagrams start size 0 (address sockets.place) (word/to-i32 endpoint/size))
       post-each sockets now others gone
     Connected number -> case table/lookup number sockets.connections of
       None -> post-each sockets now others (to : gone)
@@ -277,9 +274,7 @@ flush-each sockets now all = case all of
 flush: F64 -> Connection -> [IO] Connection
 flush now one = do
   let ready = connection/prepare one
-  let start = word/add (bytes/bytes-data ready.leaving) ready.gone
-  sent <- c-sendto ready.file start (word/sub (bytes/len-i64 ready.leaving) ready.gone) c/no-waiting 0 0
-  console/keep ready.leaving
+  sent <- outside/with-bytes ready.leaving (\start size -> c-sendto ready.file (word/add start ready.gone) (word/sub size ready.gone) c/no-waiting 0 0)
   if sent > 0 then connection/count-sent ready now sent else ready
 
 -- | Give clients what is left for them, for as long as they take it.

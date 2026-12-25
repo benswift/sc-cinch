@@ -5,7 +5,6 @@
 -- starts. In a score, each one is made when a plugin first asks for it.
 
 import allocation as allocation
-import data/machine
 import memory
 import word as word
 

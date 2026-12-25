@@ -8,7 +8,6 @@
 -- for the audio thread. In a function whose only effect is `Engine`, opening a file
 -- or waiting for another thread is a type error.
 
-import data/machine
 
 export Engine
 export Ptr (..), Stored, peek, poke, stride

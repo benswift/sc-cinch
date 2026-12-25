@@ -13,14 +13,13 @@ import allocation as allocation
 import chore (Chore, Finding, Slow, slowly, pause)
 import chore as chore
 import compile as compile
-import console as console
-import data/bytes as bytes
 import data/map as table
 import data/nat as nat
 import data/string as string
 import files as files
 import memory
 import order (Order, order)
+import outside as outside
 import reach (Allowed)
 import reach as reach
 import record (SwapBuffer, SwapTemplates)
@@ -125,10 +124,7 @@ start w = do
 
 -- | How many definitions there are. Each variant counts as one.
 definition-count: Library -> I64
-definition-count library = size-of (versions-of (table/values library.definitions))
-
-size-of: forall a. List a -> I64
-size-of xs = maybe 0 (\n -> n) (nat/checked-to-i64 (length-nat xs))
+definition-count library = word/length-of (versions-of (table/values library.definitions))
 
 -- | How far a job has got. One that is waiting has the rest of the job in it.
 data Progress (r: Region)
@@ -350,7 +346,7 @@ change library definitions retired = do
   -- This keeps the first of two with the same name, and a definition beats a variant.
   let ordered = append (filter (\v -> v.is-announced) all) (filter (\v -> not v.is-announced) all)
   let versions = table/values (table/from-pairs (map (\v -> (v.number, v)) ordered))
-  let count = size-of versions
+  let count = word/length-of versions
   let edition = word/add library.edition 1
   pairs <- allocation/allocate (word/mul count 16)
   write-pairs pairs versions
@@ -446,9 +442,7 @@ zero-buffer library i = do
 
 run-generator: Library -> I64 -> String -> Bytes -> [IO, Slow, ..Engine] Product
 run-generator library i name arguments = do
-  let raw = string/to-bytes name
-  known <- plugins-has-generator (bytes/bytes-data raw) (bytes/len-i64 raw)
-  console/keep raw
+  known <- outside/with-text name plugins-has-generator
   mirror <- mirror-of library i
   samples <- peek (buffer/samples mirror)
   -- The generators work out sizes in bytes as 32-bit numbers.
