@@ -269,9 +269,9 @@ add library made = do
   change library definitions retired
 
 arrive: (Map String Definition, List Version) -> Definition -> (Map String Definition, List Version)
-arrive (definitions, replaced) d = case table/lookup d.name definitions of
-  Some old -> (table/insert d.name d definitions, append old.versions replaced)
-  None -> (table/insert d.name d definitions, replaced)
+arrive (definitions, replaced) d =
+  let before = maybe [] (\old -> old.versions) (table/lookup d.name definitions)
+  in (table/insert d.name d definitions, append before replaced)
 
 -- | Note in a definition's templates that they belong together.
 relate: I64 -> Definition -> Engine Unit

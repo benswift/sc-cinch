@@ -15,10 +15,12 @@ import abi/ugen as ugen
 import abi/wire as wire
 import abi/world as world
 import allocation as allocation
+import category/traversable (traverse)
 import data/bytes as bytes
 import data/map as table
 import data/option as option
 import data/string as string
+import loop (gather)
 import memory
 import outside as outside
 import state as state
@@ -78,16 +80,13 @@ find-class name = do
   found <- outside/with-text name plugins-unit
   Ptr found
 
-parts-of: List UnitSpec -> [IO, ..Engine] Result Problem (List Part)
-parts-of units = case units of
-  Nil -> Ok []
-  Cons unit others -> do
-    class <- find-class (synthdef/unit-name unit)
-    if is-null class then Err (UnknownUnit (synthdef/unit-name unit))
-      else do
-        bytes <- peek (kind/unit-size class)
-        rest <-? parts-of others
-        Ok (Part { description = unit, class, body-size = word/align-up bytes 32 } : rest)
+part-of: UnitSpec -> [IO, ..Engine] Result Problem Part
+part-of unit = do
+  class <- find-class (synthdef/unit-name unit)
+  if is-null class then Err (UnknownUnit (synthdef/unit-name unit))
+    else do
+      bytes <- peek (kind/unit-size class)
+      Ok (Part { description = unit, class, body-size = word/align-up bytes 32 })
 
 -- Laying out the image
 
@@ -193,7 +192,8 @@ wire-at site n = offset site.image (word/add site.layout.wires (word/mul (word/o
 
 compile: Ptr World -> Ptr State -> SynthDef -> List F32 -> [IO, ..Engine] Result Problem (Ptr Template)
 compile w s def controls = do
-  parts <-? parts-of (synthdef/def-units def)
+  found <- gather (synthdef/def-units def) part-of
+  parts <-? traverse identity found
   limit <- peek (state/scratch-count s)
   let wiring = wiring/wire (length-nat (synthdef/def-constants def)) (synthdef/def-units def)
   let needed = wiring/buffers-needed wiring

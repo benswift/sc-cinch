@@ -45,20 +45,12 @@ buffers-needed w = w.needed
 wire: Nat -> List UnitSpec -> Wiring
 wire constants units =
   let
-    (starts, wires) = first-outputs constants units
-    firsts = array/from-list starts
-    steps = steps-from 0 constants firsts units
+    firsts = array/from-list (scanl (\n unit -> n + length-nat (synthdef/unit-outputs unit)) constants units)
+    wires = constants + length-nat (concat-map synthdef/unit-outputs units)
+    steps = map (step-of firsts) (indexed units)
     last-uses = foldl note-uses (array/replicate wires 0) steps
     shelf = foldl allocate (Shelf { free = [], used = 0, chosen = array/replicate wires None, last-uses }) steps
   in Wiring { firsts, buffers = shelf.chosen, needed = shelf.used }
-
--- | The number of each unit's first output, and of wires altogether.
-first-outputs: Nat -> List UnitSpec -> (List Nat, Nat)
-first-outputs next units = case units of
-  Nil -> ([], next)
-  Cons unit others ->
-    let (later, wires) = first-outputs (next + length-nat (synthdef/unit-outputs unit)) others
-    in (next : later, wires)
 
 -- | What a unit does with wires.
 data Step = {
@@ -67,23 +59,12 @@ data Step = {
   read: List Nat
 }
 
-steps-from: Nat -> Nat -> Array Nat -> List UnitSpec -> List Step
-steps-from position first firsts units = case units of
-  Nil -> []
-  Cons unit others ->
-    let
-      outputs = synthdef/unit-outputs unit
-      step = Step {
-        position,
-        written = numbered first outputs,
-        read = map (number-from firsts) (synthdef/unit-inputs unit)
-      }
-    in step : steps-from (position + 1) (first + length-nat outputs) firsts others
-
-numbered: forall a. Nat -> List a -> List (Nat, a)
-numbered n xs = case xs of
-  Nil -> []
-  Cons x others -> (n, x) : numbered (n + 1) others
+step-of: Array Nat -> (Nat, UnitSpec) -> Step
+step-of firsts (position, unit) = Step {
+  position,
+  written = map (\(n, rate) -> (number-from firsts (Output position n), rate)) (indexed (synthdef/unit-outputs unit)),
+  read = map (number-from firsts) (synthdef/unit-inputs unit)
+}
 
 -- | Every place that is written to is there already, so nothing is ever lost.
 put: forall a. Array a -> Nat -> a -> Array a

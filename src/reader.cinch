@@ -150,11 +150,11 @@ padded-blob input = do
       Ok (raw, after)
 
 -- | Read the same thing several times.
-many: forall a. Nat -> (Input -> Result Malformed (a, Input)) -> Input -> Result Malformed (List a, Input)
+many: forall a e. Nat -> (Input -> Result e (a, Input)) -> Input -> Result e (List a, Input)
 many count item input = many-onto [] count item input
 
 #[decreases(count)]
-many-onto: forall a. List a -> Nat -> (Input -> Result Malformed (a, Input)) -> Input -> Result Malformed (List a, Input)
+many-onto: forall a e. List a -> Nat -> (Input -> Result e (a, Input)) -> Input -> Result e (List a, Input)
 many-onto found count item input =
   if count == 0 then Ok (reverse found, input)
   else do

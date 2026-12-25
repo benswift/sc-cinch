@@ -122,16 +122,8 @@ decode file = do
   (number, b) <-? map-err Damaged (reader/i32 a)
   version <-? if number == 1 then Ok One else if number == 2 then Ok Two else Err (UnknownVersion number)
   (defs, c) <-? map-err Damaged (reader/count16 b)
-  (found, _) <-? definitions version defs c []
+  (found, _) <-? reader/many defs (definition version) c
   Ok found
-
-#[decreases(left)]
-definitions: Version -> Nat -> Input -> List SynthDef -> Result Problem (List SynthDef, Input)
-definitions version left input found =
-  if left == 0 then Ok (reverse found, input)
-  else do
-    (def, end) <-? definition version input
-    definitions version (left - 1) end (def : found)
 
 definition: Version -> Input -> Result Problem (SynthDef, Input)
 definition version input = do
@@ -198,7 +190,7 @@ index version input = case version of
 checked-units: String -> Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
 checked-units def constant-count control-count raw = do
   let counts = array/from-list (map (\u -> length-nat u.raw-outputs) raw)
-  units <-? resolve-from def constant-count counts 0 raw
+  units <-? traverse (checked-unit def constant-count counts) (indexed raw)
   case find-index (\u -> not (controls-exist control-count u)) units of
     Some position -> Err (BadControls def position)
     None -> maybe (Ok units) (\position -> Err (BadOutput def position)) (find-index (\u -> not (outputs-fit u)) units)
@@ -227,17 +219,13 @@ is-audio rate = case rate of
   Control -> False
   Demand -> False
 
--- | Check units in order. `counts` is how many outputs each one has.
-resolve-from: String -> Nat -> Array Nat -> Nat -> List RawUnit -> Result Problem (List UnitSpec)
-resolve-from def constant-count counts position raw = case raw of
-  Nil -> Ok []
-  Cons u others -> do
-    rate <-? rate-of def u.raw-rate
-    outputs <-? traverse (rate-of def) u.raw-outputs
-    inputs <-? from-option (BadInput def position) (traverse (source constant-count counts position) u.raw-inputs)
-    let checked = UnitSpec { class = u.raw-class, rate, special = u.raw-special, inputs, outputs }
-    later <-? resolve-from def constant-count counts (position + 1) others
-    Ok (checked : later)
+-- | `counts` is how many outputs each unit has.
+checked-unit: String -> Nat -> Array Nat -> (Nat, RawUnit) -> Result Problem UnitSpec
+checked-unit def constant-count counts (position, u) = do
+  rate <-? rate-of def u.raw-rate
+  outputs <-? traverse (rate-of def) u.raw-outputs
+  inputs <-? from-option (BadInput def position) (traverse (source constant-count counts position) u.raw-inputs)
+  Ok (UnitSpec { class = u.raw-class, rate, special = u.raw-special, inputs, outputs })
 
 -- | A unit can only read the outputs of those before it.
 source: Nat -> Array Nat -> Nat -> (I32, I32) -> Option Source
@@ -251,9 +239,9 @@ source constant-count counts position (from, which) = do
       if output < outputs then Some (Output unit output) else None
 
 rate-of: String -> U8 -> Result Problem Rate
-rate-of def n =
-  if n == 0 then Ok Scalar
-  else if n == 1 then Ok Control
-  else if n == 2 then Ok Audio
-  else if n == 3 then Ok Demand
-  else Err (UnknownRate def n)
+rate-of def n = case n of
+  0 -> Ok Scalar
+  1 -> Ok Control
+  2 -> Ok Audio
+  3 -> Ok Demand
+  _ -> Err (UnknownRate def n)
