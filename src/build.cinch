@@ -53,7 +53,7 @@ build o real-time sample-rate = do
   mirror <- allocation/allocate (word/mul o.buffers buffer/size)
   generators <- allocation/allocate (word/mul o.generators random/size)
   index <- allocation/allocate (word/mul index-size 8)
-  memory <- allocation/allocate pool-size
+  memory <- if real-time then allocation/allocate pool-size else allocation/reserve pool-size
   scratch <- allocation/allocate (word/mul (word/mul o.wire-buffers (word/align-up block 16)) 4)
   commands <- allocation/allocate (ring/size-for command-limit)
   waiting <- allocation/allocate (schedule/size-for schedule-limit)

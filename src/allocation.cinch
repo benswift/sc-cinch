@@ -3,9 +3,10 @@
 import memory
 import word as word
 
-export allocate, free
+export allocate, reserve, free
 
 foreign import ccall "aligned_alloc" aligned-alloc: I64 -> I64 -> [IO] I64
+foreign import ccall "calloc" c-calloc: I64 -> I64 -> [IO] I64
 foreign import ccall "free" c-free: I64 -> [IO] Unit
 
 -- | Cleared memory on a 64-byte boundary, or null if there is not enough. Clearing
@@ -18,6 +19,13 @@ allocate bytes = do
     else do
       clear (Ptr address) size
       Ptr address
+
+-- | The same, but the system supplies each page when something first uses it. That's for
+-- scores, where nothing has to be on time. This memory is there to stay.
+reserve: forall a. I64 -> [IO] Ptr a
+reserve bytes = do
+  address <- c-calloc 1 (word/add bytes 64)
+  Ptr (word/align-up address 64)
 
 free: forall a. Ptr a -> [IO] Unit
 free p = c-free (address p)
