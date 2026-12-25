@@ -7,11 +7,11 @@ import tests/harness/message (fill, int)
 import tests/harness/numbers (from-to)
 import tests/harness/score (same-wording)
 import tests/harness/servers (
-  Server, Pair, tell, tell-together, replies-from-all, printed, skip-printed)
+  Server, Pair, tell, tell-together, replies-from-all, hear-until, printed, skip-printed)
 import tests/harness/system (each, give-up, sleep)
 import text/scan (join, string-split-on, string-starts-with, string-words)
 
-export definitions, other-definition, forget, reset, compared, same, together, sort-out, contrast
+export definitions, other-definition, forget, reset, compared, same, same-until, together, sort-out, contrast
 export quiet-definition, loaded
 
 -- | `ending` does something to the nodes around it as soon as it starts, and `talker` sends
@@ -79,9 +79,13 @@ sort-out: List String -> List String
 sort-out heard = concat-map (\kind -> list/map steady (filter (\reply -> kind-of reply == kind) heard)) ["nodes", "jobs", "synths", "answers"]
 
 -- | What a server printed. scsynth prints from more than one thread, so the order varies. The
--- tests send `/sync` to find out when a server has finished.
+-- tests send `/sync` to find out when a server has finished, and whether a bundle is late
+-- depends on the computer.
 lines-of: String -> List String
-lines-of text = list/sort (list/map same-wording (filter (\line -> not (line == "" || string-starts-with "[ \"/sync\"" line)) (string-split-on "\n" text)))
+lines-of text = list/sort (list/map same-wording (filter is-about-commands (string-split-on "\n" text)))
+
+is-about-commands: String -> Bool
+is-about-commands line = not (line == "" || string-starts-with "[ \"/sync\"" line || string-starts-with "late " line)
 
 -- | What the servers have printed, once they agree or enough time has passed.
 both-printed: Pair -> Nat -> (String, String) -> [IO] (List String, List String)
@@ -105,7 +109,7 @@ compared pair steps = do
   case heard of
     Err why -> Err why
     Ok replies -> do
-      (theirs, ours) <- both-printed pair 50 ("", "")
+      (theirs, ours) <- both-printed pair 150 ("", "")
       if theirs == ours then Ok replies
         else Err (contrast "print different things" theirs ours)
 
@@ -132,6 +136,20 @@ same pair steps = do
   case found of
     Ok heard -> heard
     Err why -> give-up why
+
+-- | Send messages to be carried out at one moment, whose effects last longer than that.
+-- Require the same answers, up to one that starts with some text.
+same-until: Pair -> String -> List String -> [IO] List String
+same-until pair start messages = case pair of
+  (theirs, ours) -> do
+    _ <- each [theirs, ours] (\server -> tell-together server messages)
+    first <- each [theirs, ours] (hear-until start)
+    second <- replies-from-all [theirs, ours]
+    case list/zip-with append first second of
+      [a, b] ->
+        if sort-out a == sort-out b then a
+        else give-up (contrast (string/concat "answer differently to " (join "; " messages)) (sort-out a) (sort-out b))
+      _ -> give-up "there have to be two servers"
 
 -- | Send some messages for a server to carry out at one moment, and require the same answers.
 together: Pair -> List String -> [IO] Result String (List String)

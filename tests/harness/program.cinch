@@ -1,0 +1,24 @@
+-- The two engines, as a shell finds them. `$root` is the project's folder, and `$SCCINCH` can
+-- name another build of sccinch.
+
+export Program (..), title, command, libraries, plugins
+
+data Program
+  | Theirs
+  | Ours
+
+title: Program -> String
+title program = case program of
+  Theirs -> "scsynth"
+  Ours -> "sccinch"
+
+command: Program -> String
+command program = case program of
+  Theirs -> "$SC_ROOT/bin/scsynth"
+  Ours -> "${SCCINCH:-$root/.work/sccinch}"
+
+libraries: String
+libraries = "$SC_ROOT/lib:$SC_ROOT/lib/x86_64-linux-gnu"
+
+plugins: String
+plugins = "$SC_ROOT/lib/SuperCollider/plugins"

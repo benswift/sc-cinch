@@ -9,13 +9,15 @@ import effect/test (Check, Pass, Fail)
 import tests/harness/definition (received)
 import tests/harness/message (encoded, fill, int, real)
 import tests/harness/numbers (number, upto)
+import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/sound (Sound, float-at, sound-file)
-import tests/harness/system (each, give-up, own-folder, read-text, shell, u32-at, write)
+import tests/harness/system (
+  each, give-up, own-folder, quoted, read-text, shell, succeed, u32-at, write)
 import text/binary (u32, u64, BigEndian)
-import text/scan (join, string-split-on, string-starts-with)
+import text/scan (join, string-split-on, string-starts-with, string-strip)
 import word as word
 
-export Score, score, with-options, at-rate, with-variables, looking-inside
+export Score, score, with-options, at-rate, with-variables, looking-inside, processor-time
 export same, difference, growth, ours, attempt, Ending (..), encoded-score
 export lines-in, same-wording, mentions, says, never-says
 
@@ -82,48 +84,40 @@ data Ending
   | Stopped String
   | Died String
 
-data Program
-  | Theirs
-  | Ours
-
-name-of: Program -> String
-name-of engine = case engine of
-  Theirs -> "scsynth"
-  Ours -> "sccinch"
-
-program-of: Program -> String
-program-of engine = case engine of
-  Theirs -> "$SC_ROOT/bin/scsynth"
-  Ours -> "${SCCINCH:-$root/.work/sccinch}"
-
 -- | Render a score with some engines at the same time.
 render: List Program -> Bytes -> Score -> [IO] List Ending
 render engines raw s = do
   folder <- own-folder
   write (string/concat folder "/score.osc") raw
-  let line = fill "ulimit -c 0; root=$PWD; cd '%' && { % wait; }" [folder, string/concat-all (list/map (command s) engines)]
+  let line = fill "ulimit -c 0; root=$PWD; cd '%' && { % wait; }" [folder, string/concat-all (list/map (\engine -> fill "{ %; echo $? >%.status; } & " [rendering s engine, title engine]) engines)]
   (_, trouble) <- shell line
   if trouble == "" then each engines (ending folder) else give-up trouble
 
-command: Score -> Program -> String
-command s engine = fill
-  "{ % LD_LIBRARY_PATH=$SC_ROOT/lib:$SC_ROOT/lib/x86_64-linux-gnu timeout -s KILL 20 % -N score.osc _ %.wav % WAV float -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1; echo $? >%.status; } & "
-  [join " " s.variables, program-of engine, name-of engine, int s.rate, int s.channels, plugins, join " " s.options, name-of engine, name-of engine]
+-- | A shell command that renders the score in the file `score.osc`.
+rendering: Score -> Program -> String
+rendering s engine = fill
+  "% LD_LIBRARY_PATH=% timeout -s KILL 20 % -N score.osc _ %.wav % WAV float -i 0 -o % -z 64 -U % -D 0 % >%.log 2>&1"
+  [join " " s.variables, libraries, command engine, title engine, int s.rate, int s.channels, plugins, join " " s.options, title engine]
 
-plugins: String
-plugins = "$SC_ROOT/lib/SuperCollider/plugins"
-
+-- | How many seconds of processor time an engine takes for a score, without the system's.
+processor-time: Program -> Bytes -> Score -> [IO] F64
+processor-time engine raw s = do
+  folder <- own-folder
+  write (string/concat folder "/score.osc") raw
+  let line = fill "root=$PWD; cd '%' && TIMEFORMAT=%3U && time %" [folder, "%", rendering s engine]
+  text <- succeed (string/concat "bash -c " (quoted line))
+  f64-from-decimal (string/to-bytes (string-strip text))
 
 ending: String -> Program -> [IO] Ending
 ending folder engine = do
-  let file = string/concat-all [folder, "/", name-of engine]
+  let file = string/concat-all [folder, "/", title engine]
   log <- read-text (string/concat file ".log")
   status <- read-text (string/concat file ".status")
   if status == "0\n" then do
       sound <- sound-file (string/concat file ".wav")
       Played (Sound { channels = sound.channels, samples = sound.samples, log })
     else do
-      let report = string/concat-all [name-of engine, " ended with status ", status, log]
+      let report = string/concat-all [title engine, " ended with status ", status, log]
       if string/byte-length status > 3 then Died report else Stopped report
 
 -- Comparing

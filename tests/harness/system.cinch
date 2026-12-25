@@ -19,7 +19,7 @@ export say, give-up, must, each, all-of
 export quoted, words, shell, succeed
 export read, read-text, lenient, write, setting, own-folder, own-number
 export byte-at, u16-at, u32-at, piece
-export now, today, sleep
+export now, today, sleep, keeping-up
 
 foreign import ccall "exit" c-exit: I32 -> [IO] Unit
 foreign import ccall "getpid" c-getpid: [IO] I32
@@ -181,6 +181,21 @@ today: [IO] F64
 today = do
   ns <- clock/wall-ns
   div-f64 (u64-to-f64 ns) 1.0e9
+
+-- | Do something that only tells us anything if the computer keeps up, and return nothing if
+-- it didn't. This gets a number of seconds to go by, which doubles each time.
+keeping-up: forall a. Nonempty a => String -> (F64 -> [IO] Option a) -> [IO] a
+keeping-up what attempt = slower what 7 0.05 attempt
+
+#[decreases(tries)]
+slower: forall a. Nonempty a => String -> Nat -> F64 -> (F64 -> [IO] Option a) -> [IO] a
+slower what tries seconds attempt =
+  if tries == 0 then give-up (string/concat "even with a lot of time, this can't be seen: " what)
+  else do
+    found <- attempt seconds
+    case found of
+      Some x -> x
+      None -> slower what (tries - 1) (mul-f64 seconds 2.0) attempt
 
 sleep: F64 -> [IO] Unit
 sleep seconds =

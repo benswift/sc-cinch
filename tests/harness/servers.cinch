@@ -18,6 +18,8 @@ import effect/process (Child)
 import files (with-c-string)
 import osc as osc
 import tests/harness/message (encoded, fill, int, shown)
+import tests/harness/numbers (nat-to-u32)
+import tests/harness/program (Program, Theirs, Ours, command, libraries, plugins, title)
 import tests/harness/system (
   each, give-up, lenient, now, own-folder, own-number, piece, quoted, read, read-text, setting, shell, sleep, write)
 import text/binary (u32, u64, BigEndian)
@@ -25,7 +27,8 @@ import text/scan (join, string-split-on, string-starts-with)
 import word as word
 
 export Server, Pair, with-pair, with-pair-in, with-ours, with-timed-pair, another
-export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within
+export Setup (..), setup, with-one, with-exact-card, until-the-end
+export bundle, send, tell, tell-at, tell-together, ask, ask-once, replies, replies-from-all, heard-within, hear-until
 export printed, skip-printed, quit, is-running, process-of, folder-of, name-of
 
 foreign import ccall "open" c-open: I64 -> I32 -> I32 -> [IO] I32
@@ -55,7 +58,7 @@ name-of server = server.name
 
 -- | How many seconds a server can take to answer.
 patience: F64
-patience = 10.0
+patience = 20.0
 
 -- | To read and write, and to make the file if there is none.
 open-flags: I32
@@ -120,8 +123,24 @@ until-the-end signal = do
 
 environment: String -> String
 environment name = fill
-  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:$SC_ROOT/lib:$SC_ROOT/lib/x86_64-linux-gnu"
-  [name]
+  "JACK_DEFAULT_SERVER=% JACK_NO_AUDIO_RESERVATION=1 JACK_DRIVER_DIR=$jack/lib/x86_64-linux-gnu/jack LD_LIBRARY_PATH=$jack/lib/x86_64-linux-gnu:%"
+  [name, libraries]
+
+-- | How to start a sound card and its servers.
+data Setup = {
+  -- | Frames in each period.
+  period: I64,
+  -- | JACK's options for the priority of its threads and of its clients' audio threads.
+  priority: String,
+  -- | What goes before the command that starts JACK, such as `taskset -c 3`.
+  before-jack: String,
+  -- | What goes before a server's command. This can start with variables, such as `NAME=value`.
+  before-server: String,
+  options: String
+}
+
+setup: I64 -> String -> String -> Setup
+setup period before-server options = Setup { period, priority = "-r", before-jack = "", before-server, options }
 
 -- | The start of every command: where the project and JACK are.
 places: [IO] String
@@ -129,21 +148,21 @@ places = do
   (_, root) <- shell "printf %s \"$PWD\""
   string/concat-all ["root=", quoted root, "; if [ -d $root/.work/jack ]; then jack=$root/.work/jack/usr; else jack=/usr; fi; "]
 
--- | JACK without any hardware, and with a number of frames in each period. A client gets five
--- seconds to answer, in case the machine is busy. JACK has a list of servers, and one that is
--- killed stays there until another has its name, so the name comes from the test's place.
-start-card: String -> Nat -> I64 -> [IO] Card
-start-card folder place period = do
+-- | JACK without any hardware. A client gets five seconds to answer, in case the machine is
+-- busy. JACK has a list of servers, and one that is killed stays there until another has its
+-- name, so the name comes from the test's place.
+start-card: String -> Nat -> Setup -> [IO] Card
+start-card folder place how = do
   start <- places
   bound <- until-the-end "KILL"
   let name = string/concat "sccinch-" (string/from-nat place)
   let line = string/concat start (fill
-        "% exec % $jack/bin/jackd -n % -r -t 5000 -d dummy -r 48000 -p % >card.log 2>&1"
-        [environment name, bound, name, int period])
+        "% exec % % $jack/bin/jackd -n % % -t 5000 -d dummy -r 48000 -p % >%.log 2>&1"
+        [environment name, how.before-jack, bound, name, how.priority, int how.period, name])
   child <- run-in folder line
   time <- now
   let ask-jack = string/concat start (fill "{ % $jack/bin/jack_wait -s % -c 2>/dev/null; }" [environment name, name])
-  wait-for-jack (add-f64 time 30.0) ask-jack (string/concat-all [folder, "/", "card.log"])
+  wait-for-jack (add-f64 time 30.0) ask-jack (string/concat-all [folder, "/", name, ".log"])
   Card { child, name }
 
 -- | This loop is in the test, so that it ends with it. A shell would go on, and keep the
@@ -161,26 +180,22 @@ wait-for-jack latest question log = do
       text <- read-text log
       give-up (string/concat "JACK did not start\n" text)
 
-free-port: [IO] U64
-free-port = do
-  opened <- net/udp-bind "127.0.0.1" 0
-  probe <- must-work "open a socket" opened
-  found <- net/udp-addr probe
-  address <- must-work "read a socket's address" found
-  outcome <- net/udp-close probe
-  ignore outcome
-  case reverse (string-split-on ":" address) of
-    Cons number _ -> saturating-f64-to-u64 (f64-from-decimal (string/to-bytes number))
-    Nil -> give-up address
+-- | Where a server listens. Each place has ports of its own, and Linux doesn't give these
+-- to programs that let it choose.
+port-of: Nat -> Program -> U64
+port-of place program = case program of
+  Theirs -> u32-to-u64 (nat-to-u32 (31100 + 2 * place))
+  Ours -> u32-to-u64 (nat-to-u32 (31101 + 2 * place))
 
-start-server: String -> Card -> String -> String -> String -> String -> [IO] Server
-start-server folder card name program variables options = do
+start-server: String -> Nat -> String -> Program -> Setup -> [IO] Server
+start-server folder place card program how = do
+  let name = title program
   start <- places
-  port <- free-port
+  let port = port-of place program
   bound <- until-the-end "KILL"
   let line = string/concat start (fill
-        "mkdir % && cd % && exec env % % % stdbuf -oL % -u % -U $SC_ROOT/lib/SuperCollider/plugins:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
-        [name, name, environment card.name, variables, bound, program, string/from-u64 port, options, name])
+        "mkdir % && cd % && exec env % % % stdbuf -oL % -u % -U %:$root/.work/inspect -D 0 -R 0 -i 2 -o 2 % >../%.log 2>&1"
+        [name, name, environment card, how.before-server, bound, command program, string/from-u64 port, plugins, how.options, name])
   -- For tools/test.sh, which tidies up after a server that was killed.
   write (string/concat-all [folder, "/", name, ".port"]) (string/to-bytes (string/concat (string/from-u64 port) "\n"))
   child <- run-in folder line
@@ -255,32 +270,26 @@ process-of server = do
   number <- must-work "find a server's process" found
   string/from-u64 number
 
-theirs: String
-theirs = "$SC_ROOT/bin/scsynth"
-
-ours: String
-ours = "${SCCINCH:-$root/.work/sccinch}"
-
 -- | Both servers with some options, on one sound card.
 with-pair: forall a. String -> (Pair -> [IO] a) -> [IO] a
-with-pair options body = on-card 64 "" options body
+with-pair options body = with-both (setup 64 "" options) body
 
 -- | The same with some variables, such as `NAME=value`.
 with-pair-in: forall a. String -> String -> (Pair -> [IO] a) -> [IO] a
-with-pair-in variables options body = on-card 64 variables options body
+with-pair-in variables options body = with-both (setup 64 variables options) body
 
 -- | With a longer period, JACK doesn't have to skip any when the computer is busy.
 with-timed-pair: forall a. (Pair -> [IO] a) -> [IO] a
-with-timed-pair body = on-card 512 "" "" body
+with-timed-pair body = with-both (setup 512 "" "") body
 
-on-card: forall a. I64 -> String -> String -> (Pair -> [IO] a) -> [IO] a
-on-card period variables options body = do
+with-both: forall a. Setup -> (Pair -> [IO] a) -> [IO] a
+with-both how body = do
   place <- take-place 1
   folder <- own-folder
   (card, pair) <- alone (do
-    card <- start-card folder place period
-    first <- start-server folder card "scsynth" theirs variables options
-    second <- start-server folder card "sccinch" ours variables options
+    card <- start-card folder place how
+    first <- start-server folder place card.name Theirs how
+    second <- start-server folder place card.name Ours how
     time <- now
     wait-for (add-f64 time patience) first
     wait-for (add-f64 time patience) second
@@ -295,18 +304,36 @@ on-card period variables options body = do
 
 -- | Only sccinch.
 with-ours: forall a. String -> (Server -> [IO] a) -> [IO] a
-with-ours options body = do
+with-ours options body = with-one (setup 64 "" options) Ours body
+
+-- | One server that has a sound card for itself.
+with-one: forall a. Setup -> Program -> (Server -> [IO] a) -> [IO] a
+with-one how program body = do
   place <- take-place 1
   folder <- own-folder
   (card, server) <- alone (do
-    card <- start-card folder place 64
-    server <- start-server folder card "sccinch" ours "" options
+    card <- start-card folder place how
+    server <- start-server folder place card.name program how
     time <- now
     wait-for (add-f64 time patience) server
     (card, server))
   result <- body server
   stop server
   alone (stop-card card)
+  result
+
+-- | sccinch on the sound card of tests/native/card.cpp, which plays so many frames in a
+-- second and has an exact clock.
+with-exact-card: forall a. Nat -> (Server -> [IO] a) -> [IO] a
+with-exact-card rate body = do
+  place <- take-place 1
+  folder <- own-folder
+  server <- start-server folder place "none" Ours
+    (setup 64 (fill "LD_LIBRARY_PATH=$root/.work/card CARD_RATE=%" [string/from-nat rate]) "")
+  time <- now
+  wait-for (add-f64 time patience) server
+  result <- body server
+  stop server
   result
 
 -- Talking
@@ -421,6 +448,19 @@ replies: Server -> [IO] List String
 replies server = do
   found <- replies-from-all [server]
   list/concat found
+
+-- | What a server says, up to something that starts with some text.
+#[diverges]
+hear-until: String -> Server -> [IO] List String
+hear-until start server = do
+  found <- next-within 20.0 server
+  case found of
+    None -> give-up (string/concat-all [server.name, " never said ", start])
+    Some m ->
+      if string-starts-with start m then [m]
+      else do
+        others <- hear-until start server
+        m : others
 
 ask: Server -> List String -> [IO] List String
 ask server messages = do

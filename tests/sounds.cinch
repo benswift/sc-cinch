@@ -10,7 +10,7 @@ import effect/fs as fs
 import effect/test (Check, Pass, Fail, assert, assert-eq)
 import effect/test/property (Gen, gen-element)
 import tests/harness/definition (received)
-import tests/harness/message (fill, int)
+import tests/harness/message (fill, int, real)
 import tests/harness/numbers (nat-to-i64, from-to, number, upto, whole)
 import tests/harness/pair (reset, compared, same)
 import tests/harness/property (for-any, lists)
@@ -18,11 +18,11 @@ import tests/harness/random (advance, below)
 import tests/harness/score (score)
 import tests/harness/score as score
 import tests/harness/servers (
-  Server, Pair, with-pair, with-ours, tell, tell-together, ask, replies, heard-within, printed, quit, process-of,
+  Server, Pair, with-pair, with-ours, tell, tell-together, ask, replies, hear-until, printed, quit, process-of,
   folder-of, name-of)
 import tests/harness/sound (Sound, sound-file, write-sound, frames, sample, samples-in)
 import tests/harness/system (
-  all-of, each, give-up, now, own-folder, piece, quoted, read, read-text, sleep, succeed, write)
+  all-of, each, give-up, keeping-up, now, own-folder, piece, quoted, read, read-text, sleep, succeed, write)
 import text/scan (join, string-contains, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
 
@@ -310,36 +310,53 @@ has-sound sound channel = any (\frame -> not (feq-f32 (sample sound frame channe
 
 -- Recording
 
--- | Play a definition that writes buffer 1 to a file.
-recorded: Server -> String -> String -> String -> F64 -> [IO] Unit
-recorded server definition file samples seconds = do
-  _ <- ask server [received (string/concat "def recorder\n" definition), "/b_alloc 1 8192 1"]
-  _ <- ask server [fill "/b_write 1 % wav % 0 0 1" [file, samples]]
-  _ <- ask server ["/s_new recorder 1000 0 0"]
-  sleep seconds
-  _ <- ask server ["/n_free 1000"]
+-- | How to write a file: its name, how it has its samples and how many bytes each of them
+-- takes, and the frames that buffer 1 has.
+data Tape = { file: String, samples: String, width: I64, size: I64 }
+
+-- | Play a definition that writes buffer 1 to a file, until the buffer has been full twice.
+recorded: Server -> String -> Tape -> [IO] Unit
+recorded server definition tape = do
+  let seconds = div-f64 (number (word/add (word/mul tape.size 2) 640)) 48000.0
+  _ <- ask server [
+    received (fill "def recorder\n%\nLine.kr(0, 0, %, 2)" [definition, real seconds]), fill "/b_alloc 1 % 1" [int tape.size],
+    fill "/b_write 1 % wav % 0 0 1" [tape.file, tape.samples]]
+  tell server ["/s_new recorder 1000 0 0"]
+  _ <- hear-until "/n_end 1000 " server
   -- DiskOut has a thread of its own that does the writing.
-  sleep 0.05
+  until-written (string/concat-all [folder-of server, "/", tape.file]) (word/mul (word/mul tape.size 2) tape.width) 2000
   _ <- ask server ["/b_close 1", "/d_free recorder"]
   ()
+
+-- | Wait until a file has this many bytes.
+until-written: String -> I64 -> Nat -> [IO] Unit
+until-written file bytes tries = do
+  raw <- read file
+  if word/ge (bytes/len-i64 raw) bytes then ()
+    else if tries == 0 then give-up (string/concat file " never got its samples")
+    else do
+      sleep 0.005
+      until-written file bytes (tries - 1)
 
 #[test]
 recording: Unit -> [IO] List Check
 recording () = with-ours "" (\ours -> do
   mine <- own-folder
-  -- A file goes through DiskIn and DiskOut at the same time, without a sample missing.
-  write-sound (string/concat mine "/count.wav") 48000 1 (list/map (\i -> f64-to-f32 (number i)) (from-to 1 48001))
-  _ <- ask ours [fill "/b_alloc 0 8192 1 {/b_read 0 '%/count.wav' 0 8192 0 1}" [mine]]
-  recorded ours "DiskOut.ar/1(1, DiskIn.ar(0, 0))" "copy" "float" 0.6
+  _ <- ask ours ["/notify 1"]
+  -- A file goes through DiskIn and DiskOut at the same time, without a sample missing. They
+  -- have a third of a second to read or write half of a buffer.
+  write-sound (string/concat mine "/count.wav") 48000 1 (list/map (\i -> f64-to-f32 (number i)) (from-to 1 80001))
+  _ <- ask ours [fill "/b_alloc 0 32768 1 {/b_read 0 '%/count.wav' 0 32768 0 1}" [mine]]
+  recorded ours "DiskOut.ar/1(1, DiskIn.ar(0, 0))" (Tape { file = "copy", samples = "float", width = 4, size = 32768 })
   copy <- sound-file (string/concat (folder-of ours) "/copy")
-  recorded ours "DiskOut.ar/1(1, DC.ar(1.5))" "loud" "int16" 0.1
+  recorded ours "DiskOut.ar/1(1, DC.ar(1.5))" (Tape { file = "loud", samples = "int16", width = 2, size = 8192 })
   _ <- ask ours ["/b_allocRead 1 loud"]
   loud <- ask ours ["/b_getn 1 0 1000"]
   let next-ones = list/zip (upto (frames copy)) (samples-in copy)
   -- 32767 / 32768
   let highest = join " " (list/map (\_ -> "0.9999695") (upto 1000))
   [
-    assert (string/concat "how much there is: " (int (frames copy))) (word/gt (frames copy) 16384),
+    assert (string/concat "how much there is: " (int (frames copy))) (word/ge (frames copy) 65536),
     assert "every sample is there" (all (\(i, x) -> feq-f32 x (f64-to-f32 (number (word/add i 1)))) next-ones),
     assert-eq "loud samples" (string/concat "/b_setn 1 0 1000 " highest) (join "; " loud)])
 
@@ -347,22 +364,24 @@ recording () = with-ours "" (\ours -> do
 -- record can't change then. The server still answers its clients.
 #[test]
 lock: Unit -> [IO] List Check
-lock () = with-ours "" (\ours -> do
+lock () = with-ours "" (\ours -> keeping-up "an answer while DiskIO has the lock" (\seconds -> do
   _ <- ask ours ["/b_alloc 0 100 1"]
-  _ <- ask ours ["/b_gen 0 hold 0.3"]
   start <- now
+  _ <- ask ours [string/concat "/b_gen 0 hold " (real seconds)]
   tell ours ["/b_alloc 0 200 1", "/b_query 0"]
-  early <- heard-within 0.1 ours
+  early <- hear-until "/b_info 0 " ours
+  answered <- now
   late <- replies ours
-  time <- now
+  finished <- now
   shape <- ask ours ["/b_query 0"]
   text <- printed ours
-  [
-    assert-eq "while it has the lock" "/b_info 0 100 1 48000.0" (join "; " early),
-    assert-eq "afterwards" "/done /b_alloc 0" (join "; " late),
-    assert "how long that took" (fgt-f64 (sub-f64 time start) 0.25),
-    assert-eq "the new shape" "/b_info 0 200 1 48000.0" (join "; " shape),
-    assert text (string-contains "the record stayed the same" text)])
+  if fge-f64 (sub-f64 answered start) seconds then None
+    else Some [
+      assert-eq "while it has the lock" "/b_info 0 100 1 48000.0" (join "; " early),
+      assert-eq "afterwards" "/done /b_alloc 0" (join "; " late),
+      assert "how long that took" (fge-f64 (sub-f64 finished start) seconds),
+      assert-eq "the new shape" "/b_info 0 200 1 48000.0" (join "; " shape),
+      assert text (string-contains "the record stayed the same" text)]))
 
 -- Where sccinch differs from scsynth on purpose, as listed in the README.
 

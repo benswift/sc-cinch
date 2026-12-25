@@ -10,12 +10,12 @@ import effect/test/property (Gen, gen-bind, gen-element, gen-map, gen-one-of)
 import tests/harness/definition (received)
 import tests/harness/message (encoded, fill, int)
 import tests/harness/numbers (upto)
-import tests/harness/pair (definitions, other-definition, reset, compared, same, together, sort-out)
+import tests/harness/pair (definitions, other-definition, reset, compared, same, same-until, together, sort-out)
 import tests/harness/property (for-any, always, one-of, integer, quarter, filled, phrase, lists)
 import tests/harness/servers (
-  Server, Pair, with-pair, with-ours, another, bundle, send, tell, tell-together, ask, ask-once,
-  replies, heard-within, quit, process-of, name-of)
-import tests/harness/system (all-of, each, give-up, sleep, succeed)
+  Server, Pair, with-pair, with-ours, another, bundle, send, tell, tell-at, tell-together, ask,
+  ask-once, replies, hear-until, quit, process-of, name-of)
+import tests/harness/system (all-of, each, give-up, succeed, today)
 import text/scan (join, string-starts-with, string-words)
 import word as word
 
@@ -262,14 +262,15 @@ sync-waits pair = each (pair-of pair) (\server -> do
   heard <- ask server ["/b_get 0 1000000"]
   assert-eq (name-of server) "/b_set 0 1000000 1.0" (join "; " (filter (string-starts-with "/b_set") heard)))
 
--- | A command doesn't wait for a job that is going on.
+-- | A command doesn't wait for a job that is going on. The server has both of them early, so
+-- it doesn't matter if this test is held up.
 slow-jobs: Pair -> [IO] List Check
 slow-jobs pair = do
   _ <- same pair [["/b_free 0"], ["/b_alloc 0 20000000 1"]]
   checks <- each (pair-of pair) (\server -> do
-    tell server ["/b_gen 0 sine1 7 1.0 0.5 0.3"]
-    sleep 0.02
-    heard <- ask server ["/g_new 100 0 0"]
+    date <- today
+    tell-at server (add-f64 date 0.02) ["/g_new 100 0 0"]
+    heard <- ask server ["/b_gen 0 sine1 7 1.0 0.5 0.3"]
     assert-eq (name-of server) "/n_go /done" (join " " (concat-map (\reply -> list/take 1 (string-words reply)) heard)))
   after <- agrees "the buffer" pair [["/b_get 0 5000000 19999999"], ["/b_free 0"]]
   after : checks
@@ -294,7 +295,8 @@ trees () = sharing [\pair -> do
   all-of ["0", "99", "100", "101", "102", "1000", "77"] (\group -> each ["0", "1"] (\flag ->
     agrees (join " " [group, flag]) pair [[fill "/g_queryTree % %" [group, flag]], [fill "/g_dumpTree % %" [group, flag]]]))]
 
--- | What clients hear when a synth ends and does something to the nodes around it.
+-- | What clients hear when a synth ends and does something to the nodes around it. Another
+-- synth in another group ends some blocks later.
 #[test]
 done-actions: Unit -> [IO] List Check
 done-actions () = sharing (list/map (\action -> done-action (int action)) (upto 16))
@@ -303,9 +305,9 @@ done-action: String -> Pair -> [IO] List Check
 done-action action pair = do
   -- Pausing and waking are only news when they change something.
   let paused = if action == "15" then ["/n_run 102 0"] else []
-  _ <- same pair [tree, append paused [string/concat "/s_new ending 1004 2 102 action " action]]
-  sleep 0.02
-  check <- agrees action pair [["/g_queryTree 0 0"]]
+  _ <- same pair [[received "def later\nLine.kr(0, 0, 0.01, 2)"], tree]
+  _ <- same-until pair "/n_end 1005 " (append paused [string/concat "/s_new ending 1004 2 102 action " action, "/s_new later 1005 1 0"])
+  check <- agrees action pair [["/g_queryTree 0 0"], ["/d_free later"]]
   [check]
 
 -- Definitions
@@ -449,18 +451,10 @@ transforms () = sharing [\pair -> do
     """]]
   _ <- each (pair-of pair) (\server -> do
     tell server ["/s_new spectral 1000 0 0"]
-    until-heard "/n_end 1000 " server 500)
+    hear-until "/n_end 1000 " server)
   heard <- same pair [["/b_getn 0 0 4096"]]
   let samples = list/drop 4 (string-words (string/concat-all heard))
   [assert-eq "samples" 4096 (length-nat samples), assert "it isn't silent" (any (\x -> x /= "0.0") samples)]]
-
--- | Wait for some news.
-until-heard: String -> Server -> Nat -> [IO] Unit
-until-heard start server tries = do
-  found <- heard-within 0.02 server
-  if any (string-starts-with start) found then ()
-    else if tries == 0 then give-up (string/concat-all [name-of server, " never said ", start])
-    else until-heard start server (tries - 1)
 
 -- Where sccinch differs from scsynth on purpose, as listed in the README.
 

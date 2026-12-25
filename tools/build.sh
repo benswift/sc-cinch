@@ -1,11 +1,11 @@
 #!/bin/sh
 # Build what the tests need: the engine as .work/sccinch, .work/two-threads, which sends
-# traffic through the engine's queues, and the plugins that look at an engine from the
-# inside. Set OPT_LEVEL=0 for a quicker build.
+# traffic through the engine's queues, the plugins that look at an engine from the inside,
+# and a sound card with an exact clock. Set OPT_LEVEL=0 for a quicker build.
 set -eu
 
 out=.work
-mkdir -p "$out/inspect" src/abi
+mkdir -p "$out/inspect" "$out/card" src/abi
 
 compile() {
     clang++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-invalid-offsetof -Wno-unused-parameter \
@@ -21,6 +21,8 @@ compile -shared -fPIC tests/native/inspect.cpp -o "$out/inspect/inspect.so" &
 inspect=$!
 compile -shared -fPIC tests/native/commands.cpp -o "$out/inspect/commands.so" &
 commands=$!
+compile -shared -fPIC tests/native/card.cpp -o "$out/card/libjack.so.0" &
+card=$!
 compile -c tests/native/threads.cpp -o "$out/threads.o" &
 threads=$!
 
@@ -32,6 +34,7 @@ wait "$plugins"
 wait "$driver"
 wait "$inspect"
 wait "$commands"
+wait "$card"
 wait "$threads"
 
 libstdcxx=$(clang++ -print-file-name=libstdc++.so)

@@ -121,14 +121,17 @@ audio-rate-controls () = sounds (score 5 0.1 [
 #[test]
 starts-between-samples: Unit -> [IO] Check
 starts-between-samples () = do
-  let click = \i -> (add-f64 (mul-f64 0.003 (number i)) (mul-f64 0.0007 (number (word/sub i (word/mul 7 (word/div i 7))))), [fill "/s_new click % 0 0" [int (word/add 1000 i)]])
-  sounds (score 3 0.2 ((0.0, [received """
+  let click = \time node -> (time, [fill "/s_new click % 0 0" [int node]])
+  let early = \i -> click (add-f64 (mul-f64 0.003 (number i)) (mul-f64 0.0007 (number (word/sub i (word/mul 7 (word/div i 7)))))) (word/add 1000 i)
+  -- In the last sample of a block, at every tenth.
+  let late = \i -> click (div-f64 (add-f64 (number (word/add 7999 (word/mul 128 i))) (mul-f64 0.1 (number i))) 48000.0) (word/add 1100 i)
+  sounds (score 3 0.25 ((0.0, [received """
     def click
     Out.ar(0, Impulse.ar(0, 0))
     OffsetOut.ar(1, Impulse.ar(0, 0))
     place = SubsampleOffset.ir() + SubsampleOffset.ir()
     OffsetOut.ar(2, Impulse.ar(0, 0) * place)
-    """]) : list/map click (upto 50)))
+    """]) : append (list/map early (upto 50)) (list/map late (upto 12))))
 
 -- | Fill buffers in every way there is, and play them.
 #[test]

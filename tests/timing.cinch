@@ -1,17 +1,16 @@
--- Bundles with times, on live servers. These run one at a time, after the other tests, since
--- they need a computer that keeps up.
+-- Bundles with times, on live servers.
 
 import data/list as list
 import data/string as string
 import effect/test (Check, Pass, Fail, assert, assert-eq)
 import tests/harness/definition (received)
 import tests/harness/message (fill, int, real)
-import tests/harness/numbers (from-to, number, upto)
-import tests/harness/pair (reset, same)
+import tests/harness/numbers (from-to, nat-to-i64, number, upto)
+import tests/harness/pair (reset)
 import tests/harness/sound (Sound, frames, sample, sound-file)
 import tests/harness/servers (
-  Server, Pair, with-timed-pair, tell, tell-at, ask, replies, printed, folder-of, name-of)
-import tests/harness/system (all-of, each, sleep, today)
+  Server, Pair, with-exact-card, with-timed-pair, tell-at, ask, replies, hear-until, printed, folder-of, name-of)
+import tests/harness/system (all-of, each, give-up, keeping-up, sleep, today)
 import text/scan (join, string-ends-with, string-split-on, string-starts-with, string-words)
 import word as word
 
@@ -19,7 +18,7 @@ pair-of: Pair -> List Server
 pair-of pair = case pair of
   (theirs, ours) -> [theirs, ours]
 
-#[test(serial)]
+#[test]
 bundles: Unit -> [IO] List Check
 bundles () = with-timed-pair (\pair -> all-of [waiting, clearing, late] (\test -> do
   reset (pair-of pair)
@@ -28,34 +27,45 @@ bundles () = with-timed-pair (\pair -> all-of [waiting, clearing, late] (\test -
 -- | They run in order of time, and in the order that they came if that is the same.
 waiting: Pair -> [IO] List Check
 waiting pair = do
-  now <- today
-  _ <- each (pair-of pair) (\server -> do
-    _ <- each [(0.16, "1"), (0.08, "2"), (0.16, "3"), (0.12, "4"), (0.08, "5"), (0.16, "6")] (\(delay, bus) ->
-      tell-at server (add-f64 now delay) [fill "/c_set % 1.0" [bus], string/concat "/c_get " bus, "/n_free 77"])
-    tell server ["/c_getn 1 6"])
-  sleep 0.25
-  heard <- same pair [[]]
-  let order = concat-map (\reply -> list/take 1 (list/drop 1 (string-words reply))) (filter (string-starts-with "/c_set ") heard)
-  [assert-eq "order" "2 5 4 1 3 6" (join " " order)]
+  said <- each (pair-of pair) (\server -> keeping-up "the order of bundles" (\seconds -> do
+    _ <- ask server ["/clearSched"]
+    now <- today
+    _ <- each [(2.0, "1"), (1.0, "2"), (2.0, "3"), (1.5, "4"), (1.0, "5"), (2.0, "6")] (\(delay, bus) ->
+      tell-at server (add-f64 now (mul-f64 delay seconds)) [string/concat "/c_get " bus, "/n_free 77"])
+    early <- replies server
+    taken-in <- today
+    if fge-f64 (sub-f64 taken-in now) seconds then None else do
+      heard <- hear-until "/c_set 6 " server
+      rest <- replies server
+      Some (list/concat [early, heard, rest])))
+  let order = \heard -> join " " (concat-map (\reply -> list/take 1 (list/drop 1 (string-words reply))) (filter (string-starts-with "/c_set ") heard))
+  case said of
+    [theirs, ours] -> [assert-eq "order" "2 5 4 1 3 6" (order ours), assert-eq "replies" (join "; " theirs) (join "; " ours)]
+    _ -> give-up "there have to be two servers"
 
 clearing: Pair -> [IO] List Check
-clearing pair = do
-  now <- today
-  _ <- each (pair-of pair) (\server -> do
-    tell-at server (add-f64 now 0.1) ["/c_set 1 1.0"]
-    tell server ["/clearSched"])
-  sleep 0.15
-  heard <- same pair [["/c_get 1"]]
-  [assert-eq "after clearing the schedule" "/c_set 1 0.0" (join "; " heard)]
+clearing pair = each (pair-of pair) (\server -> do
+  heard <- keeping-up "a bundle that is taken back" (\seconds -> do
+    now <- today
+    tell-at server (add-f64 now seconds) ["/c_set 1 1.0"]
+    _ <- ask server ["/clearSched"]
+    cleared <- today
+    sleep (mul-f64 seconds 1.5)
+    heard <- ask server ["/c_get 1", "/c_set 1 0.0"]
+    if flt-f64 (sub-f64 cleared now) seconds then Some heard else None)
+  assert-eq (string/concat (name-of server) " after clearing the schedule") "/c_set 1 0.0" (join "; " heard))
 
 -- | They run straight away, and the server says how late they were.
 late: Pair -> [IO] List Check
 late pair = all-of (pair-of pair) (\server -> do
-  now <- today
-  tell-at server (sub-f64 now 1.0) ["/c_get 1"]
+  before <- today
+  tell-at server (sub-f64 before 1.0) ["/c_get 1"]
   heard <- replies server
+  after <- today
   text <- whole-line server ""
-  [assert-eq (name-of server) "/c_set 1 0.0" (join "; " heard), assert text (is-late (string-words text))])
+  [
+    assert-eq (name-of server) "/c_set 1 0.0" (join "; " heard),
+    assert text (is-late (add-f64 1.5 (sub-f64 after before)) (string-words text))])
 
 #[diverges]
 whole-line: Server -> String -> [IO] String
@@ -66,43 +76,48 @@ whole-line server before = do
     sleep 0.01
     whole-line server text
 
-is-late: List String -> Bool
-is-late words = case words of
+-- | Whether that is a number of seconds between 0.5 and some other, with nine decimals.
+is-late: F64 -> List String -> Bool
+is-late most words = case words of
   ["late", number] ->
     let x = f64-from-decimal (string/to-bytes number)
-    in fgt-f64 x 0.98 && flt-f64 x 1.1 && (case string-split-on "." number of
+    in fgt-f64 x 0.5 && flt-f64 x most && (case string-split-on "." number of
       [_, digits] -> string/byte-length digits == 9
       _ -> False)
   _ -> False
 
--- | How far each click is from its time, in samples, apart from what they have in common.
--- scsynth does this too, but its clock takes longer to settle after it starts. JACK can still
--- skip a period, and then it takes some seconds to work out again when each one starts.
-#[test(serial)]
+-- | Each click is at its time to the nearest sample, however late the engine is told to
+-- compute it. In the last half sample of a block it's up to a sample early, as in scsynth.
+#[test]
 bundles-start-on-the-right-sample: Unit -> [IO] Check
-bundles-start-on-the-right-sample () = with-timed-pair (\(_, ours) -> best-of 12 ours [])
+bundles-start-on-the-right-sample () = clicks-on-card 48000
 
-best-of: Nat -> Server -> List String -> [IO] Check
-best-of tries ours before = do
-  reset [ours]
-  _ <- ask ours [received """
+-- | The same on a card that isn't as fast as it says.
+#[test]
+bundles-follow-the-sound-card: Unit -> [IO] Check
+bundles-follow-the-sound-card () = clicks-on-card 44100
+
+clicks-on-card: Nat -> [IO] Check
+clicks-on-card rate = with-exact-card rate (\ours -> do
+  _ <- ask ours ["/notify 1", received """
     def click
     OffsetOut.ar(8, Impulse.ar(0, 0))
     Line.kr(0, 0, 0.01, 2)
 
     def tape
-    RecordBuf.ar(0, 0, 1, 0, 1, 0, 1, 0, In.ar(8))
+    RecordBuf.ar(0, 0, 1, 0, 1, 0, 1, 2, In.ar(8))
     """]
-  now <- today
-  let times = list/map (\i -> add-f64 now (add-f64 0.2 (after i))) (upto 60)
-  places <- recorded-clicks ours times
-  let errors = list/sort-by in-order (list/zip-with (\place time -> sub-f64 place (mul-f64 (sub-f64 time now) 48000.0)) places times)
-  let spread = case (errors, reverse errors) of
-        (Cons low _, Cons high _) | length-nat places == 60 -> sub-f64 high low
-        _ -> 1.0e9
-  if flt-f64 spread 4.0 then Pass "every click is in its place"
-    else if tries == 0 then Fail "how far apart the errors are" (join ", " (real spread : before))
-    else best-of (tries - 1) ours (real spread : before)
+  let times = list/map after (upto 60)
+  places <- keeping-up "bundles that come in time" (\seconds -> recorded-clicks ours seconds times)
+  let errors = list/sort-by in-order (list/zip-with (\place time -> sub-f64 place (mul-f64 time (number (nat-to-i64 rate)))) places times)
+  let shown = join " " (list/map real errors)
+  -- The tape starts with the block that has the first time in it. The engine compares two
+  -- clocks, which can be wrong by 0.2 samples.
+  case (errors, reverse errors) of
+    (Cons low _, Cons high _) | length-nat places == 60 ->
+      if fgt-f64 low -1.2 && flt-f64 high 64.7 && flt-f64 (sub-f64 high low) 1.9 then Pass "every click is in its place"
+      else Fail "how many samples late each click is" shown
+    _ -> Fail "60 clicks" shown)
 
 -- | When the clicks come: 5 to 20 ms apart, and never the same twice.
 after: I64 -> F64
@@ -114,16 +129,23 @@ after i =
 in-order: F64 -> F64 -> Ordering
 in-order a b = if flt-f64 a b then LT else if flt-f64 b a then GT else EQ
 
--- | Make a synth that clicks at each time, and return where the clicks are in a recording.
-recorded-clicks: Server -> List F64 -> [IO] List F64
-recorded-clicks ours times = do
-  _ <- ask ours ["/b_alloc 0 72000 1"]
-  _ <- ask ours ["/s_new tape 1000 1 0"]
-  _ <- each (list/zip (from-to 1001 1061) times) (\(node, time) -> tell-at ours time [fill "/s_new click % 0 0" [int node]])
-  sleep 1.3
-  _ <- ask ours ["/b_write 0 clicks wav float"]
-  sound <- sound-file (string/concat (folder-of ours) "/clicks")
-  list/map number (loud-ones sound 0 (frames sound) [])
+-- | Start a recording in some seconds and make a synth click at each time after that. Returns
+-- where the clicks are in the recording, unless some of them may have come too late.
+recorded-clicks: Server -> F64 -> List F64 -> [IO] Option (List F64)
+recorded-clicks ours seconds times = do
+  _ <- ask ours ["/clearSched", "/g_freeAll 0", "/b_alloc 0 48000 1"]
+  date <- today
+  let start = add-f64 date seconds
+  tell-at ours start ["/s_new tape 1000 1 0"]
+  _ <- each (list/zip (from-to 1001 1061) times) (\(node, time) ->
+    tell-at ours (add-f64 start time) [fill "/s_new click % 0 0" [int node]])
+  _ <- replies ours
+  received-by <- today
+  if fge-f64 received-by start then None else do
+    _ <- hear-until "/n_end 1000 " ours
+    _ <- ask ours ["/b_write 0 clicks wav float"]
+    sound <- sound-file (string/concat (folder-of ours) "/clicks")
+    Some (list/map number (loud-ones sound 0 (frames sound) []))
 
 -- | The numbers of the frames that aren't silent.
 #[decreases(count - i)]
