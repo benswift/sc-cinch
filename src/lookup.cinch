@@ -12,13 +12,10 @@ export find
 -- then its value, in order of the keys.
 find: Ptr I64 -> I64 -> I64 -> Engine I64
 find pairs count key = do
-  i <- position pairs count key
+  i <- search pairs key 0 count
   if word/lt i 0 then -1 else load pairs (word/add (word/mul i 2) 1)
 
--- | Which pair has a key, counted from zero, or -1.
-position: Ptr I64 -> I64 -> I64 -> Engine I64
-position pairs count key = search pairs key 0 count
-
+-- | Which of the pairs from `low` up to `high` has a key, or -1.
 #[decreases(high - low)]
 search: Ptr I64 -> I64 -> I64 -> I64 -> Engine I64
 search pairs key low high =

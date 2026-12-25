@@ -12,8 +12,8 @@ import word as word
 export Batch, Record, Assign, Operation (..), Place (..), Source (..), Outcome (..)
 export batch-size, header-size, assign-size
 export time, length, next, remaining, ticket, outcome, culprit, lateness, asked, records, following
-export operation, used, id, place, other, pointer, count, label, assigns, arguments, assigns-for
-export source, extra, name, precise, index, number, bus, missing
+export operation, used, id, place, other, pointer, count, label, assigns, assign, arguments, assigns-for
+export source, source-of, extra, name, precise, index, number, bus, missing
 
 data Batch
 
@@ -190,6 +190,10 @@ label r = offset r 56
 assigns: Ptr Record -> Ptr Assign
 assigns r = offset r header-size
 
+-- | One of them, counted from zero.
+assign: Ptr Record -> I64 -> Ptr Assign
+assign r i = offset r (word/add header-size (word/mul i assign-size))
+
 -- | The arguments of a plugin's command are there instead, as OSC data.
 arguments: Ptr Record -> Ptr U8
 arguments r = offset r header-size
@@ -332,6 +336,7 @@ instance Stored Place
   poke p x = poke (cast p: Ptr I64) (place-word x)
   stride _ = 8
 
+-- | Where a control gets its value, by the number that plugins have for its rate.
 source-of: I64 -> Source
 source-of word = case word of
   0 -> Value

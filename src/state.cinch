@@ -11,8 +11,9 @@ import pool (Pool)
 import record (Batch, Outcome)
 import ring (Ring)
 import schedule (Schedule)
+import word as word
 
-export size, of-world
+export size, of-world, is-live
 export pool, index, index-mask, node-count, node-limit
 export last-node, next-id, current, scratch, scratch-count
 export templates, template-count, edition, last-forgotten
@@ -26,6 +27,12 @@ size = 512
 
 of-world: Ptr World -> Engine (Ptr State)
 of-world w = peek (world/state w)
+
+-- | Whether there can be clients to tell. A score has none.
+is-live: Ptr World -> Engine Bool
+is-live w = do
+  flag <- peek (world/real-time w)
+  word/ne (word/of-u8 flag) 0
 
 pool: Ptr State -> Ptr (Ptr Pool)
 pool s = offset s 0

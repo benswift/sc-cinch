@@ -7,7 +7,7 @@
 import abi/node as node
 import abi/types
 import abi/ugen as ugen
-import abi/world as world
+import event (Events)
 import event as event
 import fourier as fourier
 import memory
@@ -75,9 +75,8 @@ find-node world id = do
 find-synth: I64 -> I64 -> Engine I64
 find-synth world id = do
   s <- state/of-world (Ptr world)
-  n <- nodes/find s id
-  group <- if is-null n then True else tree/is-group n
-  if group then 0 else address n
+  g <- nodes/find-synth s id
+  address g
 
 foreign export ccall "engine_run_node" run-node: I64 -> I64 -> Engine Unit
 foreign export ccall "engine_end_node" end-node: I64 -> Engine Unit
@@ -150,35 +149,37 @@ end-each n neighbour steps =
 
 trigger: I64 -> I64 -> F32 -> Engine Unit
 trigger n id value = do
-  w <- peek (node/world (Ptr n))
-  live <- peek (world/real-time w)
-  if word/eq (word/of-u8 live) 0 then ()
+  queue <- queue-of (Ptr n)
+  if is-null queue then ()
     else do
-      s <- state/of-world w
-      queue <- peek (state/events s)
       self <- peek (node/id (Ptr n))
       event/triggered queue self (word/to-i32 id) value
 
 send-reply: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Engine Unit
 send-reply n id text size values count = do
-  w <- peek (node/world (Ptr n))
-  live <- peek (world/real-time w)
-  if word/eq (word/of-u8 live) 0 then ()
+  queue <- queue-of (Ptr n)
+  if is-null queue then ()
     else do
-      s <- state/of-world w
-      queue <- peek (state/events s)
       self <- peek (node/id (Ptr n))
       event/replied queue self (word/to-i32 id) (Ptr text) size (Ptr values) count
+
+-- | Where a node's messages go, or null if there is nobody to tell.
+queue-of: Ptr Node -> Engine (Ptr Events)
+queue-of n = do
+  w <- peek (node/world n)
+  live <- state/is-live w
+  s <- state/of-world w
+  if live then peek (state/events s) else null ()
 
 -- | Whether text has to go into the queue. In a score, it goes straight out unless something
 -- in the queue comes before it.
 holds-text: I64 -> Engine I64
 holds-text w = do
-  live <- peek (world/real-time (Ptr w))
+  live <- state/is-live (Ptr w)
   s <- state/of-world (Ptr w)
   queue <- peek (state/events s)
   waiting <- event/has-entries queue
-  if word/ne (word/of-u8 live) 0 || waiting then 1 else 0
+  if live || waiting then 1 else 0
 
 print: I64 -> I64 -> I64 -> Engine Unit
 print w text size = do

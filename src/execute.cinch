@@ -64,14 +64,12 @@ refuse-all s arrived reason = do
 
 #[decreases(count)]
 mark-each: Ptr Batch -> Outcome -> I64 -> Engine (Ptr Batch)
-mark-each b reason count =
+mark-each b reason count = do
+  poke (record/outcome b) reason
   if word/gt count 1 then do
-    poke (record/outcome b) reason
-    next <- peek (record/next b)
-    mark-each next reason (word/sub count 1)
-  else do
-    poke (record/outcome b) reason
-    b
+      next <- peek (record/next b)
+      mark-each next reason (word/sub count 1)
+    else b
 
 -- | Carry out a batch, up to the first record that fails, and note how it went. Returns
 -- whether to go on with the parcel.
@@ -152,12 +150,6 @@ fail s reason id = do
 
 -- Finding nodes
 
--- | The group that a command's ID refers to, or null.
-find-group: Ptr State -> I64 -> Engine (Ptr Group)
-find-group s id = do
-  n <- nodes/find s id
-  if is-null n then null () else tree/as-group n
-
 #[inline(always)]
 with-node: Ptr State -> Ptr Record -> (Ptr Node -> Engine Unit) -> Engine Bool
 with-node s r action = do
@@ -172,7 +164,7 @@ with-node s r action = do
 with-group: Ptr State -> Ptr Record -> (Ptr Group -> Engine Unit) -> Engine Bool
 with-group s r action = do
   id <- peek (record/id r)
-  group <- find-group s id
+  group <- nodes/find-group s id
   if is-null group then fail s NoSuchGroup id
     else do
       action group
@@ -359,11 +351,17 @@ can-go s n target = do
   inside <- nodes/contains n target steps
   not inside
 
+move: Ptr World -> Ptr State -> Ptr Node -> Place -> Ptr Node -> Engine Unit
+move w s n place target = do
+  tree/detach n
+  put w s n place target
+  nodes/tell w s Moved n
+
 -- | Move a node to the head or the tail of a group.
 move-into: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 move-into w s r = do
   group-id <- peek (record/other r)
-  group <- find-group s group-id
+  group <- nodes/find-group s group-id
   id <- peek (record/id r)
   n <- nodes/find s id
   place <- peek (record/place r)
@@ -373,9 +371,7 @@ move-into w s r = do
       ok <- can-go s n (tree/as-node group)
       if not ok then fail s InsideItself id
         else do
-          tree/detach n
-          put w s n place (tree/as-node group)
-          nodes/tell w s Moved n
+          move w s n place (tree/as-node group)
           True
 
 -- | Move a node to just before or after another one. If either does not exist, then
@@ -394,9 +390,7 @@ move-beside w s r = do
       if root then fail s BesideRoot id
         else if not ok then fail s InsideItself id
         else do
-          tree/detach n
-          put w s n place target
-          nodes/tell w s Moved n
+          move w s n place target
           True
 
 -- | Put a list of nodes beside or into a target, in the order of the list. Nodes
@@ -410,7 +404,7 @@ order w s r = do
     else do
       found <- order-each w s r place target (record/assigns r) count False
       last <- if word/eq count 0 then 0
-        else peek (record/index (offset (record/assigns r) (word/mul (word/sub count 1) record/assign-size)))
+        else peek (record/index (record/assign r (word/sub count 1)))
       if found then True else fail s NoSuchNode last
 
 -- | Some commands say that it was the target that did not exist.
@@ -442,9 +436,7 @@ order-each w s r place target a count found =
             _ <- fail s InsideItself id
             order-each w s r place target others (word/sub count 1) True
           else do
-            tree/detach n
-            put w s n place target
-            nodes/tell w s Moved n
+            move w s n place target
             order-each w s r After n others (word/sub count 1) True
   else found
 
@@ -452,10 +444,10 @@ order-each w s r place target a count found =
 forget-id: Ptr State -> Ptr Record -> Engine Bool
 forget-id s r = do
   wanted <- peek (record/id r)
-  n <- nodes/find s wanted
-  group <- if is-null n then True else tree/is-group n
-  if group then True
+  g <- nodes/find-synth s wanted
+  if is-null g then True
     else do
+      let n = (cast g: Ptr Node)
       id <- new-id s (-1)
       index/remove s n
       poke (node/id n) (word/to-i32 id)
@@ -642,14 +634,13 @@ cancel-each s waiting count =
 read-controls: Ptr State -> Ptr Record -> Engine Bool
 read-controls s r = do
   id <- peek (record/id r)
-  n <- nodes/find s id
-  group <- if is-null n then True else tree/is-group n
-  if group then fail s NoSuchNode id
+  g <- nodes/find-synth s id
+  if is-null g then fail s NoSuchNode id
     else do
-      found <- peek (node/id n)
+      found <- peek (node/id (cast g))
       poke (record/id r) (word/of-i32 found)
       count <- peek (record/count r)
-      read-each-control (cast n) (record/assigns r) count
+      read-each-control g (record/assigns r) count
       True
 
 #[decreases(count)]
@@ -704,14 +695,10 @@ read-buffer w r = do
       frames <- peek (buffer/frames b)
       channels <- peek (buffer/channels b)
       rate <- peek (buffer/sample-rate b)
-      poke (record/bus (part r 0)) frames
-      poke (record/bus (part r 1)) channels
-      poke (record/number (part r 2)) (f64-to-f32 rate)
+      poke (record/bus (record/assign r 0)) frames
+      poke (record/bus (record/assign r 1)) channels
+      poke (record/number (record/assign r 2)) (f64-to-f32 rate)
       True
-
--- | One of the assigns in a record, by its number.
-part: Ptr Record -> I64 -> Ptr Assign
-part r i = offset (record/assigns r) (word/mul i record/assign-size)
 
 read-status: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 read-status w s r = do
@@ -722,14 +709,14 @@ read-status w s r = do
   peak <- peek (state/peak-load s)
   length <- peek (state/period-length s)
   frames <- peek (state/period s)
-  poke (record/bus (part r 0)) (wrapping-u32-to-i32 units)
-  poke (record/bus (part r 1)) (wrapping-u32-to-i32 synths)
-  poke (record/bus (part r 2)) (wrapping-u32-to-i32 groups)
-  poke (record/number (part r 3)) average
-  poke (record/number (part r 4)) peak
+  poke (record/bus (record/assign r 0)) (wrapping-u32-to-i32 units)
+  poke (record/bus (record/assign r 1)) (wrapping-u32-to-i32 synths)
+  poke (record/bus (record/assign r 2)) (wrapping-u32-to-i32 groups)
+  poke (record/number (record/assign r 3)) average
+  poke (record/number (record/assign r 4)) peak
   rate <- peek (world/sample-rate w)
-  poke (record/precise (part r 5)) rate
-  poke (record/precise (part r 6)) (if fgt-f64 length 0.0 then div-f64 (i64-to-f64 frames) length else 0.0)
+  poke (record/precise (record/assign r 5)) rate
+  poke (record/precise (record/assign r 6)) (if fgt-f64 length 0.0 then div-f64 (i64-to-f64 frames) length else 0.0)
   True
 
 -- | Write down a group and the nodes in it, in running order. A group takes one
@@ -737,7 +724,7 @@ read-status w s r = do
 list-tree: Ptr World -> Ptr State -> Ptr Record -> Engine Bool
 list-tree w s r = do
   id <- peek (record/id r)
-  group <- find-group s id
+  group <- nodes/find-group s id
   if is-null group then fail s NoSuchGroup id
     else do
       room <- peek (record/count r)
@@ -820,11 +807,9 @@ run-command w s r = do
 run-unit-command: Ptr State -> Ptr Record -> Engine Bool
 run-unit-command s r = do
   id <- peek (record/id r)
-  n <- nodes/find s id
-  group <- if is-null n then True else tree/is-group n
-  if group then fail s NoSuchNode id
+  g <- nodes/find-synth s id
+  if is-null g then fail s NoSuchNode id
     else do
-      let g = (cast n: Ptr Graph)
       i <- peek (record/other r)
       count <- peek (graph/unit-count g)
       if word/lt i 0 || word/ge i (word/of-u32 count) then fail s OutOfRange i

@@ -12,7 +12,7 @@ import memory
 import word as word
 
 export group-size
-export phase, constructed, listed
+export phase, constructed, is-constructed, listed
 export head, tail, is-group, as-group, as-node
 export append, prepend, place-before, place-after, detach
 
@@ -26,6 +26,11 @@ phase n = cast (node/calculate n)
 -- block, even if it's paused.
 constructed: Ptr Node -> Ptr I16
 constructed n = offset (node/calculate n) 4
+
+is-constructed: Ptr Node -> Engine Bool
+is-constructed n = do
+  flag <- peek (constructed n)
+  word/ne (word/of-i16 flag) 0
 
 -- | Whether to tell when the node's turn comes, because its group is being traced.
 listed: Ptr Node -> Ptr I16
