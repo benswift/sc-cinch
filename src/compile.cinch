@@ -73,6 +73,8 @@ foreign export ccall "name_number" number-at: I64 -> I64 -> [IO, ..Engine] I64
 data Part = {
   description: UnitSpec,
   class: Ptr Kind,
+  -- | The size of the unit's own struct. Every unit starts at a multiple of 16 bytes. With 32
+  -- there would be more of the cache to go through in each block.
   body-size: I64
 }
 
@@ -87,7 +89,7 @@ part-of unit = do
   if is-null class then Err (UnknownUnit (synthdef/unit-name unit))
     else do
       bytes <- peek (kind/unit-size class)
-      Ok (Part { description = unit, class, body-size = word/align-up bytes 32 })
+      Ok (Part { description = unit, class, body-size = word/align-up bytes 16 })
 
 -- Laying out the image
 
@@ -140,7 +142,7 @@ part-size part =
   let
     inputs = word/length-of (synthdef/unit-inputs part.description)
     outputs = word/length-of (synthdef/unit-outputs part.description)
-  in word/add part.body-size (word/align-up (word/mul (word/add inputs outputs) 16) 32)
+  in word/add part.body-size (word/mul (word/add inputs outputs) 16)
 
 -- | At most this many pointers in an image refer to the image.
 pointer-limit: Nat -> Nat -> List Part -> I64
