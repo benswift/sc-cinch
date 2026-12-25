@@ -288,9 +288,19 @@ tree = [
   "/s_new bare 1003 1 99",
   "/n_map 1002 pan 7"]
 
+-- | Clients don't hear about nodes whose IDs the server made up, but they can ask.
+generated-ids: Pair -> [IO] List Check
+generated-ids pair = do
+  check <- agrees "generated IDs" pair (list/map (\message -> [message]) [
+    "/s_new tone -1 0 0", "/n_query -1", "/n_run -1 0", "/n_query -1", "/n_run -1 1", "/g_new 100 0 0",
+    "/s_new bare -1 0 100", "/n_query -1", "/n_query 100", "/g_head 0 -1", "/n_query -1", "/g_new -1 0 0",
+    "/n_query -1", "/s_new bare 1000 0 0", "/s_noid 1000", "/n_query -1", "/g_freeAll 0", "/n_query -1",
+    "/n_query 0"])
+  [check]
+
 #[test]
 trees: Unit -> [IO] List Check
-trees () = sharing [\pair -> do
+trees () = sharing [generated-ids, \pair -> do
   _ <- same pair [tree]
   checks <- all-of ["0", "99", "100", "101", "102", "1000", "77"] (\group -> each ["0", "1"] (\flag ->
     agrees (join " " [group, flag]) pair [[fill "/g_queryTree % %" [group, flag]], [fill "/g_dumpTree % %" [group, flag]]]))

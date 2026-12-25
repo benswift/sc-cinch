@@ -48,7 +48,7 @@ i32-of: I64 -> I32
 i32-of n = word/to-i32 n
 
 -- | Tell clients what has happened to a node, and what is around it. They don't
--- hear about nodes with IDs that the engine made up.
+-- hear about nodes with IDs that the engine made up, unless they ask.
 tell: Ptr World -> Ptr State -> Change -> Ptr Node -> Engine Unit
 tell w s change n = do
   parent <- peek (node/parent n)
@@ -60,7 +60,7 @@ report: Ptr World -> Ptr State -> Change -> Ptr Node -> Ptr Node -> Ptr Node -> 
 report w s change n parent previous next = do
   id <- peek (node/id n)
   live <- peek (world/real-time w)
-  if word/lt (word/of-i32 id) 0 || word/eq (word/of-u8 live) 0 then ()
+  if word/eq (word/of-u8 live) 0 || (word/lt (word/of-i32 id) 0 && not (is-answer change)) then ()
     else do
       group <- tree/as-group n
       head <- if is-null group then null () else peek (tree/head group)
@@ -72,6 +72,11 @@ report w s change n parent previous next = do
       first <- id-of head
       last <- id-of tail
       event/node-changed queue change id above before after (i32-of (if is-null group then 0 else 1)) first last
+
+is-answer: Change -> Bool
+is-answer change = case change of
+  Described -> True
+  _ -> False
 
 -- | A new empty group that is in no group itself, or null if there is no memory.
 make-group: Ptr World -> Ptr State -> Engine (Ptr Group)
