@@ -314,7 +314,8 @@ void driver_stop()
         jack.client_close(client);
         return;
     }
-    // The server has gone. PipeWire 1.6.2 frees something twice if a client closes after that.
+    // The server has gone. PipeWire's library frees something twice if a client closes after that,
+    // from version 1.2.5 to 1.6.9.
     while (computing) {
         usleep(1000);
     }

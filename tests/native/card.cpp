@@ -15,7 +15,7 @@
 // is a sample of the first output that isn't 0.
 //
 // The card goes away when there is a file called "unplugged". After that, a program that
-// closes its client crashes, as with the library of PipeWire 1.6.2.
+// closes its client crashes, as with PipeWire's library from version 1.2.5 to 1.6.9.
 
 #include <atomic>
 #include <chrono>
