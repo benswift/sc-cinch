@@ -39,30 +39,40 @@ if [ ! -x /usr/bin/jackd ]; then
 fi
 
 revision=$(cat tools/cinch-revision)
-if [ ! -d .work/cinch/.git ]; then
-    git init -q .work/cinch
-fi
-if [ "$(git -C .work/cinch rev-parse -q --verify HEAD || true)" != "$revision" ]; then
-    git -C .work/cinch fetch -q --depth=1 https://github.com/iand675/cinch.git "$revision"
-    git -C .work/cinch checkout -q --detach FETCH_HEAD
-fi
-
 seed=.work/cinch/seed
 stamp=$seed/target/release/sccinch-stamp
 runtime=$seed/runtime/target/release/libcinchruntime.a
 # The compiler looks for its library in the folder that it was built in.
 wanted="$revision $(rustc --version) $PWD"
-if [ "$(cat "$stamp" 2>/dev/null || true)" = "$wanted" ]; then
-    # The compiler rebuilds its runtime when a source file is newer, and a
-    # restored cache is older than a fresh checkout.
-    if [ -f "$runtime" ]; then
-        touch "$runtime"
-    fi
+
+# A machine can keep one compiler of each revision for all its projects.
+shared=$HOME/.cache/cinch-toolchains/$(cut -c1-12 tools/cinch-revision)
+if [ -e "$shared/build/ready" ]; then
+    # `ln` would put the link inside a folder that's there.
+    [ -L .work/cinch ] || rm -rf .work/cinch
+    ln -sfn "$shared" .work/cinch
 else
-    # The seed's own Cargo configuration allows one job.
-    cargo build --release --locked -j "$(getconf _NPROCESSORS_ONLN)" \
-        --manifest-path "$seed/Cargo.toml" --bin cinch
-    printf '%s\n' "$wanted" >"$stamp"
+    # Never build through the link, in the folder that others use.
+    [ ! -L .work/cinch ] || rm .work/cinch
+    if [ ! -d .work/cinch/.git ]; then
+        git init -q .work/cinch
+    fi
+    if [ "$(git -C .work/cinch rev-parse -q --verify HEAD || true)" != "$revision" ]; then
+        git -C .work/cinch fetch -q --depth=1 https://github.com/iand675/cinch.git "$revision"
+        git -C .work/cinch checkout -q --detach FETCH_HEAD
+    fi
+    if [ "$(cat "$stamp" 2>/dev/null || true)" = "$wanted" ]; then
+        # The compiler rebuilds its runtime when a source file is newer, and a
+        # restored cache is older than a fresh checkout.
+        if [ -f "$runtime" ]; then
+            touch "$runtime"
+        fi
+    else
+        # The seed's own Cargo configuration allows one job.
+        cargo build --release --locked -j "$(getconf _NPROCESSORS_ONLN)" \
+            --manifest-path "$seed/Cargo.toml" --bin cinch
+        printf '%s\n' "$wanted" >"$stamp"
+    fi
 fi
 
 # The self-hosted compiler, which has `cinch test`. It comes from a nightly build, which can
