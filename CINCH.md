@@ -489,9 +489,9 @@ first four in `970e0380`, from the same day.
 
 - `#[no-alloc]` and `#[alloc("bounded(0)")]` accept functions that allocate, as
   described above.
-- A handler can resume a continuation twice by passing it to a function first. The
-  reference says in chapters 9 and 10 that this is an error. This program compiles, and
-  exits with 42:
+- A handler can resume a continuation twice by passing it to a function first
+  ([#403](https://github.com/iand675/cinch/issues/403)). The reference says in chapters 9
+  and 10 that this is an error. This program compiles, and exits with 42:
 
   ```cinch
   effect Ask
@@ -506,10 +506,11 @@ first four in `970e0380`, from the same day.
     ask resume k -> twice k
   ```
 
-- Two tasks can share a `Bytes` without any protection if it's inside a linear type.
-  With `data %1 Packet | Packet Bytes`, a task can send a packet through a channel,
-  keep the `Bytes` and write to it while the other task reads it. Without the `%1`
-  it's an error, as the reference says.
+- Two tasks can share a `Bytes` without any protection if it's inside a linear type
+  ([#404](https://github.com/iand675/cinch/issues/404)). With
+  `data %1 Packet | Packet Bytes`, a task can send a packet through a channel, keep the
+  `Bytes` and write to it while the other task reads it. Without the `%1` it's an error,
+  as the reference says.
 - If an operand suspends or throws, the ones to its left run after it, or not at all.
   The reference says that they run from left to right. `say "first" + throw "stop"`
   prints nothing if `say` prints its argument. Steps of a `do` block run in order.
@@ -554,4 +555,5 @@ The self-hosted compiler has three more in `970e0380`, which the seed doesn't:
   resumes.
 - If a handler resumes twice, the code after the operation can use a value of an affine
   type twice.
-- It accepts a loop in a task that can't be cancelled.
+- It accepts a loop in a task that can't be cancelled
+  ([#406](https://github.com/iand675/cinch/issues/406)).
